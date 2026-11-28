@@ -140,6 +140,16 @@
     }
     .card--nim:hover { border-color: rgba(34,197,94,.4); }
 
+    /* Card 1b – Desafio dos Palitos 2 */
+    .card--palitinho {
+      --card-glow: radial-gradient(ellipse at 20% 0%, rgba(250,204,21,.13) 0%, transparent 65%);
+      --tag-bg: rgba(250,204,21,.15);
+      --tag-color: #fde047;
+      --btn-bg: linear-gradient(135deg,#eab308,#f97316);
+      --btn-shadow: rgba(234,179,8,.35);
+    }
+    .card--palitinho:hover { border-color: rgba(250,204,21,.45); }
+
     /* Card 2 – Prática Musical */
     .card--music {
       --card-glow: radial-gradient(ellipse at 20% 0%, rgba(245,158,11,.12) 0%, transparent 65%);
@@ -334,6 +344,24 @@
           <span class="card-chip">♟️ Estratégia</span>
         </div>
         <span class="card-btn">Jogar agora →</span>
+      </a>
+
+      <!-- Jogo 1b: Desafio dos Palitos 2 (palitinho online) -->
+      <a class="card card--palitinho" href="/surpresa/palitinho.html">
+        <span class="ribbon">NOVO</span>
+        <span class="card-icon">🤏</span>
+        <span class="card-tag">Só online</span>
+        <div class="card-title">Desafio dos Palitos 2</div>
+        <p class="card-desc">
+          Palitinho com a turma: cada um começa com 5 palitos, esconde de 0 a 5 na mão
+          e tenta adivinhar a soma de todos. Quem acerta perde um palito. Zerou primeiro, venceu!
+        </p>
+        <div class="card-meta">
+          <span class="card-chip">👥 Jogadores ilimitados</span>
+          <span class="card-chip">🌐 Online</span>
+          <span class="card-chip">🎲 Palpite</span>
+        </div>
+        <span class="card-btn">Criar sala →</span>
       </a>
 
       <!-- Jogo 2: Prática Musical -->

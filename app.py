@@ -1058,6 +1058,16 @@ EASTER_EGG_STATIC_DIR = PROJECT_ROOT / "static" / "easter_egg"
 
 registrar_handlers_nim(socketio)
 
+# Desafio dos Palitos 2 (palitinho): namespace próprio, separado do Nim.
+from palitinho_game import (  # noqa: E402,F401
+    PALITINHO_NAMESPACE,
+    palitinho_salas,
+    palitinho_sessoes,
+    registrar_handlers_palitinho,
+)
+
+registrar_handlers_palitinho(socketio)
+
 
 def _call_room_from_request() -> str:
     room = (request.args.get("sala", "") or request.args.get("room", "") or "").strip()
