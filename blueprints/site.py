@@ -167,6 +167,8 @@ def secret_game_static(filename: str):
         # Protótipo iReverse: as regras mudam a cada etapa; uma versão antiga
         # em cache aplicaria regras de dupla contagem desatualizadas.
         "ireverse.html", "ireverse-core.js", "ireverse-app.js",
+        # Desafio dos Palitos 2: cliente e servidor precisam andar juntos.
+        "palitinho.html", "palitinho.js",
     }:
         # A chamada muda rapidamente e uma versao antiga pode remover TURN,
         # chat ou permissoes. Nunca deixe o navegador reutilizar estes dois
