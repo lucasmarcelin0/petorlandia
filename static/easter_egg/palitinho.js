@@ -38,6 +38,7 @@
     lobbyBox: $("lobbyBox"), winnerBox: $("winnerBox"), winnerText: $("winnerText"), startBtn: $("startBtn"),
     hideBox: $("hideBox"), choices: $("choices"), hideBtn: $("hideBtn"),
     guessBox: $("guessBox"), guesses: $("guesses"),
+    myHand: $("myHand"), myHandNum: $("myHandNum"), myHandSticks: $("myHandSticks"),
     revealBox: $("revealBox"), revealTitle: $("revealTitle"), revealSum: $("revealSum"),
     revealHit: $("revealHit"), revealRows: $("revealRows"),
     players: $("players"), kickBtn: $("kickBtn"), leaveBtn: $("leaveBtn"),
@@ -202,6 +203,16 @@
         setStatus(`Você escondeu ${e.minha_mao} palito${e.minha_mao === 1 ? "" : "s"}.`,
           `Aguardando ${faltam} jogador${faltam === 1 ? "" : "es"} esconder.`);
       }
+    }
+
+    // ── Sua mão: visível depois de esconder e durante todos os palpites
+    const mostrarMao = e.na_partida && e.minha_mao !== null && e.minha_mao !== undefined
+      && (e.fase === "esconder" || e.fase === "palpites");
+    show(el.myHand, mostrarMao);
+    if (mostrarMao) {
+      el.myHandNum.textContent = `${e.minha_mao} palito${e.minha_mao === 1 ? "" : "s"}`;
+      el.myHandSticks.innerHTML = "";
+      el.myHandSticks.appendChild(desenharPalitos(e.minha_mao, 0, false));
     }
 
     // ── Palpites
