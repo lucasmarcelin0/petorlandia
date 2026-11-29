@@ -117,6 +117,17 @@
     .winner { text-align: center; padding: 8px 0; }
     .winner .big { font-size: 2.4rem; }
     .rules { font-size: .82rem; color: var(--muted); line-height: 1.6; padding-left: 18px; }
+    /* "Sua mão": fica à vista do momento em que esconde até a revelação. */
+    .my-hand {
+      display: flex; align-items: center; gap: 14px; margin-top: 12px; padding: 12px 14px;
+      border-radius: 16px; background: rgba(250,204,21,.10);
+      box-shadow: inset 0 0 0 1px rgba(250,204,21,.45);
+    }
+    .my-hand__label { display: flex; flex-direction: column; line-height: 1.2; }
+    .my-hand__label small { font-size: .72rem; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; font-weight: 600; }
+    .my-hand__num { font-size: 1.9rem; font-weight: 700; color: var(--accent); }
+    .my-hand .sticks { height: 40px; }
+    .my-hand .stick { width: 8px; }
     .hidden { display: none !important; }
 
     @media (max-width: 480px) {
@@ -127,7 +138,7 @@
   </style>
   <!-- Cliente Socket.IO servido pelo proprio site (a CSP bloqueia o CDN). -->
   <script src="/surpresa/socket.io.min.js"></script>
-  <script defer src="/surpresa/palitinho.js?v=20261128a"></script>
+  <script defer src="/surpresa/palitinho.js?v=20261129a"></script>
 </head>
 <body>
   <div class="wrap">
@@ -152,6 +163,12 @@
     <section class="panel" aria-live="polite">
       <div class="status" id="status">Conectando…</div>
       <div class="warn hidden" id="notice"></div>
+
+      <!-- Sua mão nesta rodada, para não esquecer durante os palpites -->
+      <div class="my-hand hidden" id="myHand" aria-live="polite">
+        <div class="my-hand__label"><small>Sua mão</small><span class="my-hand__num" id="myHandNum"></span></div>
+        <div id="myHandSticks"></div>
+      </div>
 
       <!-- Lobby / fim -->
       <div id="lobbyBox" class="hidden" style="margin-top:12px">

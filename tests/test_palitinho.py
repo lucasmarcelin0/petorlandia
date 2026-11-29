@@ -267,3 +267,30 @@ def test_palitinho_nao_mexe_nas_salas_do_nim(app):
     finally:
         a.disconnect(NS)
         b.disconnect(NS)
+
+
+def test_cada_um_ve_a_propria_mao_durante_os_palpites(app):
+    """Pedido: quem vai dar o palpite precisa lembrar quantos escondeu."""
+    a, b = _mesa(app, 2)
+    try:
+        a.emit("iniciar", namespace=NS)
+        a.emit("esconder", {"quantidade": 3}, namespace=NS)
+        b.emit("esconder", {"quantidade": 1}, namespace=NS)
+        visto_por_a = _ultimo(a)
+        visto_por_b = _ultimo(b)
+        assert visto_por_a["fase"] == "palpites"
+        assert visto_por_a["minha_mao"] == 3
+        assert visto_por_b["minha_mao"] == 1
+        # Depois de um palpite a mão continua visível para quem espera a vez.
+        a.emit("palpite", {"palpite": 2}, namespace=NS)
+        assert _ultimo(a)["minha_mao"] == 3
+        assert _ultimo(b)["minha_mao"] == 1
+    finally:
+        a.disconnect(NS)
+        b.disconnect(NS)
+
+    client = app.test_client()
+    pagina = client.get("/surpresa/palitinho.html").get_data(as_text=True)
+    script = client.get("/surpresa/palitinho.js").get_data(as_text=True)
+    assert 'id="myHand"' in pagina and "Sua mão" in pagina
+    assert "el.myHand" in script and 'e.fase === "palpites"' in script

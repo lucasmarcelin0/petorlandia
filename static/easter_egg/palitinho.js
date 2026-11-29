@@ -38,6 +38,7 @@
     lobbyBox: $("lobbyBox"), winnerBox: $("winnerBox"), winnerText: $("winnerText"), startBtn: $("startBtn"),
     hideBox: $("hideBox"), choices: $("choices"), hideBtn: $("hideBtn"),
     guessBox: $("guessBox"), guesses: $("guesses"),
+    myHand: $("myHand"), myHandNum: $("myHandNum"), myHandSticks: $("myHandSticks"),
     revealBox: $("revealBox"), revealTitle: $("revealTitle"), revealSum: $("revealSum"),
     revealHit: $("revealHit"), revealRows: $("revealRows"),
     players: $("players"), kickBtn: $("kickBtn"), leaveBtn: $("leaveBtn"),
@@ -204,13 +205,22 @@
       }
     }
 
+    // ── Sua mão: visível depois de esconder e durante todos os palpites
+    const mostrarMao = e.na_partida && e.minha_mao !== null && e.minha_mao !== undefined
+      && (e.fase === "esconder" || e.fase === "palpites");
+    show(el.myHand, mostrarMao);
+    if (mostrarMao) {
+      el.myHandNum.textContent = `${e.minha_mao} palito${e.minha_mao === 1 ? "" : "s"}`;
+      el.myHandSticks.innerHTML = "";
+      el.myHandSticks.appendChild(desenharPalitos(e.minha_mao, 0, false));
+    }
+
     // ── Palpites
     const minhaVez = e.fase === "palpites" && e.da_vez === e.meu_id;
     show(el.guessBox, minhaVez);
     if (e.fase === "palpites") {
-      const mao = e.na_partida ? ` Sua mão: ${e.minha_mao}.` : "";
       if (minhaVez) {
-        setStatus("Sua vez! Qual é a soma de todas as mãos?", `Vale de 0 a ${e.total_em_jogo}.${mao} Números riscados já foram ditos.`);
+        setStatus("Sua vez! Qual é a soma de todas as mãos?", `Vale de 0 a ${e.total_em_jogo}. Números riscados já foram ditos.`);
         const ditos = new Set(e.jogadores.filter((p) => p.palpite !== null).map((p) => p.palpite));
         el.guesses.innerHTML = "";
         for (let n = 0; n <= e.total_em_jogo; n += 1) {
@@ -223,7 +233,7 @@
           el.guesses.appendChild(b);
         }
       } else {
-        setStatus(`Vez de ${nomeDe(e.da_vez)} dar o palpite.`, `A soma vai de 0 a ${e.total_em_jogo}.${mao}`);
+        setStatus(`Vez de ${nomeDe(e.da_vez)} dar o palpite.`, `A soma vai de 0 a ${e.total_em_jogo}.`);
       }
     }
 
