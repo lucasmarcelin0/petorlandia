@@ -49,9 +49,19 @@ document.getElementById('toggle-termos-{{ animal.id }}').addEventListener('click
       {% elif ext in ['doc', 'docx', 'odt', 'txt'] %}{% set doc_icon, doc_tone = 'fa-file-word', 'doc' %}
       {% elif ext in ['xls', 'xlsx', 'csv'] %}{% set doc_icon, doc_tone = 'fa-file-excel', 'xls' %}
       {% else %}{% set doc_icon, doc_tone = 'fa-file-lines', 'other' %}{% endif %}
-      <article class="doc-card">
+      <article class="doc-card" data-doc-id="{{ d.id }}">
         <div class="doc-card__main">
+          {# Formatos que o navegador mostra direto viram miniatura; HEIC e os
+             demais continuam com o ícone. Se a imagem falhar, volta o ícone.
+             Tocar na miniatura amplia pelo visualizador global (photo_lightbox.js). #}
+          {% if ext in ['jpg', 'jpeg', 'png', 'gif', 'webp'] and d.file_url %}
+          <span class="doc-card__thumb">
+            <img src="{{ d.file_url }}" alt="{{ nome_exibido }}" loading="lazy" decoding="async" data-doc-thumb data-zoom-caption="{{ nome_exibido }}">
+            <span class="doc-card__icon doc-card__icon--{{ doc_tone }}" aria-hidden="true"><i class="fa-solid {{ doc_icon }}"></i></span>
+          </span>
+          {% else %}
           <span class="doc-card__icon doc-card__icon--{{ doc_tone }}" aria-hidden="true"><i class="fa-solid {{ doc_icon }}"></i></span>
+          {% endif %}
           <div class="doc-card__info">
             <h6 class="doc-card__name" title="{{ d.filename }}">{{ nome_exibido }}</h6>
             <div class="doc-card__meta">
@@ -85,18 +95,31 @@ document.getElementById('toggle-termos-{{ animal.id }}').addEventListener('click
 {% endif %}
 
 {% if pode_documentar %}
-<form action="{{ url_for('upload_document', animal_id=animal.id) }}" method="post" enctype="multipart/form-data" class="doc-upload mt-2">
+<form action="{{ url_for('upload_document', animal_id=animal.id) }}" method="post" enctype="multipart/form-data" class="doc-upload mt-2" data-doc-upload data-max-files="5">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
   <h6 class="doc-upload__title"><i class="fa-solid fa-cloud-arrow-up me-2" aria-hidden="true"></i>Enviar novos documentos</h6>
   <div class="mb-2">
     <label for="documento-{{ animal.id }}" class="form-label">Arquivos</label>
-    <input id="documento-{{ animal.id }}" type="file" name="documento" class="form-control form-control-sm" multiple required>
+    <input id="documento-{{ animal.id }}" type="file" name="documento" class="form-control form-control-sm" multiple required data-doc-upload-input>
     <div class="form-text">Selecione at&eacute; 5 arquivos por envio.</div>
   </div>
+  <div class="doc-upload__preview d-none" data-doc-upload-preview aria-live="polite"></div>
   <div class="mb-2">
     <label for="descricao-{{ animal.id }}" class="form-label">Descrição (opcional)</label>
     <input id="descricao-{{ animal.id }}" type="text" name="descricao" class="form-control form-control-sm">
   </div>
-  <button class="btn btn-success"><i class="fa-solid fa-paper-plane me-1" aria-hidden="true"></i>Enviar</button>
+  <div class="doc-upload__status d-none" data-doc-upload-status role="status" aria-live="polite">
+    <div class="d-flex justify-content-between align-items-center mb-1 gap-2">
+      <span data-doc-upload-status-text>Enviando…</span>
+      <span class="fw-semibold" data-doc-upload-percent></span>
+    </div>
+    <div class="progress" role="progressbar" aria-label="Progresso do envio" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-doc-upload-progress>
+      <div class="progress-bar progress-bar-striped progress-bar-animated bg-success" style="width: 0%"></div>
+    </div>
+    <div class="form-text">N&atilde;o feche nem recarregue a p&aacute;gina at&eacute; terminar.</div>
+  </div>
+  <div class="alert alert-danger py-2 small d-none" data-doc-upload-error role="alert"></div>
+  <button class="btn btn-success" data-doc-upload-submit><i class="fa-solid fa-paper-plane me-1" aria-hidden="true"></i><span data-doc-upload-label>Enviar</span></button>
 </form>
 {% endif %}
+<script src="{{ url_for('static', filename='js/documentos_upload.js') }}?v=20261130-previa" defer></script>

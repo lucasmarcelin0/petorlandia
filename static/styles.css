@@ -6588,6 +6588,29 @@ main.container {
 .doc-upload { padding: 1rem; border: 1px solid rgba(100, 116, 139, 0.2); border-radius: 1rem; background: rgba(248, 250, 252, 0.8); }
 .doc-upload__title { font-weight: 700; color: #132238; margin-bottom: 0.9rem; }
 .doc-upload .btn { border-radius: 0.8rem; font-weight: 700; width: 100%; }
+/* Miniatura das fotos enviadas (toque amplia pelo photo_lightbox.js). */
+.doc-card__thumb {
+  flex: 0 0 auto; width: 4.5rem; height: 4.5rem; border-radius: 0.85rem; overflow: hidden;
+  background: rgba(100, 116, 139, 0.1); display: inline-flex; align-items: center; justify-content: center;
+}
+.doc-card__thumb img { width: 100%; height: 100%; object-fit: cover; cursor: zoom-in; display: block; }
+.doc-card__thumb .doc-card__icon { display: none; }
+.doc-card__thumb.is-broken { background: transparent; width: auto; height: auto; }
+.doc-card__thumb.is-broken img { display: none; }
+.doc-card__thumb.is-broken .doc-card__icon { display: inline-flex; }
+.doc-card--novo { border-color: #16a34a; box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.25); }
+.doc-upload__preview { display: grid; grid-template-columns: repeat(auto-fill, minmax(6.5rem, 1fr)); gap: 0.6rem; margin-bottom: 0.75rem; }
+.doc-upload__item { display: flex; flex-direction: column; gap: 0.3rem; min-width: 0; }
+.doc-upload__thumb {
+  width: 100%; aspect-ratio: 1 / 1; object-fit: cover; border-radius: 0.7rem;
+  border: 1px solid rgba(100, 116, 139, 0.2); background: #fff;
+}
+.doc-upload__thumb--icon { display: flex; align-items: center; justify-content: center; font-size: 1.8rem; color: #475569; }
+.doc-upload__caption { display: flex; flex-direction: column; min-width: 0; font-size: 0.72rem; line-height: 1.25; }
+.doc-upload__name { color: #132238; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.doc-upload__size { color: #64748b; }
+.doc-upload__status { margin-bottom: 0.75rem; font-size: 0.85rem; color: #132238; }
+.doc-upload__status .progress { height: 0.6rem; border-radius: 999px; }
 @media (min-width: 576px) {
   .doc-card { flex-direction: row; align-items: center; justify-content: space-between; }
   .doc-card__actions { border-top: 0; padding-top: 0; flex: 0 0 auto; flex-wrap: nowrap; }
