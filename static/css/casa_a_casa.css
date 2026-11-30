@@ -514,6 +514,30 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
   .cac-print-casas col:nth-child(9) { width: 9%; }
 }
 
+/* Totais: catorze colunas no A4 em pé. A largura fixa garante que "Concluído" não passe da margem. */
+@media print {
+  .cac-print-totais .cac-relatorio { table-layout: fixed; font-size: 7pt; }
+  .cac-print-totais .cac-relatorio th, .cac-print-totais .cac-relatorio td { padding: 1mm .7mm; overflow-wrap: anywhere; }
+  .cac-print-totais .cac-relatorio thead th { font-size: 6pt; letter-spacing: 0; text-transform: none; overflow-wrap: normal; }
+  .cac-print-totais .cac-relatorio tr { break-inside: avoid; }
+  .cac-print-totais .cac-relatorio tbody th small { display: block; }
+  .cac-print-totais .cac-relatorio .cac-link-botao { min-height: 0; }
+  .cac-print-totais thead th:nth-child(1) { width: 9%; }
+  .cac-print-totais thead th:nth-child(2) { width: 12%; }
+  .cac-print-totais thead th:nth-child(3) { width: 14%; }
+  .cac-print-totais thead th:nth-child(4) { width: 7.5%; }
+  .cac-print-totais thead th:nth-child(5) { width: 3.5%; }
+  .cac-print-totais thead th:nth-child(6) { width: 3.5%; }
+  .cac-print-totais thead th:nth-child(7) { width: 3.5%; }
+  .cac-print-totais thead th:nth-child(8) { width: 3.5%; }
+  .cac-print-totais thead th:nth-child(9) { width: 5%; }
+  .cac-print-totais thead th:nth-child(10) { width: 4.5%; }
+  .cac-print-totais thead th:nth-child(11) { width: 8%; }
+  .cac-print-totais thead th:nth-child(12) { width: 9.5%; }
+  .cac-print-totais thead th:nth-child(13) { width: 9%; }
+  .cac-print-totais thead th:nth-child(14) { width: 7.5%; }
+}
+
 @media print {
   @page { size: A4 portrait; margin: 10mm; }
   body.cac { display: block; height: auto; overflow: visible; background: #fff; }
