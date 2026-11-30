@@ -1856,6 +1856,13 @@ def _mcp_find_animal_for_tool(user, tool_args):
     )
 
 
+def _mcp_can_prescribe(user):
+    """Mesma autorização da guia Medicamentos do site (salvar_bloco_prescricao)."""
+    # Late-binding: testes fazem monkeypatch de app.can_act_as_veterinarian.
+    import app as app_module
+    return bool(app_module.can_act_as_veterinarian(user))
+
+
 def _mcp_prescription_text(value, limit=None):
     text = str(value or '').strip()
     if limit:
@@ -3256,6 +3263,12 @@ def mcp_server():
                 return confirmation_error
             if not has_veterinarian_profile(user):
                 return _mcp_err(req_id, -32003, 'This MCP tool is restricted to veterinarian accounts.')
+            if not _mcp_can_prescribe(user):
+                return _mcp_err(
+                    req_id,
+                    -32003,
+                    'Apenas veterinários ou estagiários supervisionados podem prescrever.',
+                )
             animal = _mcp_find_animal_for_tool(user, tool_args)
             if not animal:
                 return _mcp_err(req_id, -32004, 'Animal não encontrado no escopo disponível para este usuário.')

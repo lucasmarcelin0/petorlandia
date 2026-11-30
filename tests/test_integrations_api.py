@@ -3247,3 +3247,48 @@ def test_mcp_registrar_prescricao_cria_bloco_na_guia_medicamentos(app, client):
         "confirmar_gravacao": "sim", "animal_id": animal_id, "medicamentos": [],
     }, 5)
     assert "error" in vazio
+
+
+def test_mcp_registrar_prescricao_nega_estagiario_sem_supervisor(app, client):
+    with app.app_context():
+        clinic = Clinica(nome="Clinica Estagio")
+        db.session.add(clinic)
+        db.session.flush()
+        intern = User(
+            name="Estagiaria Sem Supervisor",
+            email="estagiaria-sem-sup@example.com",
+            role="veterinario",
+            worker="veterinario",
+            clinica_id=clinic.id,
+        )
+        intern.set_password("secret123")
+        db.session.add(intern)
+        db.session.flush()
+        db.session.add(Veterinario(
+            user_id=intern.id, crmv=None, habilitacao="estagiario", clinica_id=clinic.id,
+        ))
+        animal = Animal(name="Paciente Estagio", clinica_id=clinic.id, user_id=intern.id)
+        db.session.add(animal)
+        db.session.commit()
+        animal_id = animal.id
+        token_value = _create_token(intern.id, scope="profile consultations:write pets:read")
+
+    resp = client.post(
+        "/mcp",
+        headers={"Authorization": f"Bearer {token_value}"},
+        json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "registrar_prescricao",
+            "arguments": {
+                "confirmar_gravacao": "sim",
+                "animal_id": animal_id,
+                "medicamentos": [{"medicamento": "Dipirona"}],
+            },
+        }},
+    )
+    body = resp.get_json()
+    assert "error" in body
+    assert body["error"]["code"] in (-32003, -32004)
+
+    from models import BlocoPrescricao
+    with app.app_context():
+        assert BlocoPrescricao.query.filter_by(animal_id=animal_id).count() == 0
