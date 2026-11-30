@@ -1633,12 +1633,61 @@ _CONTA_SITUACAO = {"TRABALHADO": "trabalhados", "FECHADO": "fechados", "DESOCUPA
                    "TEMPORADA": "temporada", "PARCIAL": "parciais", "RECUSA": "recusas"}
 
 
-def relatorio(inicio: date, fim: date) -> dict:
+def _casa_do_relatorio(visita=None, imovel=None, ruas=()) -> dict:
+    """Uma casa do relatório: o endereço da base (ou o anotado na visita) e o que foi registrado nela."""
+    if imovel is not None:
+        endereco = {"imovel": imovel[0], "rua": ruas[imovel[3]], "numero": imovel[4], "complemento": imovel[5]}
+    else:
+        endereco = {"imovel": visita.imovel, "rua": visita.logradouro or "", "numero": visita.numero or "",
+                    "complemento": visita.complemento or ""}
+    if visita is None:
+        return {**endereco, "situacao": ""}
+    return {**endereco, "situacao": visita.situacao, "hora": (_iso(visita.horario_visita) or "")[11:16],
+            "agente": visita.agente or "", "larva": bool(visita.larvas_encontradas), "tubitos": visita.tubitos or 0,
+            "rec_existentes": visita.recipientes_existentes or 0, "rec_agua": visita.recipientes_agua or 0,
+            "rec_larva": visita.recipientes_larva or 0, "mecanico": bool(visita.controle_mecanico),
+            "alternativo": bool(visita.controle_alternativo), "focal": bool(visita.tratamento_focal),
+            "produtos": _nomes_produtos(visita.focal_produto), "recuperado": bool(visita.recuperacao),
+            "recipientes": _tipos_em_texto(visita), "observacao": visita.observacao or ""}
+
+
+def _incluir_casas(linhas: dict, ultimas: dict) -> None:
+    """Põe em cada quarteirão do relatório uma linha por casa, na ordem da volta.
+
+    Entram também as casas sem visita no dia. As visitadas que hoje não estão na base
+    do quarteirão (endereço excluído ou movido) vão no fim: a lista sempre fecha com os totais.
+    """
+    dados = base()
+    dos_blocos = {bloco for _dia, bloco in linhas}
+    previstas = defaultdict(list)
+    for imovel in dados["imoveis"]:
+        bloco = dados["blocos"][imovel[6]]["id"]
+        if bloco in dos_blocos:
+            previstas[bloco].append(imovel)
+    visitas, no_dia = defaultdict(dict), defaultdict(set)
+    for (dia, bloco, imovel), visita in ultimas.items():
+        visitas[(dia, bloco)][imovel] = visita
+        no_dia[dia].add(imovel)
+    for (dia, bloco), linha in linhas.items():
+        restantes = dict(visitas[(dia, bloco)])
+        casas = []
+        for imovel in previstas[bloco]:
+            visita = restantes.pop(imovel[0], None)
+            # Visitada no mesmo dia por outro quarteirão (endereço movido depois): já aparece lá.
+            if visita is not None or imovel[0] not in no_dia[dia]:
+                casas.append(_casa_do_relatorio(visita, imovel, dados["ruas"]))
+        casas.extend(_casa_do_relatorio(visita) for visita in sorted(
+            restantes.values(), key=lambda v: (v.logradouro or "", v.numero or "", v.id)))
+        linha["casas"] = casas
+
+
+def relatorio(inicio: date, fim: date, com_casas: bool = False, so_bloco: str | None = None) -> dict:
     """Dias do período, cada um com totais e uma linha por quarteirão trabalhado ou planejado.
 
     Vale a última visita de cada imóvel no dia, como no boletim. Cada quarteirão traz
     também o plano (responsáveis, Ls, atividade, se foi concluído), os agentes que
-    registraram e os recipientes por grupo (A a G).
+    registraram e os recipientes por grupo (A a G). ``com_casas`` acrescenta uma linha
+    por casa e ``so_bloco`` limita a resposta a um quarteirão.
     """
     from models.entomologia import EntomologiaQuarteiraoTrabalho as Q
 
@@ -1655,6 +1704,8 @@ def relatorio(inicio: date, fim: date) -> dict:
 
     linhas: dict = {}
     for (dia, bloco, _imovel), v in ultimas.items():
+        if so_bloco not in (None, bloco):
+            continue
         linha = linhas.setdefault((dia, bloco), nova_linha(dia, bloco, v.setor, v.quarteirao))
         linha["imoveis"] += 1
         linha[_CONTA_SITUACAO.get(v.situacao, "trabalhados")] += 1
@@ -1680,6 +1731,8 @@ def relatorio(inicio: date, fim: date) -> dict:
             linha["atividades"].append(v.atividade)
 
     for plano in Q.query.filter(Q.data >= inicio, Q.data <= fim).order_by(Q.id).all():
+        if so_bloco not in (None, plano.bloco):
+            continue
         linha = linhas.setdefault((plano.data, plano.bloco), nova_linha(plano.data, plano.bloco, plano.setor,
                                                                         plano.quarteirao))
         linha["planos"].append({"responsavel": plano.responsavel or "", "parte": plano.parte or "",
@@ -1688,6 +1741,8 @@ def relatorio(inicio: date, fim: date) -> dict:
             linha["atividades"].append(plano.atividade)
     for linha in linhas.values():
         linha["concluido"] = bool(linha["planos"]) and all(p["concluido"] for p in linha["planos"])
+    if com_casas:
+        _incluir_casas(linhas, ultimas)
 
     dias = []
     for dia in sorted({chave[0] for chave in linhas}, reverse=True):
@@ -1726,4 +1781,28 @@ def relatorio_csv(inicio: date, fim: date) -> str:
                            q["recuperados"], q["com_larva"], q["tubitos"], q["rec_existentes"], q["rec_agua"],
                            q["rec_larva"], q["mecanico"], q["alternativo"], q["focal"], q["natular"], q["vectobac"],
                            *[q["grupos"][grupo] for grupo in grupos]])
+    return _csv(cabecalho, linhas)
+
+
+def relatorio_casas_csv(inicio: date, fim: date, so_bloco: str | None = None) -> str:
+    """O relatório do quarteirão aberto: uma linha por casa, com as que ficaram sem visita no dia."""
+    sim = lambda valor: "SIM" if valor else "NAO"
+    cabecalho = ["DATA", "SETOR", "QUARTEIRAO", "ORDEM", "LOGRADOURO", "NUMERO", "COMPLEMENTO", "SITUACAO", "HORA",
+                 "AGENTE", "COM LARVA", "TUBITOS", "REC. EXIST.", "REC. AGUA", "REC. LARVA", "MECANICO",
+                 "ALTERNATIVO", "FOCAL", "PRODUTO FOCAL", "RECUPERADO", "TIPOS DE RECIPIENTE", "OBSERVACAO"]
+    linhas = []
+    for dia in reversed(relatorio(inicio, fim, True, so_bloco)["dias"]):
+        for q in dia["quarteiroes"]:
+            for ordem, casa in enumerate(q["casas"], 1):
+                linha = [q["data"], q["setor"], q["quarteirao"], ordem, _texto_de_planilha(casa["rua"]),
+                         _texto_de_planilha(casa["numero"]), _texto_de_planilha(casa["complemento"])]
+                if casa["situacao"]:
+                    linha += [SITUACOES.get(casa["situacao"], casa["situacao"]), casa["hora"],
+                              _texto_de_planilha(casa["agente"]), sim(casa["larva"]), casa["tubitos"],
+                              casa["rec_existentes"], casa["rec_agua"], casa["rec_larva"], sim(casa["mecanico"]),
+                              sim(casa["alternativo"]), sim(casa["focal"]), casa["produtos"],
+                              sim(casa["recuperado"]), casa["recipientes"], _texto_de_planilha(casa["observacao"])]
+                else:
+                    linha += ["Sem visita"] + [""] * (len(cabecalho) - len(linha) - 1)
+                linhas.append(linha)
     return _csv(cabecalho, linhas)

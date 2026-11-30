@@ -43,6 +43,11 @@ barra lateral do SFA. Tela própria, leve, pensada primeiro para o celular.
   recuperadas) e uma linha por quarteirão com atividade, responsáveis (com o L),
   visitados/previstos, recipientes por grupo A–G e se foi concluído. Imprime em A4
   e baixa em planilha (`…/relatorio.csv`).
+  **Casa por casa**: cada quarteirão do relatório abre ("▸ Casas") uma linha por casa,
+  na ordem da volta, com situação, hora, agente, larva, tubitos, recipientes, controles,
+  tipos de recipiente e observação, inclusive as casas sem visita no dia. Imprime em A4
+  deitado, separado por quarteirão e dia (um quarteirão ou o período inteiro), e baixa em
+  planilha (`…/relatorio-casas.csv`, com `bloco` opcional). O cadastro de moradores não entra.
 - **Impressão A4**: prévia por dia, trabalhador ou quarteirão. Cada quarteirão
   tem cabeçalho, mapa vetorial, todos os endereços numerados da base, complementos,
   campos do boletim, linhas para imóveis adicionais, legenda e assinatura. Folhas

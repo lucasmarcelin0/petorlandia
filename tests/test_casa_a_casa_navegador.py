@@ -205,3 +205,45 @@ def test_toque_no_numero_sobrevive_a_atualizacao_da_equipe_no_meio_do_toque(nave
         assert not erros, erros
     finally:
         contexto.close()
+
+
+# ---------------------------------------------------------------------------
+# Relatório casa por casa
+# ---------------------------------------------------------------------------
+# Regra protegida: no escritório, o quarteirão do relatório abre uma linha por casa, e a impressão
+# sai com a mesma lista (com ou sem as casas sem visita, conforme a caixa marcada).
+
+def test_relatorio_do_quarteirao_abre_e_imprime_casa_por_casa(navegador, client, base):
+    _casa.entrar(client, _casa.agente())
+    _casa.enviar(client, _casa.visita(base["a"], "1001", uuid="visita-tela-1", recipientes=[{"t": 1, "e": 2}]),
+                 _casa.visita(base["a"], "1002", "RECUSA", "visita-tela-2"))
+    contexto = navegador.new_context(viewport={"width": 1280, "height": 900}, service_workers="block")
+    contexto.add_init_script("localStorage.setItem('cac:prefs:v1', JSON.stringify({modo: 'escritorio', painel: true}));"
+                             "window.impressoes = 0; window.print = () => { window.impressoes += 1; };")
+    contexto.route("**/*", _tratar(client))
+    aba = contexto.new_page()
+    erros: list[str] = []
+    aba.on("pageerror", lambda e: erros.append(str(e)))
+    try:
+        aba.goto(ORIGEM + TELA)
+        aba.get_by_text("📊 Relatório").click()
+        aba.locator(".cac-ver-casas").click()
+        linhas = aba.locator(".cac-casas-abertas tbody tr:not(.total)")
+        linhas.first.wait_for()
+        assert linhas.count() == 4 and aba.locator(".cac-casas-abertas tr.sem-visita").count() == 2
+        assert "2 com visita · 2 sem visita" in aba.locator(".cac-casas-abertas tr.total").inner_text()
+
+        impressas = aba.locator("#cac-impressao .cac-print-casas tbody tr:not(.total)")
+        aba.get_by_text("Imprimir este quarteirão").click()
+        aba.wait_for_function("() => window.impressoes === 1")
+        assert impressas.count() == 4
+
+        aba.locator(".cac-sem-visita input").uncheck()
+        assert linhas.count() == 2
+        aba.get_by_text("Imprimir casa por casa").click()
+        aba.wait_for_function("() => window.impressoes === 2")
+        assert impressas.count() == 2
+        assert "não estão listadas" in aba.locator("#cac-impressao footer").text_content()
+        assert not erros, erros
+    finally:
+        contexto.close()

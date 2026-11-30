@@ -1,4 +1,6 @@
 """Casa a casa: base em branco, plano do dia, visitas do boletim oficial e acesso."""
+import csv
+import io
 from datetime import timedelta
 
 import pytest
@@ -241,7 +243,7 @@ def test_plano_recupera_csrf_json_com_token_atualizado(client, base, app):
     dados = {'acao': 'planejar', 'blocos': [base['a']], 'responsavel_id': ana.id,
              'esperado': [{'b': base['a']}]}
     pagina = client.get(RAIZ, **HTTPS).get_data(as_text=True)
-    assert 'casa_a_casa.js?v=20261126-prefeitura' in pagina
+    assert 'casa_a_casa.js?v=20261130-casas' in pagina
     rejeitada = client.post(RAIZ + '/plano', json=dados,
                            headers={'Accept': 'application/json', 'X-CSRFToken': 'vencido'}, **HTTPS)
     assert rejeitada.status_code == 400 and rejeitada.is_json
@@ -669,6 +671,66 @@ def test_relatorio_do_dia_por_quarteirao(client, base):
     assert any('Ana Agente (L Nordeste) + Bia Agente (L Sudoeste)' in linha for linha in planilha)
     longe = (hoje - timedelta(days=90)).isoformat()
     assert client.get(f"{RAIZ}/relatorio.json?inicio={longe}&fim={hoje}", **HTTPS).status_code == 400
+
+
+def test_relatorio_casa_por_casa(client, base):
+    ana = agente()
+    entrar(client, ana)
+    hoje = hoje_local()
+    planejar(client, 'planejar', [base['a'], base['b']], responsavel_id=ana.id, atividade='VI_ROTINA')
+    enviar(client,
+           visita(base['a'], '1001', 'FECHADO', 'visita-c0'),
+           visita(base['a'], '1001', uuid='visita-c1', recipientes=[{'t': 1, 'e': 2}, {'t': 39, 'e': 1, 'l': 1}],
+                  tubitos=1, tratamento_focal=True, focal_produto='NATULAR', observacao='=portão azul'),
+           visita(base['a'], '1002', 'RECUSA', 'visita-c2'),
+           # Endereço que não está na base do quarteirão: não pode sumir da lista.
+           visita(base['a'], 'fora-da-base', 'DESOCUPADO', 'visita-c3', logradouro='Rua Nova', numero='99'))
+
+    # O relatório de sempre continua sem as casas (leve); elas só vão quando pedidas.
+    simples = client.get(f"{RAIZ}/relatorio.json?inicio={hoje}&fim={hoje}", **HTTPS).json
+    assert all('casas' not in q for q in simples['dias'][0]['quarteiroes'])
+
+    (dia,) = client.get(f"{RAIZ}/relatorio.json?inicio={hoje}&fim={hoje}&casas=1", **HTTPS).json['dias']
+    a = next(q for q in dia['quarteiroes'] if q['bloco'] == base['a'])
+    b = next(q for q in dia['quarteiroes'] if q['bloco'] == base['b'])
+    assert b['casas'] == []
+    ordem = [imovel[0] for imovel in servico.base()['imoveis']]
+    assert [casa['imovel'] for casa in a['casas']] == ordem + ['fora-da-base']
+    casas = {casa['imovel']: casa for casa in a['casas']}
+    # Vale a última visita do dia, com o endereço da base.
+    um = casas['1001']
+    assert (um['rua'], um['numero'], um['situacao'], um['agente']) == ('Rua Um', '10', 'TRABALHADO', 'Ana Agente')
+    assert (um['larva'], um['tubitos'], um['focal'], um['produtos']) == (True, 1, True, 'Natular')
+    assert (um['rec_existentes'], um['rec_agua'], um['rec_larva']) == (3, 1, 1) and 'G39' in um['recipientes']
+    assert casas['1002']['situacao'] == 'RECUSA' and casas['1003-fundos']['situacao'] == ''
+    assert casas['1003-fundos']['complemento'] == 'Fundos'
+    assert (casas['fora-da-base']['rua'], casas['fora-da-base']['numero']) == ('Rua Nova', '99')
+    # As linhas fecham com os totais do quarteirão.
+    visitadas = [casa for casa in a['casas'] if casa['situacao']]
+    assert len(visitadas) == a['imoveis'] == 3
+    for conta in ('tubitos', 'rec_existentes', 'rec_agua', 'rec_larva'):
+        assert sum(casa[conta] for casa in visitadas) == a[conta]
+
+    # Um quarteirão só.
+    (dia,) = client.get(f"{RAIZ}/relatorio.json?inicio={hoje}&fim={hoje}&casas=1&bloco={base['a']}", **HTTPS).json['dias']
+    assert [q['bloco'] for q in dia['quarteiroes']] == [base['a']] and dia['quarteiroes'][0]['casas'] == a['casas']
+
+    resposta = client.get(f"{RAIZ}/relatorio-casas.csv?inicio={hoje}&fim={hoje}&bloco={base['a']}", **HTTPS)
+    assert resposta.status_code == 200 and resposta.headers['Cache-Control'] == 'private, no-store'
+    planilha = list(csv.DictReader(io.StringIO(resposta.get_data(as_text=True).lstrip('\ufeff')), delimiter=';'))
+    assert [linha['ORDEM'] for linha in planilha] == ['1', '2', '3', '4', '5']
+    linha = next(linha for linha in planilha if linha['NUMERO'] == '10')
+    assert (linha['SITUACAO'], linha['COM LARVA'], linha['OBSERVACAO']) == ('Trabalhado', 'SIM', "'=portão azul")
+    sem = [linha for linha in planilha if linha['SITUACAO'] == 'Sem visita']
+    assert len(sem) == 2 and all(linha['REC. EXIST.'] == linha['OBSERVACAO'] == '' for linha in sem)
+
+
+def test_relatorio_por_casa_nao_abre_para_quem_esta_fora(client, restrito, base):
+    hoje = hoje_local()
+    sair(client)
+    for caminho in ('relatorio.json', 'relatorio-casas.csv'):
+        resposta = client.get(f"{RAIZ}/{caminho}?inicio={hoje}&fim={hoje}&casas=1", **HTTPS)
+        assert resposta.status_code in (302, 401, 403, 404)
 
 
 def test_administrador_inclui_trabalhador_pelo_email(client, base):
