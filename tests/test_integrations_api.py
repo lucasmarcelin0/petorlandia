@@ -3158,3 +3158,92 @@ def test_mcp_anexar_laudo_bloco_exames_cria_bloco_e_anexa_em_existente(app, clie
               "params": {"name": "anexar_laudo_bloco_exames", "arguments": {"bloco_id": bloco_id, "laudo_arquivo": arquivo}}},
     )
     assert "error" in sem_confirmacao.get_json()
+
+
+def test_mcp_registrar_prescricao_cria_bloco_na_guia_medicamentos(app, client):
+    from models import BlocoPrescricao
+
+    with app.app_context():
+        clinic = Clinica(nome="Clinica Receitas")
+        db.session.add(clinic)
+        db.session.flush()
+        vet_user = User(
+            name="Dr. Receita",
+            email="receita-mcp@example.com",
+            role="veterinario",
+            worker="veterinario",
+            clinica_id=clinic.id,
+        )
+        vet_user.set_password("secret123")
+        db.session.add(vet_user)
+        db.session.flush()
+        db.session.add(Veterinario(user_id=vet_user.id, crmv="CRMV-7070", clinica_id=clinic.id))
+        db.session.commit()
+        clinic_id = clinic.id
+        token_value = _create_token(
+            vet_user.id,
+            scope="profile tutors:write pets:write consultations:write pets:read",
+        )
+
+    headers = {"Authorization": f"Bearer {token_value}"}
+
+    def call(name, arguments, req_id):
+        resp = client.post(
+            "/mcp",
+            headers=headers,
+            json={"jsonrpc": "2.0", "id": req_id, "method": "tools/call",
+                  "params": {"name": name, "arguments": arguments}},
+        )
+        assert resp.status_code == 200
+        return resp.get_json()
+
+    tools = client.post(
+        "/mcp", headers=headers,
+        json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+    ).get_json()["result"]["tools"]
+    assert "registrar_prescricao" in {tool["name"] for tool in tools}
+
+    cadastro = call("cadastrar_tutor_e_pets", {
+        "confirmar_gravacao": "sim",
+        "tutor": {"nome": "Tutora Receita", "telefone": "16999991111"},
+        "pets": [{"nome": "Magla", "especie": "cao", "sexo": "Macho"}],
+    }, 2)
+    animal_id = json.loads(cadastro["result"]["content"][0]["text"])["pets"][0]["id"]
+
+    sem_confirmacao = call("registrar_prescricao", {
+        "animal_id": animal_id,
+        "medicamentos": [{"medicamento": "Dipirona"}],
+    }, 3)
+    assert "error" in sem_confirmacao
+
+    resultado = call("registrar_prescricao", {
+        "confirmar_gravacao": "sim",
+        "animal_id": animal_id,
+        "instrucoes_gerais": "Usar colar elisabetano.",
+        "medicamentos": [
+            {"medicamento": "Cefalexina 500 mg cápsula", "dosagem": "2 cápsulas",
+             "frequencia": "a cada 12 horas", "duracao": "10 dias", "observacoes": "descartada"},
+            {"medicamento": "Sulfadiazina de prata 1% creme",
+             "observacoes": "Aplicar fina camada 2x ao dia."},
+        ],
+    }, 4)
+    payload = json.loads(resultado["result"]["content"][0]["text"])
+    assert payload["clinica_id"] == clinic_id
+    assert len(payload["medicamentos"]) == 2
+    assert payload["medicamentos"][0]["observacoes"] is None
+    assert payload["medicamentos"][1]["observacoes"] == "Aplicar fina camada 2x ao dia."
+
+    with app.app_context():
+        bloco = db.session.get(BlocoPrescricao, payload["bloco_id"])
+        assert bloco.animal_id == animal_id
+        assert bloco.clinica_id == clinic_id
+        assert bloco.instrucoes_gerais == "Usar colar elisabetano."
+        assert [p.medicamento for p in bloco.prescricoes] == [
+            "Cefalexina 500 mg cápsula",
+            "Sulfadiazina de prata 1% creme",
+        ]
+
+    vazio = call("registrar_prescricao", {
+        "confirmar_gravacao": "sim", "animal_id": animal_id, "medicamentos": [],
+    }, 5)
+    assert "error" in vazio
