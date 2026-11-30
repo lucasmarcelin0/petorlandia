@@ -3535,6 +3535,100 @@ def test_upload_documents_limits_to_five(monkeypatch, app):
         assert AnimalDocumento.query.filter_by(animal_id=animal_id).count() == 0
 
 
+def _setup_vet_animal_for_upload(app, monkeypatch):
+    with app.app_context():
+        db.drop_all()
+        db.create_all()
+        tutor = User(id=1, name='Tutor', email='t@t')
+        tutor.set_password('x')
+        vet = User(id=2, name='Vet', email='v@v', worker='veterinario')
+        vet.set_password('x')
+        animal = Animal(id=1, name='Dog', user_id=tutor.id, added_by_id=vet.id)
+        db.session.add_all([tutor, vet, animal])
+        db.session.commit()
+        animal_id = animal.id
+        vet_id = vet.id
+
+    import flask_login.utils as login_utils
+    monkeypatch.setattr(login_utils, '_get_user', lambda: User.query.get(vet_id))
+    monkeypatch.setattr(app_module, 'is_veterinarian', lambda *args, **kwargs: True)
+    monkeypatch.setattr(app_module, 'upload_to_s3', lambda *a, **k: 'http://doc')
+    return animal_id
+
+
+def test_upload_document_xhr_returns_json_with_new_ids(app, monkeypatch):
+    animal_id = _setup_vet_animal_for_upload(app, monkeypatch)
+    client = app.test_client()
+    resp = client.post(
+        f'/animal/{animal_id}/documentos',
+        data={'documento': [(BytesIO(b'a'), 'foto-1.jpg'), (BytesIO(b'b'), 'foto-2.jpg')]},
+        content_type='multipart/form-data',
+        headers={'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest'},
+    )
+    assert resp.status_code == 200
+    payload = resp.get_json()
+    assert payload['ok'] is True
+    assert payload['message'] == '2 documentos enviados com sucesso!'
+    with app.app_context():
+        ids = sorted(d.id for d in AnimalDocumento.query.filter_by(animal_id=animal_id))
+    assert sorted(payload['doc_ids']) == ids
+    # A mensagem fica para a página recarregada mostrar.
+    with client.session_transaction() as sess:
+        assert ('success', '2 documentos enviados com sucesso!') in sess.get('_flashes', [])
+
+
+def test_upload_document_xhr_rejects_more_than_five_with_json(app, monkeypatch):
+    animal_id = _setup_vet_animal_for_upload(app, monkeypatch)
+    client = app.test_client()
+    resp = client.post(
+        f'/animal/{animal_id}/documentos',
+        data={'documento': [(BytesIO(b'x'), f'f{i}.jpg') for i in range(6)]},
+        content_type='multipart/form-data',
+        headers={'Accept': 'application/json'},
+    )
+    assert resp.status_code == 400
+    assert resp.get_json()['ok'] is False
+    with app.app_context():
+        assert AnimalDocumento.query.filter_by(animal_id=animal_id).count() == 0
+
+
+def test_upload_document_xhr_reports_storage_failure(app, monkeypatch):
+    animal_id = _setup_vet_animal_for_upload(app, monkeypatch)
+    monkeypatch.setattr(app_module, 'upload_to_s3', lambda *a, **k: None)
+    client = app.test_client()
+    resp = client.post(
+        f'/animal/{animal_id}/documentos',
+        data={'documento': (BytesIO(b'x'), 'f.jpg')},
+        content_type='multipart/form-data',
+        headers={'Accept': 'application/json'},
+    )
+    assert resp.status_code == 502
+    assert resp.get_json() == {
+        'ok': False, 'message': 'Falha ao enviar arquivo.', 'category': 'danger', 'doc_ids': [],
+    }
+
+
+def test_documentos_partial_shows_image_thumbnail_and_upload_preview(app):
+    with app.app_context():
+        with flask_app.test_request_context():
+            template = flask_app.jinja_env.get_template('partials/documentos.html')
+            tutor = SimpleNamespace(name='Fulano', phone='')
+            foto = SimpleNamespace(id=7, veterinario_id=1, filename='a' * 32 + '_20261130_121500.jpg',
+                                   file_url='https://bucket.s3.amazonaws.com/documentos/foto.jpg')
+            pdf = SimpleNamespace(id=8, veterinario_id=1, filename='laudo.pdf', file_url='http://example.com/laudo.pdf')
+            animal = SimpleNamespace(id=1, documentos=[foto, pdf])
+            current_user = SimpleNamespace(role='admin', worker='veterinario', id=1)
+            rendered = template.render(animal=animal, tutor=tutor, current_user=current_user)
+    assert 'data-doc-id="7"' in rendered
+    assert '<img src="https://bucket.s3.amazonaws.com/documentos/foto.jpg"' in rendered
+    assert rendered.count('data-doc-thumb') == 1  # PDF continua com ícone
+    assert 'js/documentos_upload.js' in rendered
+    with open('templates/partials/documentos.html', encoding='utf-8') as fh:
+        source = fh.read()
+    assert 'data-doc-upload-preview' in source
+    assert 'data-doc-upload-progress' in source
+
+
 def test_upload_document_redirects_to_referrer(app, monkeypatch):
     client = app.test_client()
     with app.app_context():

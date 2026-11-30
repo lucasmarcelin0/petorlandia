@@ -1221,21 +1221,45 @@ def _resumo_ficha_animal(animal, consultas_query):
     }
 
 
+def _upload_document_wants_json():
+    """O formulário da aba Documentos envia por XHR (com barra de progresso)
+    e pede JSON; sem JavaScript, o envio comum continua com flash + redirect."""
+    accept = (request.headers.get('Accept') or '').lower()
+    xrw = (request.headers.get('X-Requested-With') or '').lower()
+    return 'application/json' in accept or xrw == 'xmlhttprequest'
+
+
+def _upload_document_response(animal, message, category, status=200, doc_ids=None):
+    # O flash vale nos dois modos: no XHR a página recarrega em seguida e
+    # mostra a mesma mensagem que o envio comum mostraria.
+    flash(message, category)
+    if _upload_document_wants_json():
+        return jsonify({
+            'ok': category == 'success',
+            'message': message,
+            'category': category,
+            'doc_ids': list(doc_ids or []),
+        }), status
+    return redirect(request.referrer or url_for('ficha_animal', animal_id=animal.id))
+
+
 @bp.route('/animal/<int:animal_id>/documentos', methods=['POST'])
 @login_required
 def upload_document(animal_id):
     animal = get_animal_or_404(animal_id)
     if not can_edit_animal_record(current_user, animal):
-        flash(veterinarian_denial_message('Apenas veterinários podem enviar documentos.'), 'danger')
-        return redirect(request.referrer or url_for('ficha_animal', animal_id=animal.id))
+        return _upload_document_response(
+            animal,
+            veterinarian_denial_message('Apenas veterinários podem enviar documentos.'),
+            'danger',
+            403,
+        )
 
     files = [file for file in request.files.getlist('documento') if file and file.filename]
     if not files:
-        flash('Nenhum arquivo enviado.', 'danger')
-        return redirect(request.referrer or url_for('ficha_animal', animal_id=animal.id))
+        return _upload_document_response(animal, 'Nenhum arquivo enviado.', 'danger', 400)
     if len(files) > 5:
-        flash('Envie no máximo 5 documentos por vez.', 'danger')
-        return redirect(request.referrer or url_for('ficha_animal', animal_id=animal.id))
+        return _upload_document_response(animal, 'Envie no máximo 5 documentos por vez.', 'danger', 400)
 
     descricao = (request.form.get('descricao') or '').strip().lower()
     tipo_termo = (request.form.get('tipo') or descricao)
@@ -1253,8 +1277,7 @@ def upload_document(animal_id):
         file_url = upload_to_s3(file, filename, folder='documentos')
         if not file_url:
             db.session.rollback()
-            flash('Falha ao enviar arquivo.', 'danger')
-            return redirect(request.referrer or url_for('ficha_animal', animal_id=animal.id))
+            return _upload_document_response(animal, 'Falha ao enviar arquivo.', 'danger', 502)
 
         documento = AnimalDocumento(
             animal_id=animal.id,
@@ -1268,10 +1291,12 @@ def upload_document(animal_id):
     db.session.commit()
 
     if len(documentos_criados) == 1:
-        flash('Documento enviado com sucesso!', 'success')
+        mensagem = 'Documento enviado com sucesso!'
     else:
-        flash(f'{len(documentos_criados)} documentos enviados com sucesso!', 'success')
-    return redirect(request.referrer or url_for('ficha_animal', animal_id=animal.id))
+        mensagem = f'{len(documentos_criados)} documentos enviados com sucesso!'
+    return _upload_document_response(
+        animal, mensagem, 'success', 200, doc_ids=[doc.id for doc in documentos_criados]
+    )
 
 
 @bp.route('/animal/<int:animal_id>/documentos/<int:doc_id>/delete', methods=['POST'])
