@@ -113,6 +113,7 @@ def register(bp, require_access):
                 'recipientes_csv': url_for('sfa_routes.casa_a_casa_recipientes_csv', token=_token()),
                 'relatorio': url_for('sfa_routes.casa_a_casa_relatorio', token=_token()),
                 'relatorio_csv': url_for('sfa_routes.casa_a_casa_relatorio_csv', token=_token()),
+                'relatorio_casas_csv': url_for('sfa_routes.casa_a_casa_relatorio_casas_csv', token=_token()),
                 'equipe': url_for('sfa_routes.casa_a_casa_equipe'),
                 'painel': url_for('sfa_routes.entomologia', token=_token()),
                 **_urls_prefeitura(),
@@ -598,7 +599,8 @@ def register(bp, require_access):
         inicio, fim = _periodo()
         if (fim - inicio).days > 62:
             abort(400)
-        return _sem_cache(jsonify(relatorio(inicio, fim)))
+        return _sem_cache(jsonify(relatorio(inicio, fim, request.args.get('casas') == '1',
+                                            request.args.get('bloco') or None)))
 
     @bp.route('/entomologia/casa-a-casa/relatorio.csv')
     @require_access
@@ -606,6 +608,14 @@ def register(bp, require_access):
         from services.entomologia_casa_a_casa import relatorio_csv
         inicio, fim = _periodo()
         return _planilha(relatorio_csv(inicio, fim), f'casa_a_casa_relatorio_{inicio}_{fim}.csv')
+
+    @bp.route('/entomologia/casa-a-casa/relatorio-casas.csv')
+    @require_access
+    def casa_a_casa_relatorio_casas_csv():
+        from services.entomologia_casa_a_casa import relatorio_casas_csv
+        inicio, fim = _periodo()
+        return _planilha(relatorio_casas_csv(inicio, fim, request.args.get('bloco') or None),
+                         f'casa_a_casa_relatorio_casas_{inicio}_{fim}.csv')
 
     @bp.route('/entomologia/casa-a-casa/equipe', methods=['POST'])
     @require_access

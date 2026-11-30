@@ -71,6 +71,7 @@
     aba: null, blocoAtivo: null, diaPlano: null, responsavelPlano: cfg.usuario ? cfg.usuario.id : null, planejando: true,
     selecionados: new Set(), origemPlano: null, salvandoPlano: false, buscaPlano: '', setorPlano: '', filtroCasas: 'todas',
     atividadePlano: 'VI_ROTINA', relatorio: null, relatorioInicio: null, relatorioFim: null,
+    relatorioCasas: null, relatorioSemVisita: true, relatorioImprimindo: false,
     aoVivo: false, enviando: false, precisaEntrar: false, pronto: false, novas: new Set(), historicos: new Map(),
     mapa: null, tela: null, poligonos: new Map(), camadaRotulos: null, camadaCasas: null, camadaRuas: null, camadaVias: null, eu: null,
   };
@@ -1927,6 +1928,7 @@
       item('📄 Visitas dos últimos 30 dias (CSV)', baixar(cfg.urls.visitas_csv, somarDias(S.hoje, -30))),
       cfg.urls.recipientes_csv ? item('📄 Recipientes por tipo, últimos 30 dias (CSV)', baixar(cfg.urls.recipientes_csv, somarDias(S.hoje, -30))) : null,
       cfg.urls.relatorio_csv ? item('📄 Relatório por quarteirão, últimos 30 dias (CSV)', baixar(cfg.urls.relatorio_csv, somarDias(S.hoje, -30))) : null,
+      cfg.urls.relatorio_casas_csv ? item('📄 Relatório casa por casa, últimos 30 dias (CSV)', baixar(cfg.urls.relatorio_casas_csv, somarDias(S.hoje, -30))) : null,
       item('↩ Painel do território', () => { location.href = cfg.urls.painel; }),
       cfg.registra ? item('🧹 Limpar o que está guardado neste aparelho', limparAparelho, pendentes > 0) : null);
     menu.hidden = false;
