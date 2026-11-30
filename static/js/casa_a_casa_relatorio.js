@@ -153,7 +153,7 @@
     }
 
     function folhaImpressa(dados) {
-      return h('article', { class: 'cac-print-folha cac-print-relatorio' },
+      return h('article', { class: 'cac-print-folha cac-print-relatorio cac-print-totais' },
         h('header', { class: 'cac-print-cabecalho' }, h('div', {}, h('small', {}, 'ORLÂNDIA · CONTROLE DE VETORES'), h('h1', {}, 'Relatório casa a casa')),
           h('strong', {}, dados.inicio === dados.fim ? dataBr(dados.inicio) : `${dataBr(dados.inicio)} a ${dataBr(dados.fim)}`)),
         dados.dias.map(dia => h('section', {}, h('h2', {}, dataLonga(dia.data)), numeros(dia.totais), tabela(dia),

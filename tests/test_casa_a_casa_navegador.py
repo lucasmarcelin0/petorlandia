@@ -247,3 +247,48 @@ def test_relatorio_do_quarteirao_abre_e_imprime_casa_por_casa(navegador, client,
         assert not erros, erros
     finally:
         contexto.close()
+
+
+def test_impressao_dos_totais_cabe_no_a4_com_a_coluna_concluido(navegador, client, base):
+    """No A4 em pé (190 mm úteis) nenhuma coluna passa da margem, nem com nomes longos e quarteirão em L."""
+    from services.sfa_workflow import hoje_local
+
+    ana = _casa.agente(name="Maria Aparecida Nascimento Albuquerque")
+    bia = _casa.agente("bia@example.test", "Wellington Vasconcellos Figueiredo")
+    _casa.entrar(client, ana)
+    _casa.planejar(client, "planejar", [base["a"]], responsavel_id=ana.id, atividade="CC_PENDENCIA")
+    _casa.planejar(client, "dividir", [base["a"]], data=hoje_local().isoformat(),
+                   divisao=[{"parte": "NE", "responsavel_id": ana.id}, {"parte": "SO", "responsavel_id": bia.id}])
+    tipos = [{"t": t, "e": 120, "a": 110, "l": 100, "c": "F", "p": p}
+             for t, p in ((1, "NATULAR"), (3, "VECTOBAC"), (5, ""), (18, ""), (28, ""), (30, ""), (38, ""))]
+    _casa.enviar(client, _casa.visita(base["a"], "1001", uuid="visita-a4-1", recipientes=tipos, tubitos=120))
+    _casa.planejar(client, "concluir", [base["a"]])
+    contexto = navegador.new_context(viewport={"width": 1280, "height": 900}, service_workers="block")
+    contexto.add_init_script("localStorage.setItem('cac:prefs:v1', JSON.stringify({modo: 'escritorio', painel: true}));"
+                             "window.impressoes = 0; window.print = () => { window.impressoes += 1; };")
+    contexto.route("**/*", _tratar(client))
+    aba = contexto.new_page()
+    try:
+        aba.goto(ORIGEM + TELA)
+        aba.get_by_text("📊 Relatório").click()
+        aba.locator(".cac-ver-casas").wait_for()
+        aba.get_by_text("Imprimir relatório").click()
+        aba.wait_for_function("() => window.impressoes === 1")
+        aba.emulate_media(media="print")
+        aba.set_viewport_size({"width": 718, "height": 1047})  # 190 x 277 mm a 96 dpi
+        medidas = aba.evaluate("""() => {
+            const caixa = document.querySelector('#cac-impressao .cac-tabela-rolagem');
+            const celulas = [...caixa.querySelectorAll('th, td')];
+            return {
+                sobra: caixa.scrollWidth - caixa.clientWidth,
+                ultima: caixa.querySelector('thead th:last-child').textContent,
+                direita: caixa.querySelector('thead th:last-child').getBoundingClientRect().right,
+                limite: caixa.getBoundingClientRect().right,
+                cortadas: celulas.filter(c => c.scrollWidth > c.clientWidth + 1).map(c => c.textContent),
+            };
+        }""")
+        assert medidas["ultima"] == "Concluído" and medidas["limite"] <= 718.5
+        assert medidas["sobra"] <= 0 and medidas["direita"] <= medidas["limite"] + 0.5
+        assert medidas["cortadas"] == []
+    finally:
+        contexto.close()
