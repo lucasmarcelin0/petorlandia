@@ -16,10 +16,12 @@ from models import (
     CarteirinhaImportacao,
     Consulta,
     BlocoExames,
+    BlocoPrescricao,
     ExameImagem,
     OAuthAccessToken,
     Order,
     OrderItem,
+    Prescricao,
     Product,
     ProductVariant,
     User,
@@ -243,6 +245,12 @@ MCP_TOOL_DESCRIPTOR_DEFAULTS = {
         'scopes': ['consultations:write'],
         'annotations': _mcp_annotations(False, idempotent=False),
         'outputSchema': _mcp_object_output_schema('Consulta clinica criada ou atualizada no PetOrlandia.'),
+    },
+    'registrar_prescricao': {
+        'title': 'Registrar prescricao de medicamentos',
+        'scopes': ['consultations:write'],
+        'annotations': _mcp_annotations(False, idempotent=False),
+        'outputSchema': _mcp_object_output_schema('Bloco de prescricao criado na guia Medicamentos.'),
     },
     'registrar_bloco_exames': {
         'title': 'Registrar bloco de exames',
@@ -1848,6 +1856,78 @@ def _mcp_find_animal_for_tool(user, tool_args):
     )
 
 
+def _mcp_prescription_text(value, limit=None):
+    text = str(value or '').strip()
+    if limit:
+        text = text[:limit]
+    return text or None
+
+
+def _mcp_create_prescription_block(user, animal, tool_args):
+    """Cria um BlocoPrescricao igual ao salvo pela guia Medicamentos do site."""
+    itens = tool_args.get('medicamentos') or []
+    if not isinstance(itens, list):
+        raise ValueError('medicamentos deve ser uma lista.')
+    instrucoes = _mcp_prescription_text(tool_args.get('instrucoes_gerais'))
+
+    linhas = []
+    for item in itens:
+        if not isinstance(item, dict):
+            raise ValueError('Cada medicamento deve ser um objeto.')
+        nome = _mcp_prescription_text(item.get('medicamento') or item.get('nome'))
+        if not nome:
+            raise ValueError('Informe o nome de cada medicamento.')
+        dosagem = _mcp_prescription_text(item.get('dosagem'))
+        frequencia = _mcp_prescription_text(item.get('frequencia'))
+        duracao = _mcp_prescription_text(item.get('duracao'))
+        observacoes = _mcp_prescription_text(item.get('observacoes'))
+        # Mesma regra do editor do site: estruturado OU texto livre.
+        if dosagem or frequencia or duracao:
+            observacoes = None
+        linhas.append({
+            'medicamento': nome,
+            'dosagem': dosagem,
+            'frequencia': frequencia,
+            'duracao': duracao,
+            'observacoes': observacoes,
+        })
+
+    if not linhas and not instrucoes:
+        raise ValueError('Informe ao menos um medicamento ou instruções gerais.')
+
+    clinic_id = None
+    consulta_id = tool_args.get('consulta_id')
+    if consulta_id is not None:
+        try:
+            consulta_id = int(consulta_id)
+        except (TypeError, ValueError):
+            raise ValueError('consulta_id inválido.')
+        consulta = (
+            _integration_accessible_consultas_query(user)
+            .filter(Consulta.id == consulta_id, Consulta.animal_id == animal.id)
+            .first()
+        )
+        if consulta is None:
+            raise ValueError('Consulta não encontrada para este animal.')
+        clinic_id = consulta.clinica_id
+    clinic_id = clinic_id or _integration_user_clinic_id(user) or animal.clinica_id
+    if not clinic_id:
+        raise ValueError('Não foi possível definir a clínica da prescrição.')
+
+    bloco = BlocoPrescricao(
+        animal_id=animal.id,
+        clinica_id=clinic_id,
+        instrucoes_gerais=instrucoes,
+        saved_by_id=user.id,
+    )
+    db.session.add(bloco)
+    db.session.flush()
+    for linha in linhas:
+        db.session.add(Prescricao(animal_id=animal.id, bloco_id=bloco.id, **linha))
+    db.session.commit()
+    return bloco
+
+
 def _mcp_resource_path() -> str:
     """Return the MCP resource path for the current legacy or versioned route."""
     return '/mcp/v2' if request.path.endswith('/mcp/v2') else '/mcp'
@@ -2213,6 +2293,43 @@ def mcp_server():
                         'confirmar_gravacao': {'type': 'string'},
                     },
                     'required': ['confirmar_gravacao'],
+                },
+            },
+            {
+                'name': 'registrar_prescricao',
+                'description': (
+                    'Cria uma receita (bloco de prescricao) na guia Medicamentos do paciente, '
+                    'com um item por medicamento. Use esta tool para receitas: o campo prescricao '
+                    'de registrar_consulta_clinica guarda apenas texto na consulta e nao aparece na guia. '
+                    'Cada item aceita posologia estruturada (dosagem, frequencia, duracao) ou texto livre '
+                    'em observacoes; se houver campo estruturado, observacoes e descartado, como no editor '
+                    'do site. Cuidados gerais (colar elisabetano, evitar contato com o olho) vao em instrucoes_gerais.'
+                ),
+                'inputSchema': {
+                    'type': 'object',
+                    'properties': {
+                        'animal_id': {'type': 'integer'},
+                        'nome_animal': {'type': 'string'},
+                        'consulta_id': {'type': 'integer', 'description': 'Consulta de referencia (opcional).'},
+                        'medicamentos': {
+                            'type': 'array',
+                            'description': 'Itens da receita.',
+                            'items': {
+                                'type': 'object',
+                                'properties': {
+                                    'medicamento': {'type': 'string', 'description': 'Nome e apresentacao, ex.: Cefalexina 500 mg capsula.'},
+                                    'dosagem': {'type': 'string'},
+                                    'frequencia': {'type': 'string'},
+                                    'duracao': {'type': 'string'},
+                                    'observacoes': {'type': 'string', 'description': 'Posologia em texto livre.'},
+                                },
+                                'required': ['medicamento'],
+                            },
+                        },
+                        'instrucoes_gerais': {'type': 'string'},
+                        'confirmar_gravacao': {'type': 'string'},
+                    },
+                    'required': ['medicamentos', 'confirmar_gravacao'],
                 },
             },
             {
@@ -3128,6 +3245,40 @@ def mcp_server():
                 'finalizada_em': _integration_format_datetime(consulta.finalizada_em),
                 'queixa_principal': consulta.queixa_principal,
                 'conduta': consulta.conduta,
+            }))
+
+        if tool_name == 'registrar_prescricao':
+            scope_error = _mcp_require_scopes(req_id, token_scope_set, 'consultations:write')
+            if scope_error:
+                return scope_error
+            confirmation_error = _mcp_require_confirmation(req_id, tool_args)
+            if confirmation_error:
+                return confirmation_error
+            if not has_veterinarian_profile(user):
+                return _mcp_err(req_id, -32003, 'This MCP tool is restricted to veterinarian accounts.')
+            animal = _mcp_find_animal_for_tool(user, tool_args)
+            if not animal:
+                return _mcp_err(req_id, -32004, 'Animal não encontrado no escopo disponível para este usuário.')
+            try:
+                bloco = _mcp_create_prescription_block(user, animal, tool_args)
+            except ValueError as exc:
+                return _mcp_err(req_id, -32602, str(exc))
+            return _mcp_ok(req_id, _mcp_json_content({
+                'bloco_id': bloco.id,
+                'animal_id': bloco.animal_id,
+                'clinica_id': bloco.clinica_id,
+                'instrucoes_gerais': bloco.instrucoes_gerais,
+                'medicamentos': [
+                    {
+                        'id': item.id,
+                        'medicamento': item.medicamento,
+                        'dosagem': item.dosagem,
+                        'frequencia': item.frequencia,
+                        'duracao': item.duracao,
+                        'observacoes': item.observacoes,
+                    }
+                    for item in bloco.prescricoes
+                ],
             }))
 
         if tool_name == 'registrar_bloco_exames':
