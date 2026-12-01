@@ -37,7 +37,11 @@ barra lateral do SFA. Tela própria, leve, pensada primeiro para o celular.
   "Meu L", a missão e "Salvar e próxima" contam só o seu L, e "Concluir meu L" fecha só
   a sua parte (o quarteirão conclui quando as duas metades concluem). Cada pessoa
   imprime o roteiro do seu L. "Juntar Ls" desfaz a divisão enquanto nenhuma parte foi concluída.
-- **Relatório** (aba do escritório): hoje, ontem, últimos 7 dias ou um dia escolhido.
+- **Relatório** (aba do escritório): abre no histórico, com uma linha por dia que tem
+  quarteirão planejado ou visitado (hoje sempre aparece), separado por mês e com o resumo
+  de cada dia (`…/relatorio-dias.json`). Tocar no dia abre o relatório; "← Todos os dias"
+  volta à lista e os botões ao lado da data vão ao dia anterior ou seguinte com relatório.
+  "Últimos 7 dias juntos" reúne a semana.
   Para cada dia, os totais (quarteirões concluídos, imóveis por situação, larva,
   tubitos, recipientes, controles, focal com Natular e com Vectobac, pendências
   recuperadas) e uma linha por quarteirão com atividade, responsáveis (com o L),

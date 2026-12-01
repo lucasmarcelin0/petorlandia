@@ -8,19 +8,119 @@
     const dataLonga = iso => new Intl.DateTimeFormat('pt-BR', { weekday: 'long', day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'UTC' })
       .format(new Date(iso + 'T12:00:00Z'));
 
+    const maiuscula = texto => texto.charAt(0).toUpperCase() + texto.slice(1);
+    const formatar = (iso, opcoes) => new Intl.DateTimeFormat('pt-BR', { timeZone: 'UTC', ...opcoes }).format(new Date(iso + 'T12:00:00Z'));
+    const semana = iso => formatar(iso, { weekday: 'long' });
+    const apelido = iso => iso === S.hoje ? 'Hoje' : (iso === somarDias(S.hoje, -1) ? 'Ontem' : '');
+
     const M = root.CasaACasaModel;
+    const conteudo = () => document.getElementById('cac-conteudo');
+
+    // ---------------------------------------------------------------- histórico de dias
+    // S.relatorioInicio vazio = a lista de dias; preenchido = o relatório aberto.
+    async function carregarDias() {
+      const anterior = S.relatorioDias && S.relatorioDias.dias;
+      const pedido = S.relatorioDias = { dias: anterior, carregando: true };
+      try {
+        if (!navigator.onLine) throw new Error('O histórico precisa de internet. Conecte e toque em Atualizar.');
+        pedido.dias = (await pedir(cfg.urls.relatorio_dias)).dias;
+      } catch (erro) {
+        pedido.erro = erro.message || 'Não deu para buscar o histórico agora.';
+      }
+      pedido.carregando = false;
+      if (S.relatorioDias === pedido && S.aba === 'relatorio') desenharPainel();
+    }
+
+    // Hoje aparece sempre, mesmo sem registro: a lista nunca começa sem o dia atual.
+    function diasDoHistorico() {
+      const dias = (S.relatorioDias && S.relatorioDias.dias) || [];
+      return dias.length && dias[0].data >= S.hoje ? dias
+        : [{ data: S.hoje, quarteiroes: 0, concluidos: 0, imoveis: 0, com_larva: 0, agentes: [] }, ...dias];
+    }
+
+    function abrirRelatorio(inicio, fim) {
+      if (!S.relatorioInicio) S.relatorioRolagem = conteudo().scrollTop;
+      carregar(inicio, fim);
+      conteudo().scrollTop = 0;
+      const voltar = conteudo().querySelector('.cac-voltar-dias');
+      if (voltar) voltar.focus({ preventScroll: true });
+    }
+
+    function voltarAosDias() {
+      const dia = S.relatorioInicio;
+      S.relatorioInicio = S.relatorioFim = S.relatorio = S.relatorioCasas = null;
+      carregarDias();
+      desenharPainel();
+      conteudo().scrollTop = S.relatorioRolagem || 0;
+      const linha = conteudo().querySelector(`[data-dia="${dia}"]`);
+      if (linha) linha.focus({ preventScroll: true });
+    }
+
+    function resumoDoDia(d) {
+      if (!d.quarteiroes) return 'Nada planejado nem visitado até agora';
+      if (!d.imoveis) return `${qtd(d.quarteiroes, 'quarteirão planejado', 'quarteirões planejados')}, ${d.data === S.hoje ? 'ainda sem visitas' : 'sem visitas'}`;
+      return [qtd(d.quarteiroes, 'quarteirão', 'quarteirões') + (d.concluidos ? ` (${qtd(d.concluidos, 'concluído', 'concluídos')})` : ''),
+        qtd(d.imoveis, 'imóvel visitado', 'imóveis visitados')].join(' · ');
+    }
+
+    function linhaDoDia(d) {
+      const nome = apelido(d.data);
+      return h('button', { type: 'button', class: 'cac-linha-bloco cac-dia' + (d.imoveis ? '' : ' sem-visitas'), dataset: { dia: d.data }, onclick: () => abrirRelatorio(d.data, d.data) },
+        h('span', { class: 'cac-dia-data' }, h('strong', {}, dataBr(d.data))),
+        h('span', { class: 'cac-linha-meio' }, h('strong', {}, nome ? `${nome} · ${semana(d.data)}` : maiuscula(semana(d.data))),
+          h('small', {}, resumoDoDia(d)),
+          d.com_larva ? h('small', { class: 'cac-dia-larva' }, `${qtd(d.com_larva, 'imóvel', 'imóveis')} com larva`) : null,
+          d.agentes.length ? h('small', {}, d.agentes.join(', ')) : null),
+        h('span', { class: 'cac-linha-fim', 'aria-hidden': 'true' }, '›'));
+    }
+
+    function listaDeDias() {
+      const estado = S.relatorioDias || {}, hoje = S.hoje;
+      const topo = h('section', { class: 'cac-cartao' }, h('h2', {}, 'Relatórios'),
+        h('p', {}, 'Toque no dia para ver, imprimir ou baixar o relatório. A lista mostra hoje e os dias com quarteirão planejado ou visitado.'),
+        h('div', { class: 'cac-bloco-acoes' },
+          h('button', { type: 'button', class: 'cac-botao', onclick: () => abrirRelatorio(somarDias(hoje, -6), hoje) }, '🗓️ Últimos 7 dias juntos'),
+          h('button', { type: 'button', class: 'cac-botao', disabled: Boolean(estado.carregando), onclick: () => { carregarDias(); desenharPainel(); } }, estado.carregando ? 'Atualizando…' : '🔄 Atualizar')),
+        estado.erro ? h('p', { class: 'cac-nota', role: 'alert' }, estado.erro) : null);
+      if (!estado.dias) return [topo, estado.erro ? null : h('section', { class: 'cac-cartao cac-vazio' }, h('p', {}, 'Buscando o histórico…'))];
+      const meses = new Map();
+      for (const d of diasDoHistorico()) meses.set(d.data.slice(0, 7), [...(meses.get(d.data.slice(0, 7)) || []), d]);
+      S.relatorioMeses = S.relatorioMeses || {};
+      return [topo, ...[...meses].map(([mes, dias], i) => {
+        // Os dois meses mais novos vêm abertos: no começo do mês, ontem costuma estar no mês anterior.
+        const abertoMes = S.relatorioMeses[mes] ?? i < 2;
+        const registrados = dias.filter(d => d.quarteiroes).length, imoveis = dias.reduce((soma, d) => soma + d.imoveis, 0);
+        return h('section', { class: 'cac-cartao cac-mes' },
+          h('h3', {}, h('button', { type: 'button', 'aria-expanded': String(abertoMes), onclick: () => { S.relatorioMeses[mes] = !abertoMes; desenharPainel(); } },
+            h('span', {}, `${abertoMes ? '▾' : '▸'} ${maiuscula(formatar(mes + '-01', { month: 'long', year: 'numeric' }))}`),
+            h('small', {}, `${qtd(registrados, 'dia', 'dias')} · ${qtd(imoveis, 'imóvel', 'imóveis')}`))),
+          abertoMes ? dias.map(linhaDoDia) : null);
+      })];
+    }
+
+    // Anterior e próximo pulam os dias sem relatório (fim de semana, feriado).
+    function vizinhos(dia) {
+      const dias = diasDoHistorico().map(d => d.data);
+      const botao = (data, rotulo) => data ? h('button', { type: 'button', 'aria-label': `${rotulo}: ${dataLonga(data)}`, onclick: () => abrirRelatorio(data, data) },
+        rotulo === 'Dia anterior' ? `‹ ${apelido(data) || dataBr(data)}` : `${apelido(data) || dataBr(data)} ›`) : h('span', {});
+      return h('div', { class: 'cac-escolhas cac-vizinhos' }, botao(dias.find(d => d < dia), 'Dia anterior'),
+        botao(dias.filter(d => d > dia).pop(), 'Dia seguinte'));
+    }
 
     async function carregar(inicio, fim) {
       S.relatorioInicio = inicio; S.relatorioFim = fim; S.relatorioCasas = null;
       if (!navigator.onLine) { S.relatorio = { erro: 'O relatório precisa de internet. Conecte e toque de novo.' }; desenharPainel(); return; }
-      S.relatorio = { carregando: true };
+      const pedido = S.relatorio = { carregando: true };
       desenharPainel();
+      let dados;
       try {
-        const dados = await pedir(com(cfg.urls.relatorio, inicio, fim));
-        if (S.relatorioInicio === inicio && S.relatorioFim === fim) S.relatorio = dados;
+        dados = await pedir(com(cfg.urls.relatorio, inicio, fim));
       } catch (erro) {
-        S.relatorio = { erro: erro.message || 'Não deu para montar o relatório agora.' };
+        dados = { erro: erro.message || 'Não deu para montar o relatório agora.' };
       }
+      // Outro dia foi aberto (ou a lista) enquanto este carregava: a resposta atrasada não entra.
+      if (S.relatorio !== pedido) return;
+      S.relatorio = dados;
       if (S.aba === 'relatorio') desenharPainel();
     }
 
@@ -168,25 +268,27 @@
     }
 
     function painel() {
-      const hoje = S.hoje, ontem = somarDias(hoje, -1), semana = somarDias(hoje, -6);
-      if (!S.relatorioInicio) {
-        // Primeira abertura da aba: o dia de hoje, buscado fora do desenho do painel.
-        S.relatorioInicio = S.relatorioFim = hoje; S.relatorio = { carregando: true };
-        setTimeout(() => carregar(hoje, hoje), 0);
+      const entrou = !String(S.abaDesenhada || '').startsWith('relatorio');
+      if (!S.relatorioDias || (entrou && !S.relatorioDias.carregando)) {
+        // Cada vez que a aba é aberta o histórico se atualiza, fora do desenho do painel.
+        S.relatorioDias = { dias: S.relatorioDias && S.relatorioDias.dias, carregando: true };
+        setTimeout(carregarDias, 0);
       }
-      const inicio = S.relatorioInicio || hoje, fim = S.relatorioFim || hoje;
-      const escolha = (rotulo, de, ate) => h('button', { type: 'button', 'aria-pressed': String(inicio === de && fim === ate), onclick: () => carregar(de, ate) }, rotulo);
-      const campo = h('input', { type: 'date', max: hoje, value: inicio === fim ? inicio : '', 'aria-label': 'Escolher um dia' });
-      campo.addEventListener('change', () => { if (campo.value && campo.value <= hoje) carregar(campo.value, campo.value); });
+      if (!S.relatorioInicio) return listaDeDias();
+      const inicio = S.relatorioInicio, fim = S.relatorioFim, umDia = inicio === fim;
       const dados = S.relatorio || {}, vazio = !dados.dias || !dados.dias.length;
       const semVisita = h('input', { type: 'checkbox' });
       semVisita.checked = comSemVisita();
       semVisita.addEventListener('change', () => { S.relatorioSemVisita = semVisita.checked; desenharPainel(); });
-      const topo = h('section', { class: 'cac-cartao' }, h('h2', {}, 'Relatório por dia e quarteirão'),
-        h('div', { class: 'cac-escolhas' }, escolha('Hoje', hoje, hoje), escolha('Ontem', ontem, ontem), escolha('Últimos 7 dias', semana, hoje), campo),
+      const topo = h('section', { class: 'cac-cartao' },
+        h('button', { type: 'button', class: 'cac-link-botao cac-voltar-dias', onclick: voltarAosDias }, '← Todos os dias'),
+        h('h2', {}, umDia ? (apelido(inicio) ? `${apelido(inicio)} · ${dataLonga(inicio)}` : maiuscula(dataLonga(inicio)))
+          : `Últimos 7 dias · ${dataBr(inicio)} a ${dataBr(fim)}`),
+        umDia ? vizinhos(inicio) : null,
+        h('h3', { class: 'cac-etapa' }, 'Resumo por quarteirão'),
         h('div', { class: 'cac-bloco-acoes' },
           h('button', { type: 'button', class: 'cac-botao', disabled: vazio, onclick: imprimir }, '🖨️ Imprimir relatório'),
-          h('button', { type: 'button', class: 'cac-botao', onclick: () => { location.href = com(cfg.urls.relatorio_csv, inicio, fim); } }, '📄 Baixar planilha (CSV)'),
+          h('button', { type: 'button', class: 'cac-botao', disabled: vazio, onclick: () => { location.href = com(cfg.urls.relatorio_csv, inicio, fim); } }, '📄 Baixar planilha (CSV)'),
           h('button', { type: 'button', class: 'cac-botao', onclick: () => carregar(inicio, fim) }, '🔄 Atualizar')),
         h('h3', { class: 'cac-etapa' }, 'Casa por casa'),
         h('p', { class: 'cac-conta' }, 'Uma linha para cada casa. Na impressão, cada quarteirão começa em folha nova. Para um só quarteirão, toque em “▸ Casas” ao lado dele.'),
@@ -197,9 +299,9 @@
       if (dados.carregando) return [topo, h('section', { class: 'cac-cartao cac-vazio' }, h('p', {}, 'Montando o relatório…'))];
       if (dados.erro) return [topo, h('section', { class: 'cac-cartao cac-vazio' }, h('p', {}, dados.erro))];
       if (!dados.dias) return [topo];
-      if (!dados.dias.length) return [topo, h('section', { class: 'cac-cartao cac-vazio' }, h('p', {}, 'Nenhum quarteirão planejado ou trabalhado neste período.'))];
+      if (!dados.dias.length) return [topo, h('section', { class: 'cac-cartao cac-vazio' }, h('p', {}, umDia ? 'Nenhum quarteirão planejado ou trabalhado neste dia.' : 'Nenhum quarteirão planejado ou trabalhado neste período.'))];
       return [topo, ...dados.dias.map(dia => h('section', { class: 'cac-cartao' },
-        h('h3', {}, `${dataLonga(dia.data)} · ${qtd(dia.totais.quarteiroes, 'quarteirão', 'quarteirões')}`),
+        h('h3', {}, `${umDia ? '' : dataLonga(dia.data) + ' · '}${qtd(dia.totais.quarteiroes, 'quarteirão', 'quarteirões')}`),
         numeros(dia.totais), tabela(dia, true), casasAbertas(dia),
         dia.totais.agentes.length ? h('p', { class: 'cac-nota' }, 'Agentes: ' + dia.totais.agentes.join(', ')) : null))];
     }
