@@ -176,6 +176,7 @@ class EntomologiaVisitaDomiciliar(db.Model):
     data_visita = db.Column(db.Date, nullable=False, index=True)
     horario_visita = db.Column(db.DateTime(timezone=True))
     recebido_em = db.Column(db.DateTime(timezone=True), default=utcnow, nullable=False)
+    excluido_em = db.Column(db.DateTime(timezone=True))
 
 
 class EntomologiaImovelCampo(db.Model):

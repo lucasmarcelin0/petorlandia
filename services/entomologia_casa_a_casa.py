@@ -485,7 +485,7 @@ def recipientes_da_visita(visita) -> list[dict]:
     return lista if isinstance(lista, list) else []
 
 
-def estado(hoje: date, desde: int = 0) -> dict:
+def estado(hoje: date, desde: int = 0, revisao: int | None = None) -> dict:
     """Plano em aberto ou recente e as visitas da janela.
 
     Sem ``desde``, vai a visita mais recente de cada imóvel (o que colore o
@@ -495,6 +495,11 @@ def estado(hoje: date, desde: int = 0) -> dict:
     from extensions import db
     from models.entomologia import EntomologiaQuarteiraoTrabalho as Q, EntomologiaVisitaDomiciliar as V
 
+    # O cursor de inserções não detecta exclusões. A contagem só aumenta, mesmo
+    # quando duas exclusões em quarteirões diferentes são confirmadas em paralelo.
+    atual, cursor = db.session.query(func.count(V.excluido_em), func.max(V.id)).one()
+    if revisao is not None and revisao != atual:
+        desde = 0
     inicio = hoje - timedelta(days=JANELA_DIAS)
     recente = hoje - timedelta(days=RECENTE_DIAS)
     # O atrasado concluído nesta semana também vai: vale quando foi concluído, não só a data em que estava.
@@ -512,7 +517,7 @@ def estado(hoje: date, desde: int = 0) -> dict:
                    if (p.bloco, p.data) in metades and p.id not in mostrados]
         planos.sort(key=lambda p: (p.data, p.id))
     andamento = _andamento_dos_planos({p.bloco for p in planos if p.concluido_em is None})
-    na_janela = V.query.filter(V.data_visita >= inicio)
+    na_janela = V.query.filter(V.excluido_em.is_(None), V.data_visita >= inicio)
     if desde:
         visitas = na_janela.filter(V.id > desde).order_by(V.id).limit(5000).all()
     else:
@@ -520,14 +525,12 @@ def estado(hoje: date, desde: int = 0) -> dict:
         for visita in na_janela.order_by(V.id).all():
             ultimas[visita.imovel] = visita
         visitas = sorted(ultimas.values(), key=lambda visita: visita.id)
-    cursor = db.session.query(func.max(V.id)).scalar() or 0
-
     hoje_sim = case((V.data_visita == hoje, 1), else_=0)
     agentes = {}
     for agente_id, nome, total, do_dia, recuperadas, ultima in (
             db.session.query(V.agente_id, func.max(V.agente), func.count(V.id), func.sum(hoje_sim),
                              func.sum(case((V.recuperacao.is_(True), 1), else_=0)), func.max(V.horario_visita))
-            .group_by(V.agente_id).all()):
+            .filter(V.excluido_em.is_(None)).group_by(V.agente_id).all()):
         agentes[agente_id] = {"id": agente_id, "nome": nome or "", "visitas": int(total or 0),
                               "hoje": int(do_dia or 0), "recuperadas": int(recuperadas or 0),
                               "ultima": _iso(ultima), "quarteiroes": 0, "quarteiroes_hoje": 0}
@@ -538,7 +541,7 @@ def estado(hoje: date, desde: int = 0) -> dict:
         linha = agentes.setdefault(agente_id, {"id": agente_id, "nome": nome or "", "visitas": 0, "hoje": 0,
                                                "recuperadas": 0, "ultima": None})
         linha["quarteiroes"], linha["quarteiroes_hoje"] = int(total or 0), int(do_dia or 0)
-    return {"hoje": hoje.isoformat(), "agora": _iso(datetime.now(FUSO)), "cursor": int(cursor),
+    return {"hoje": hoje.isoformat(), "agora": _iso(datetime.now(FUSO)), "cursor": int(cursor or 0), "revisao": atual,
             "parcial": bool(desde), "planos": [{**plano_dict(p), **_situacao_do_plano(p, andamento)} for p in planos],
             "visitas": [visita_dict(v) for v in visitas],
             "agentes": sorted(agentes.values(), key=lambda a: (-a["hoje"], -a["visitas"], a["nome"]))}
@@ -548,10 +551,59 @@ def historico(imovel: str, limite: int = HISTORICO_LIMITE) -> dict:
     """Todas as visitas de um imóvel, da mais recente para a mais antiga, sem a janela do mapa."""
     from models.entomologia import EntomologiaVisitaDomiciliar as V
 
-    visitas = (V.query.filter(V.imovel == imovel)
+    visitas = (V.query.filter(V.imovel == imovel, V.excluido_em.is_(None))
                .order_by(V.data_visita.desc(), V.id.desc())
                .limit(limite + 1).all())
     return {"imovel": imovel, "visitas": [visita_dict(v) for v in visitas[:limite]], "mais": len(visitas) > limite}
+
+
+def registros_para_exclusao(bloco_id: str, dia: date | None = None):
+    """Reúne visitas e linhas de agenda por data do registro, inclusive as antigas."""
+    from models.entomologia import EntomologiaQuarteiraoTrabalho as Q, EntomologiaVisitaDomiciliar as V
+
+    if bloco_id not in indice()["blocos"]:
+        raise ValueError("Quarteirão inválido.")
+    planos = Q.query.filter(Q.bloco == bloco_id).order_by(Q.id)
+    visitas = V.query.filter(V.bloco == bloco_id, V.excluido_em.is_(None)).order_by(V.id)
+    if dia is not None:
+        planos = planos.filter(Q.data == dia).with_for_update()
+        visitas = visitas.filter(V.data_visita == dia).with_for_update()
+
+    por_dia = defaultdict(lambda: ([], []))
+    for plano in planos.all():
+        por_dia[plano.data][0].append(plano)
+    for visita in visitas.all():
+        por_dia[visita.data_visita][1].append(visita)
+    return por_dia
+
+
+def resumo_para_exclusao(dia: date, planos: list, visitas: list) -> dict:
+    assinatura = json.dumps({
+        "planos": [(plano.id, _iso(plano.atualizado_em)) for plano in planos],
+        "visitas": [visita.uuid_local for visita in visitas],
+    })
+    return {
+        "data": dia.isoformat(), "planos": len(planos), "visitas": len(visitas),
+        "equipe": sorted({nome for nome in (
+            [v.agente for v in visitas] + [p.responsavel for p in planos]
+        ) if nome}),
+        "conferencia": hashlib.sha256(assinatura.encode()).hexdigest(),
+    }
+
+
+def excluir_registros_de_teste(bloco_id: str, dia: date, conferencia: str) -> dict:
+    from extensions import db
+
+    planos, visitas = registros_para_exclusao(bloco_id, dia)[dia]
+    resumo = resumo_para_exclusao(dia, planos, visitas)
+    if not (planos or visitas) or resumo["conferencia"] != conferencia:
+        raise ConflitoPlano("Os registros mudaram. Abra novamente a lista e confira a data.")
+    for plano in planos:
+        db.session.delete(plano)
+    momento = datetime.now(FUSO)
+    for visita in visitas:
+        visita.excluido_em = momento
+    return resumo
 
 
 def equipe(usuario=None) -> list[dict]:
@@ -675,7 +727,7 @@ def _andamento_dos_planos(blocos) -> dict:
         return feito
     for bloco, dia, imovel, agente, total in (
             db.session.query(V.bloco, V.data_visita, V.imovel, V.agente_id, func.count(V.id))
-            .filter(V.bloco.in_(blocos), V.data_visita >= primeira)
+            .filter(V.excluido_em.is_(None), V.bloco.in_(blocos), V.data_visita >= primeira)
             .group_by(V.bloco, V.data_visita, V.imovel, V.agente_id)):
         plano = max((data for data in datas[bloco] if data <= dia), default=None)
         if plano is None:
@@ -1194,7 +1246,7 @@ def registrar_visitas(itens, usuario, hoje: date) -> dict:
     blocos = indice()["blocos"]
     nome = nome_da_conta(usuario)
     enviados = [str(item.get("uuid") or "") for item in itens if isinstance(item, dict)]
-    existentes = {uuid for (uuid,) in V.query.with_entities(V.uuid_local).filter(V.uuid_local.in_(enviados)).all()}
+    existentes = dict(V.query.with_entities(V.uuid_local, V.excluido_em).filter(V.uuid_local.in_(enviados)).all())
     aceitas, recusadas, novas, imoveis_novos = [], [], 0, 0
     for item in itens:
         try:
@@ -1205,12 +1257,14 @@ def registrar_visitas(itens, usuario, hoje: date) -> dict:
                               "motivo": str(exc)})
             continue
         aceitas.append(dados["uuid_local"])
+        if existentes.get(dados["uuid_local"]) is not None:
+            continue
         # Moradores valem pelo imóvel, não pela visita; reenviar não duplica (uuid de cada um).
         _guardar_moradores(dados["imovel"], novos_moradores, moradores_removidos, usuario, nome)
         if dados["uuid_local"] in existentes:
             continue
-        existentes.add(dados["uuid_local"])
-        anterior = (V.query.filter(V.imovel == dados["imovel"], V.bloco == dados["bloco"],
+        existentes[dados["uuid_local"]] = None
+        anterior = (V.query.filter(V.excluido_em.is_(None), V.imovel == dados["imovel"], V.bloco == dados["bloco"],
                                    V.data_visita >= hoje - timedelta(days=JANELA_DIAS))
                     .order_by(V.id.desc()).first())
         recuperacao = bool(anterior and anterior.situacao in PENDENCIA and dados["situacao"] in INSPECIONADO)
@@ -1732,7 +1786,7 @@ def excluir_solicitacao(solicitacao_id: int, usuario, admin: bool = False, resta
 
 def _visitas_do_periodo(inicio: date, fim: date):
     from models.entomologia import EntomologiaVisitaDomiciliar as V
-    return (V.query.filter(V.data_visita >= inicio, V.data_visita <= fim)
+    return (V.query.filter(V.excluido_em.is_(None), V.data_visita >= inicio, V.data_visita <= fim)
             .order_by(V.data_visita, V.setor, V.quarteirao, V.id).all())
 
 
@@ -1989,7 +2043,7 @@ def relatorio_dias(ate: date) -> list[dict]:
     from extensions import db
     from models.entomologia import EntomologiaQuarteiraoTrabalho as Q, EntomologiaVisitaDomiciliar as V
 
-    ultimas = (db.select(db.func.max(V.id)).where(V.data_visita <= ate)
+    ultimas = (db.select(db.func.max(V.id)).where(V.excluido_em.is_(None), V.data_visita <= ate)
                .group_by(V.data_visita, V.bloco, V.imovel))
     visitas = db.session.execute(
         db.select(V.data_visita, V.bloco, V.agente, db.func.count(V.id),

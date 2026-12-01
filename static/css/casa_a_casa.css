@@ -73,6 +73,10 @@ a.cac-icone { color: inherit; text-decoration: none; }
 .cac-rotulo-concluido i, .cac-rotulo-recente i { color: #1e6b2b; opacity: 1; }
 .cac-rotulo.ativo > div { color: #fff; background: var(--cac-verde); }
 .cac-rotulo.ativo i, .cac-rotulo.ativo b { color: #fff; opacity: 1; }
+.cac-rotulo.compacto > div { padding: 0 .17rem; }
+.cac-rotulo.compacto b { font-size: .72rem; }
+.cac-rotulo.compacto:not(.ativo) b { color: #2e464c; text-shadow: 0 0 2px #fff, 0 0 3px #fff; }
+.cac-rotulo.compacto.cac-rotulo-livre b, .cac-rotulo.compacto.cac-rotulo-anterior b { font-weight: 600; }
 /* Nome da rua: gira com o eixo, tem contorno branco para ser lido por cima das cores e não recebe toque. */
 .cac-via > span { position: absolute; color: #3d4b4f; font-weight: 700; letter-spacing: .02em; line-height: 1; white-space: nowrap; text-shadow: 0 0 3px #fff, 0 0 3px #fff, 0 0 4px #fff, 0 0 4px #fff; pointer-events: none; }
 .cac-casa > span { position: absolute; transform: translate(-50%, -50%); min-width: 1.7rem; padding: .1rem .3rem; border: 2px solid; border-radius: .45rem; font-size: .72rem; font-weight: 800; line-height: 1.2; text-align: center; white-space: nowrap; box-shadow: 0 1px 3px rgba(0, 0, 0, .22); cursor: pointer; }

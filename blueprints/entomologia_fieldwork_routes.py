@@ -7,7 +7,7 @@ vale também para o token interno; planejar e registrar visita exigem conta
 from __future__ import annotations
 
 import json
-from datetime import timedelta
+from datetime import date, timedelta
 
 from flask import abort, current_app, jsonify, make_response, render_template, request, url_for
 from flask_login import current_user, login_required
@@ -107,6 +107,7 @@ def register(bp, require_access):
                 'excluir_imovel': url_for('sfa_routes.casa_a_casa_imovel_excluir') if registra else '',
                 'historico_imoveis': url_for('sfa_routes.casa_a_casa_imoveis_historico')
                 if registra and eh_admin(current_user) else '',
+                'excluir_testes': url_for('sfa_routes.casa_a_casa_excluir_testes') if eh_admin(current_user) else '',
                 'categoria_editar': url_for('sfa_routes.casa_a_casa_categoria_editar') if registra else '',
                 'visitas_csv': url_for('sfa_routes.casa_a_casa_visitas_csv', token=_token()),
                 'boletim_csv': url_for('sfa_routes.casa_a_casa_boletim_csv', token=_token()),
@@ -164,9 +165,47 @@ def register(bp, require_access):
         from services import entomologia_casa_a_casa as servico
         from services.sfa_workflow import hoje_local
 
-        dados = servico.estado(hoje_local(), max(0, request.args.get('desde', 0, type=int) or 0))
+        dados = servico.estado(hoje_local(), max(0, request.args.get('desde', 0, type=int) or 0),
+                               request.args.get('revisao', type=int))
         dados.update(versao_base=servico.base()['versao'], registra=usuario_pode_alterar(), csrf=generate_csrf())
         return _sem_cache(jsonify(dados))
+
+    @bp.route('/entomologia/casa-a-casa/excluir-testes', methods=['GET', 'POST'])
+    @require_access
+    @login_required
+    def casa_a_casa_excluir_testes():
+        ensure_entomologia_admin()
+        from extensions import db
+        from services import entomologia_casa_a_casa as servico
+        from services.sfa_workflow import hoje_local
+
+        try:
+            if request.method == 'GET':
+                registros = servico.registros_para_exclusao(request.args.get('bloco', ''))
+                dias = [servico.resumo_para_exclusao(dia, *registros[dia]) for dia in sorted(registros, reverse=True)]
+                return _sem_cache(jsonify({'dias': dias}))
+
+            pedido = request.get_json(silent=True)
+            if not isinstance(pedido, dict) or not all(
+                isinstance(pedido.get(campo), str) for campo in ('bloco', 'data', 'conferencia')
+            ):
+                raise ValueError('Informe o quarteirão e confirme os registros da data.')
+            try:
+                dia = date.fromisoformat(pedido['data'])
+            except ValueError:
+                raise ValueError('Data inválida.') from None
+            resumo = servico.excluir_registros_de_teste(pedido['bloco'], dia, pedido['conferencia'])
+        except servico.ConflitoPlano as exc:
+            db.session.rollback()
+            return _erro(str(exc), 409)
+        except ValueError as exc:
+            db.session.rollback()
+            return _erro(str(exc))
+
+        _auditar('casa_a_casa_excluir_testes', 'Casa a Casa: registros de teste excluídos',
+                 {'bloco': pedido['bloco'], 'data': dia, 'planos': resumo['planos'], 'visitas': resumo['visitas']})
+        db.session.commit()
+        return _sem_cache(jsonify({'ok': True, 'excluidos': resumo, **servico.estado(hoje_local())}))
 
     @bp.route('/entomologia/casa-a-casa/plano', methods=['POST'])
     @require_access

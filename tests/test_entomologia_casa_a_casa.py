@@ -177,6 +177,58 @@ def test_sem_conta_ou_sem_papel_nao_entra_nem_grava(client, restrito, base):
     assert Visita.query.count() == 0 and Plano.query.count() == 0
 
 
+def test_admin_exclui_apenas_os_registros_conferidos_de_um_quarteirao_e_data(client, base):
+    anterior = (hoje_local() - timedelta(days=1)).isoformat()
+    hoje = hoje_local().isoformat()
+    rota = RAIZ + '/excluir-testes'
+    parametros = {'bloco': base['a']}
+    membro = agente()
+    entrar(client, membro)
+    assert planejar(client, 'planejar', [base['a']], data=hoje, responsavel_id=membro.id).status_code == 200
+    teste = visita(base['a'], uuid='visita-teste-1')
+    assert enviar(client, visita(base['a'], data=anterior, uuid='visita-real-1'),
+                  teste, visita(base['b'], imovel='1002', uuid='visita-real-2')).json['novas'] == 3
+    antes = client.get(RAIZ + '/estado', **HTTPS).json
+    assert client.get(rota, query_string=parametros, **HTTPS).status_code in (403, 404)
+    assert client.post(rota, json=parametros, **HTTPS).status_code in (403, 404)
+    assert '"excluir_testes": ""' in client.get(RAIZ, **HTTPS).get_data(as_text=True)
+
+    admin = conta('admin-exclusao@example.test', role='admin')
+    entrar(client, admin)
+    previa = client.get(rota, query_string=parametros, **HTTPS).json['dias']
+    assert [dia['data'] for dia in previa] == [hoje, anterior]
+    assert previa[0]['visitas'] == previa[0]['planos'] == 1 and previa[0]['equipe'] == [membro.name]
+    pedido = {**parametros, 'data': hoje, 'conferencia': previa[0]['conferencia']}
+    assert client.post(rota, json={**pedido, 'bloco': base['b']}, **HTTPS).status_code == 409
+    assert client.post(rota, json={**pedido, 'data': 'data inválida'}, **HTTPS).status_code == 400
+
+    entrar(client, membro)
+    outra = visita(base['a'], imovel='1003-frente', uuid='visita-teste-2')
+    assert enviar(client, outra).json['novas'] == 1
+    entrar(client, admin)
+    assert client.post(rota, json=pedido, **HTTPS).status_code == 409
+    previa = client.get(rota, query_string=parametros, **HTTPS).json['dias'][0]
+    pedido['conferencia'] = previa['conferencia']
+    exclusao = client.post(rota, json=pedido, **HTTPS)
+    assert exclusao.status_code == 200 and exclusao.json['excluidos']['visitas'] == 2
+    assert client.post(rota, json=pedido, **HTTPS).status_code == 409
+
+    estado = client.get(RAIZ + '/estado', query_string={'desde': antes['cursor'], 'revisao': antes['revisao']},
+                        **HTTPS).json
+    assert estado['parcial'] is False and estado['revisao'] == antes['revisao'] + 2
+    assert {v['u'] for v in estado['visitas']} == {'visita-real-1', 'visita-real-2'}
+    assert all(p['b'] != base['a'] or p['d'] != hoje for p in estado['planos'])
+    assert {v['u'] for v in client.get(RAIZ + '/historico?imovel=1001', **HTTPS).json['visitas']} == {'visita-real-1'}
+    relatorio = client.get(RAIZ + '/relatorio.json', query_string={'inicio': hoje, 'fim': hoje}, **HTTPS).json
+    assert [q['bloco'] for q in relatorio['dias'][0]['quarteiroes']] == [base['b']]
+    assert SfaAuditoria.query.filter_by(funcao='casa_a_casa_excluir_testes').count() == 1
+
+    entrar(client, membro)
+    reenvio = enviar(client, teste, outra).json
+    assert reenvio['novas'] == 0 and set(reenvio['aceitas']) == {'visita-teste-1', 'visita-teste-2'}
+    assert {b['id'] for b in client.get(RAIZ + '/base.json', **HTTPS).json['blocos']} >= set(base.values())
+
+
 def test_token_interno_le_mas_nao_grava(client, restrito, base, monkeypatch):
     monkeypatch.setenv('SFA_ADMIN_TOKEN', 'token-de-teste')
     assert client.get(RAIZ + '?token=token-de-teste', **HTTPS).status_code == 200
@@ -243,7 +295,7 @@ def test_plano_recupera_csrf_json_com_token_atualizado(client, base, app):
     dados = {'acao': 'planejar', 'blocos': [base['a']], 'responsavel_id': ana.id,
              'esperado': [{'b': base['a']}]}
     pagina = client.get(RAIZ, **HTTPS).get_data(as_text=True)
-    assert 'casa_a_casa.js?v=20261201-partes' in pagina
+    assert 'casa_a_casa.js?v=20261201-excluir-testes' in pagina
     rejeitada = client.post(RAIZ + '/plano', json=dados,
                            headers={'Accept': 'application/json', 'X-CSRFToken': 'vencido'}, **HTTPS)
     assert rejeitada.status_code == 400 and rejeitada.is_json
