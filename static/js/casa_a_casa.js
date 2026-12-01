@@ -271,8 +271,11 @@
     S.enviando = true;
     desenharConexao();
     try {
-      while (S.fila.length) {
-        const lote = S.fila.slice(0, 100);
+      for (;;) {
+        // O imóvel novo espera a pessoa escolher o lugar dele no mapa: a visita já sobe com o local certo.
+        const lote = S.fila.filter(visita => !esperandoLocal(visita)).slice(0, 100);
+        if (!lote.length) break;
+        S.lote = new Set(lote.map(visita => visita.uuid));
         const resposta = await pedir(cfg.urls.visitas, { visitas: lote });
         const aceitas = new Set(resposta.aceitas || []);
         const recusadas = new Map((resposta.recusadas || []).map(r => [r.uuid, r.motivo]));
@@ -286,10 +289,12 @@
         }
         const antes = S.fila.length;
         S.fila = S.fila.filter(visita => !aceitas.has(visita.uuid) && !recusadas.has(visita.uuid));
+        S.lote = null;
         salvarLocal(FILA, S.fila); salvarLocal(RECUSADAS, S.recusadas);
         if (S.fila.length === antes) break;
       }
-      while (S.acoes.length) {
+      // Concluir só depois da visita que espera o local: no servidor, ela chegaria com o quarteirão fechado.
+      while (S.acoes.length && !S.fila.some(esperandoLocal)) {
         await pedir(cfg.urls.plano, S.acoes[0]);
         S.acoes.shift();
         salvarLocal(ACOES, S.acoes);
@@ -313,7 +318,7 @@
     } catch (erro) {
       if (erro.sessao) S.precisaEntrar = true;
     } finally {
-      S.enviando = false;
+      S.enviando = false; S.lote = null;
     }
   }
 
@@ -449,16 +454,25 @@
       else abrirCasa(alvo.casa);
     }, true);
     area.addEventListener('pointercancel', soltarDedo, true);
+    // Solto fora do mapa (painel, ficha que abriu): sem isto o mapa ficaria esperando o dedo sair.
+    for (const tipo of ['pointerup', 'pointercancel']) {
+      window.addEventListener(tipo, evento => {
+        if (S.toque && S.toque.id === evento.pointerId && !area.contains(evento.target)) soltarDedo();
+      });
+    }
     // Na página toda: a ficha abre no soltar do dedo e o clique seguinte cairia no fundo dela, fechando-a.
     window.addEventListener('click', evento => {
       if (Date.now() < S.engolirCliqueAte) { S.engolirCliqueAte = 0; evento.stopPropagation(); evento.preventDefault(); }
     }, true);
     area.addEventListener('contextmenu', evento => {
       const alvo = casaNoPonto(evento.clientX, evento.clientY);
-      if (!alvo || !podeAjustar(alvo.casa)) return;
+      // Com números empilhados, vale o acrescentado em campo, mesmo que a casa oficial esteja por cima.
+      const ajustaveis = alvo ? empilhadas(alvo).map(a => a.casa).filter(podeAjustar) : [];
+      if (!ajustaveis.length) return;
       evento.preventDefault();
       if (S.toque) S.toque.longo = true;
-      iniciarMover(alvo.casa);
+      if (ajustaveis.length > 1) escolherCasa(ajustaveis, iniciarMover, 'Ajustar o local de qual imóvel?');
+      else iniciarMover(ajustaveis[0]);
     }, true);
   }
 
@@ -485,7 +499,7 @@
     S.poligonos.clear();
     for (const bloco of S.blocos) {
       const forma = L.polygon(bloco.g.map(poligono => poligono.map(anel => anel.map(([x, y]) => [y, x]))), estiloDoBloco(bloco));
-      forma.on('click', evento => { L.DomEvent.stopPropagation(evento); if (Date.now() < S.engolirCliqueAte) return; tocarBloco(bloco); });
+      forma.on('click', evento => { L.DomEvent.stopPropagation(evento); if (S.movendo || Date.now() < S.engolirCliqueAte) return; tocarBloco(bloco); });
       forma.addTo(S.camadaQuarteiroes);
       S.poligonos.set(bloco.id, forma);
     }
@@ -527,13 +541,17 @@
   function desenharDetalhes() {
     if (!S.mapa || !S.base) return;
     // Com o dedo na tela, não troca os números de lugar debaixo dele: redesenha assim que ele sair.
-    if (S.toque) { S.toque.redesenhar = true; return; }
+    if (S.toque && !S.toque.longo) { S.toque.redesenhar = true; return; }
+    // Refazer os números no meio do arrasto apagaria o que está sendo arrastado: espera soltar (dragend).
+    if (S.movendo && S.movendo.arrastando) { S.movendo.redesenhar = true; return; }
     const zoom = S.mapa.getZoom(), limites = S.mapa.getBounds().pad(0.08);
     S.camadaRotulos.clearLayers();
     S.camadaCasas.clearLayers();
     S.alvosCasas = [];
     desenharNomesDeRua(zoom, limites);
     desenharDivisoes();
+    // Em qualquer zoom e mesmo longe do lugar de origem, o número que está sendo ajustado continua no mapa.
+    if (S.movendo) desenharCasaMovendo();
     const visiveis = S.blocos.filter(bloco => naVista(bloco.caixa, limites));
     // Número do quarteirão: sempre que couber; afastado, só os que têm trabalho.
     let rotulos = 0;
@@ -562,7 +580,7 @@
       rotulos += 1;
     }
     const casas = [];
-    if (zoom >= ZOOM_CASAS) for (const bloco of visiveis) for (const casa of casasDe(bloco)) if (limites.contains([casa.y, casa.x])) casas.push(casa);
+    if (zoom >= ZOOM_CASAS) for (const bloco of visiveis) for (const casa of casasDe(bloco)) if (limites.contains([casa.y, casa.x]) && !(S.movendo && S.movendo.casa.id === casa.id)) casas.push(casa);
     const comNumero = zoom >= ZOOM_NUMEROS && casas.length <= 420;
     $('cac-dica').textContent = S.prefs.modo === 'escritorio' && S.aba === 'plano' ? 'Selecione quarteirões no mapa ou pela busca'
       : comNumero ? 'Toque no número da casa para registrar'
@@ -575,7 +593,6 @@
     for (const casa of casas) {
       const visita = S.ultimas.get(casa.id);
       const cor = M.corDaCasa(visita, casa.bloco.estado.inicio);
-      if (S.movendo && S.movendo.casa.id === casa.id) { desenharCasaMovendo(casa, cor); continue; }
       if (!centros.has(casa.bloco)) centros.set(casa.bloco, S.mapa.latLngToContainerPoint([casa.bloco.c[1], casa.bloco.c[0]]));
       const naTela = S.mapa.latLngToContainerPoint([casa.y, casa.x]), centro = centros.get(casa.bloco);
       const dx = centro.x - naTela.x, dy = centro.y - naTela.y, distancia = Math.hypot(dx, dy);
@@ -606,52 +623,90 @@
   // Ainda não chegou ao servidor (só nas visitas guardadas no aparelho): o ajuste é feito ali mesmo.
   const soNoAparelho = casa => !S.casaPorId.has(casa.id) && S.fila.some(v => v.imovel === casa.id);
 
-  function desenharCasaMovendo(casa, cor) {
-    const ponto = S.movendo.ponto || [casa.y, casa.x];
+  // Escolhendo o local de um imóvel que ainda não subiu: a visita dele espera (as outras seguem).
+  const esperandoLocal = visita => Boolean(S.movendo) && S.movendo.casa.id === visita.imovel && soNoAparelho(S.movendo.casa);
+  const enderecoDe = casa => `${casa.rua}, ${casa.n}${casa.cp ? ' ' + casa.cp : ''}`;
+
+  function desenharCasaMovendo() {
+    const movendo = S.movendo, casa = movendo.casa;
+    const bloco = S.porId.get(casa.bloco.id) || casa.bloco;
+    const cor = M.corDaCasa(S.ultimas.get(casa.id), bloco.estado && bloco.estado.inicio);
+    const ponto = movendo.ponto || [casa.y, casa.x];
     const icone = L.divIcon({ className: 'cac-casa movendo', html: '<span></span>', iconSize: [0, 0] });
     const marcador = L.marker(ponto, { icon: icone, draggable: true, keyboard: false, zIndexOffset: 1000, autoPan: true }).addTo(S.camadaCasas);
     const no = marcador.getElement();
     if (no) {
       const etiqueta = no.querySelector('span');
-      etiqueta.textContent = casa.n;
+      etiqueta.textContent = M.rotuloDaCasa(casa);
       etiqueta.style.cssText = `background:${cor.fundo};color:${cor.texto};border-color:${cor.cor}`;
     }
-    marcador.on('dragend', () => { const p = marcador.getLatLng(); S.movendo.ponto = [p.lat, p.lng]; desenharBarraMover(); });
+    marcador.on('dragstart', () => { movendo.arrastando = true; });
+    marcador.on('dragend', () => {
+      const p = marcador.getLatLng();
+      movendo.ponto = [p.lat, p.lng]; movendo.trazido = false; movendo.arrastando = false;
+      if (S.movendo !== movendo) return;
+      desenharBarraMover();
+      if (movendo.redesenhar) { movendo.redesenhar = false; desenharDetalhes(); }
+    });
   }
 
   function desenharBarraMover() {
     let barra = $('cac-mover');
     if (!S.movendo) { if (barra) barra.remove(); return; }
     if (!barra) { barra = h('div', { class: 'cac-mover', id: 'cac-mover', role: 'status' }); document.querySelector('.cac-mapa-area').append(barra); }
-    const casa = S.movendo.casa;
-    barra.replaceChildren(
-      h('p', {}, S.movendo.ponto ? `Novo local de ${casa.rua}, ${casa.n}. Confira e salve.` : `Segure e arraste o número ${casa.n} até o lugar certo.`),
-      h('div', {}, h('button', { type: 'button', class: 'cac-botao', onclick: () => pararMover() }, 'Cancelar'),
-        h('button', { type: 'button', class: 'cac-botao forte', disabled: !S.movendo.ponto, onclick: () => salvarNovoLocal() }, 'Salvar local')));
+    const { casa, ponto, novo, trazido, salvando } = S.movendo;
+    const texto = trazido ? `${enderecoDe(casa)} estava longe e veio para o centro do ${nomeDoBloco(casa.bloco).toLowerCase()}. Arraste até o lugar certo e salve.`
+      : ponto ? `Novo local de ${enderecoDe(casa)}. Confira e salve.`
+      : `${novo ? enderecoDe(casa) + ' registrado. ' : ''}Arraste o número ${M.rotuloDaCasa(casa)} até o lugar certo.`;
+    // No imóvel novo, depois de arrastar, "Deixar aqui" seria ambíguo: vira "Desfazer".
+    const desfazer = () => { S.movendo.ponto = null; desenharBarraMover(); desenhar(); };
+    const recusar = !novo ? h('button', { type: 'button', class: 'cac-botao', disabled: salvando, onclick: () => pararMover() }, 'Cancelar')
+      : ponto ? h('button', { type: 'button', class: 'cac-botao', disabled: salvando, onclick: desfazer }, 'Desfazer')
+      : h('button', { type: 'button', class: 'cac-botao', onclick: () => pararMover() }, 'Deixar aqui');
+    barra.replaceChildren(h('p', {}, texto),
+      h('div', {}, recusar,
+        h('button', { type: 'button', class: 'cac-botao forte', disabled: !ponto || salvando, onclick: () => salvarNovoLocal() }, salvando ? 'Salvando…' : 'Salvar local')));
   }
 
-  function iniciarMover(casa) {
+  // Com `depois`, é o imóvel que acabou de ser acrescentado: ele segue quando o local for resolvido.
+  function iniciarMover(casa, depois) {
     if (!$('cac-ficha').hidden) fecharFicha(true);
+    // Gravado longe do quarteirão (GPS de outro lugar): já começa no centro dele, pronto para ajustar.
+    const longe = M.longeDoBloco(casa.bloco, casa.y, casa.x);
+    const ponto = longe ? [casa.bloco.c[1], casa.bloco.c[0]] : null;
     // O painel de baixo cobriria o número: recolhe enquanto ajusta e volta como estava depois.
-    S.movendo = { casa, ponto: null, painel: S.prefs.painel };
+    S.movendo = { casa, ponto, trazido: longe, novo: Boolean(depois), depois, painel: S.movendo ? S.movendo.painel : S.prefs.painel };
     if (window.matchMedia('(max-width: 899px)').matches) abrirPainel(false);
     S.mapa.invalidateSize();
-    S.mapa.setView([casa.y, casa.x], Math.max(S.mapa.getZoom(), 18.5));
+    // Imóvel novo: perto o bastante para ver o número, sem perder as ruas do quarteirão de vista.
+    const zoom = Math.max(S.mapa.getZoom(), 18.5);
+    S.mapa.setView(ponto || [casa.y, casa.x], depois ? Math.min(zoom, 19) : zoom);
     desenharBarraMover();
     desenhar();
     if (navigator.vibrate) navigator.vibrate(30);
   }
   function pararMover() {
-    const painel = S.movendo && S.movendo.painel;
+    const { painel, depois } = S.movendo || {};
     S.movendo = null;
     desenharBarraMover();
     if (painel) abrirPainel(true);
     desenhar();
+    if (depois) depois();
+    if (S.fila.length) ciclo();  // a visita que esperava o local já pode subir
   }
 
   async function salvarNovoLocal() {
-    const { casa, ponto } = S.movendo || {};
-    if (!casa || !ponto) return;
+    const movendo = S.movendo, { casa, ponto } = movendo || {};
+    if (!casa || !ponto || movendo.salvando) return;
+    if (M.longeDoBloco(casa.bloco, ponto[0], ponto[1])) {
+      avisar(`O novo local fica longe demais do quarteirão ${casa.bloco.n}. Arraste para perto dele.`, 'ruim');
+      return;
+    }
+    movendo.salvando = true;
+    desenharBarraMover();
+    const falhou = texto => { movendo.salvando = false; if (S.movendo === movendo) desenharBarraMover(); avisar(texto, 'ruim'); };
+    // A visita deste imóvel está subindo agora: mudar só a cópia do aparelho perderia o ajuste.
+    while (S.lote && S.fila.some(v => v.imovel === casa.id && S.lote.has(v.uuid))) await new Promise(pronto => setTimeout(pronto, 150));
     if (soNoAparelho(casa)) {
       for (const visita of S.fila) if (visita.imovel === casa.id) { visita.lat = ponto[0]; visita.lng = ponto[1]; }
       salvarLocal(FILA, S.fila);
@@ -659,15 +714,15 @@
       try {
         await pedir(cfg.urls.mover_imovel, { imovel: casa.id, lat: ponto[0], lng: ponto[1] });
       } catch (erro) {
-        avisar(navigator.onLine ? (erro.message || 'Não foi possível ajustar o local.') : 'Sem internet: ajuste o local quando houver sinal.', 'ruim');
+        falhou(navigator.onLine ? (erro.message || 'Não foi possível ajustar o local.') : 'Sem internet: ajuste o local quando houver sinal.');
         return;
       }
     }
     for (const alvo of [casa, S.casaPorId.get(casa.id)]) if (alvo) { alvo.y = ponto[0]; alvo.x = ponto[1]; }
     S.posicoesAjustadas.set(casa.id, ponto);
-    pararMover();
-    recalcular(); desenhar();
-    avisar(`Local de ${casa.rua}, ${casa.n} ajustado ✔`, 'bom');
+    recalcular();
+    if (S.movendo === movendo) pararMover(); else desenhar();
+    avisar(`Local de ${enderecoDe(casa)} ajustado ✔`, 'bom');
   }
 
   async function excluirEndereco(casa) {
@@ -685,6 +740,7 @@
         return;
       }
     }
+    if (S.movendo && S.movendo.casa.id === casa.id) { S.movendo = null; desenharBarraMover(); }
     S.removidosLocais.add(casa.id);
     S.casaPorId.delete(casa.id);
     // A base pode ter sido recarregada com a ficha aberta: vale o quarteirão atual.
@@ -698,7 +754,7 @@
   // Na ficha de um endereço acrescentado: ajustar o local no mapa ou excluir.
   function enderecoAcrescentado(casa) {
     return h('div', { class: 'cac-acrescentado' },
-      h('p', { class: 'cac-nota' }, 'Endereço acrescentado em campo. Se estiver no lugar errado, ajuste no mapa (ou segure o número no mapa e arraste).'),
+      h('p', { class: 'cac-nota' }, 'Endereço acrescentado em campo. Se estiver no lugar errado, ajuste no mapa (ou segure o número no mapa até ele crescer, solte e arraste).'),
       h('div', { class: 'cac-foto-botoes' },
         h('button', { type: 'button', class: 'cac-botao', onclick: () => iniciarMover(casa) }, '📍 Ajustar local no mapa'),
         cfg.urls.excluir_imovel ? h('button', { type: 'button', class: 'cac-botao perigo', onclick: () => excluirEndereco(casa) }, '🗑️ Excluir endereço') : null));
@@ -767,6 +823,8 @@
     const ponto = [posicao.coords.latitude, posicao.coords.longitude];
     const precisao = Math.max(0, Number(posicao.coords.accuracy) || 0);
     S.posicao = ponto;
+    // Sem precisão informada, não dá para confiar no ponto para marcar um imóvel.
+    S.gps = { lat: ponto[0], lng: ponto[1], precisao: precisao || Infinity, em: Date.now() };
     // Camada SVG própria, por cima do canvas dos quarteirões: o ponto fica nítido e cada parte tem sua classe.
     if (!S.telaGps) S.telaGps = L.svg({ padding: 0.2 });
     if (S.euPrecisao) S.euPrecisao.setLatLng(ponto).setRadius(precisao);
@@ -805,6 +863,7 @@
     pausarGps();
     S.seguindoGps = false;
     S.centralizarNoGps = false;
+    S.gps = null;
     if (S.eu) { S.mapa.removeLayer(S.eu); S.eu = null; }
     if (S.euPrecisao) { S.mapa.removeLayer(S.euPrecisao); S.euPrecisao = null; }
     $('cac-onde').setAttribute('aria-pressed', 'false');
@@ -955,7 +1014,7 @@
     mudarPlano({ acao: 'reabrir', blocos: [bloco.id] }, () => nomeDoBloco(bloco) + ' reaberto');
   }
 
-  function registrar(casa, dados, seguir) {
+  function registrar(casa, dados, seguir, escolherLocal) {
     const bloco = casa.bloco;
     const anterior = S.ultimas.get(casa.id);
     const minhas = () => M.progresso(casasDoMeuL(bloco), S.ultimas, bloco.estado.inicio);
@@ -972,14 +1031,22 @@
     const ganho = M.XP.visita + (recuperou ? M.XP.recuperada : 0);
     if (navigator.vibrate) navigator.vibrate(25);
     avisar(`${casa.rua}, ${casa.n}: ${M.POR_ID[visita.situacao].nome} · +${ganho} pontos${recuperou ? ' (pendência recuperada 🔑)' : ''}`, 'bom');
-    const prog = minhas();
-    const fechou = prog.total > 0 && prog.feitas === prog.total && feitasAntes < prog.total;
     fecharFicha(true);
     desenhar();
+    // No imóvel novo, o que vem depois (festa, próxima casa) espera o local dele ser escolhido no mapa.
+    if (escolherLocal && podeAjustar(casa)) iniciarMover(casa, () => seguirDepois(casa, seguir, feitasAntes));
+    else seguirDepois(casa, seguir, feitasAntes);
+    ciclo();
+  }
+
+  function seguirDepois(casa, seguir, feitasAntes) {
+    // A base pode ter sido recarregada enquanto o local era escolhido: vale o quarteirão atual.
+    const bloco = S.porId.get(casa.bloco.id) || casa.bloco;
+    const prog = M.progresso(casasDoMeuL(bloco), S.ultimas, bloco.estado.inicio);
+    const fechou = prog.total > 0 && prog.feitas === prog.total && feitasAntes < prog.total;
     const meuL = meuPlano(bloco) && meuPlano(bloco).pt && casasDoMeuL(bloco).length !== casasDe(bloco).length;
     if (fechou) { festa(); avisar(`Todas as casas ${meuL ? 'do seu L' : 'de ' + nomeDoBloco(bloco)} registradas! Toque em “Concluir”.`, 'bom'); S.blocoAtivo = bloco; S.aba = 'quarteirao'; desenharPainel(); }
     else if (seguir) { const proxima = M.proximaCasa(casasDoMeuL(bloco), S.ultimas, bloco.estado.inicio, casa.id); if (proxima) { S.mapa.panTo([proxima.y, proxima.x]); abrirCasa(proxima); } }
-    ciclo();
   }
 
   // ---------------------------------------------------------------- ficha do imóvel
@@ -1053,7 +1120,7 @@
         h('label', {}, 'Complemento', campoComplemento), atalhos, parecidas,
         h('p', { class: 'cac-nota' }, casa.pai
           ? `Ao salvar, entra na lista logo depois de ${casa.rua}, ${casa.n}, no mesmo ponto do mapa.`
-          : 'Ao salvar, este endereço passa a fazer parte do mapa da equipe, na sua posição atual (toque em 📍 antes, se puder).')));
+          : 'Ao salvar, o número aparece no mapa para você arrastar até o lugar certo. Com o 📍 ligado e você no quarteirão, ele já começa onde você está.')));
       mostrarParecidas();
     }
     if (!nova) {
@@ -1197,11 +1264,12 @@
           if (window.confirm(`${igual.casa.rua}, ${igual.casa.n}${igual.casa.cp ? ' ' + igual.casa.cp : ''} já está na lista. Abrir esse imóvel para registrar?`)) { S.fichaSuja = false; abrirCasa(igual.casa); }
           return;
         }
-        // Unidade do mesmo número fica no ponto da casa de onde veio; senão, onde a pessoa está.
-        const ponto = casa.pai ? [casa.y, casa.x] : (S.posicao || [casa.bloco.c[1], casa.bloco.c[0]]);
+        // Unidade do mesmo número fica no ponto da casa de onde veio; senão, onde a pessoa está (se estiver
+        // mesmo no quarteirão) ou no centro dele, e em seguida ela arrasta o número até o lugar certo.
+        const ponto = casa.pai ? [casa.y, casa.x] : M.localDoImovelNovo(casa.bloco, S.seguindoGps ? S.gps : null, Date.now());
         alvo = { id: 'novo-' + M.uuid().replace(/[^A-Za-z0-9]/g, '').slice(0, 20), rua, n: numero.slice(0, 20), cp: complemento.slice(0, 60), y: ponto[0], x: ponto[1], bloco: casa.bloco, extra: true };
       }
-      registrar(alvo, d, seguir);
+      registrar(alvo, d, seguir, Boolean(nova) && !casa.pai);
     };
     acoes.append(h('p', { class: 'cac-nota-salvar' }, 'Confira o endereço e a situação. A visita fica guardada no aparelho até o envio.'), h('button', { type: 'button', class: 'cac-botao', onclick: () => salvar(false) }, 'Salvar'),
       h('button', { type: 'button', class: 'cac-botao forte', onclick: () => salvar(true) }, 'Salvar e próxima ▶'));
@@ -1233,13 +1301,13 @@
   }
 
   // Números empilhados no mapa: a pessoa escolhe qual dos imóveis daquele ponto vai registrar.
-  function escolherCasa(casas) {
+  function escolherCasa(casas, aoEscolher = abrirCasa, titulo = 'Qual imóvel?') {
     S.fichaCasa = null; S.fichaSuja = false;
     S.focoAnterior = document.activeElement;
     $('cac-ficha').querySelector('.cac-ficha-acoes')?.remove();
-    $('cac-ficha-titulo').textContent = 'Qual imóvel?';
+    $('cac-ficha-titulo').textContent = titulo;
     $('cac-ficha-sub').textContent = `${plural(casas.length, 'imóvel', 'imóveis')} no mesmo ponto do mapa`;
-    $('cac-ficha-corpo').replaceChildren(h('div', { class: 'cac-casas cac-escolha' }, casas.map(casa => linhaDaCasa(casa, () => abrirCasa(casa)))));
+    $('cac-ficha-corpo').replaceChildren(h('div', { class: 'cac-casas cac-escolha' }, casas.map(casa => linhaDaCasa(casa, () => aoEscolher(casa)))));
     $('cac-ficha').hidden = false;
     document.querySelector('.cac-corpo').inert = true;
     document.querySelector('.cac-topo').inert = true;

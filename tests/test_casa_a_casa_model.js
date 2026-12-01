@@ -242,3 +242,30 @@ assert.deepEqual([concluidoReal.inicio, concluidoReal.prog.feitas], ['2026-10-10
   assert.equal(M.proximoComplemento(base, 'Avenida F', '340'), 'Fundos 2');
 }
 
+
+// --- local do imóvel acrescentado: o GPS só vale quando é de agora, preciso e do próprio quarteirão
+{
+  const y = -20.72, x = -47.88, grauLat = 1 / 110540, grauLng = 1 / (111320 * Math.cos(y * Math.PI / 180));
+  const quadra = (meioLado, cx = x) => ({ c: [cx, y], g: [[[[-1, -1], [1, -1], [1, 1], [-1, 1], [-1, -1]].map(([a, b]) => [cx + a * meioLado * grauLng, y + b * meioLado * grauLat])]] });
+  const bloco = quadra(50), norte = metros => y + metros * grauLat, agora = 1e12;
+  const gps = (metros, extra) => Object.assign({ lat: norte(metros), lng: x, precisao: 12, em: agora - 5000 }, extra);
+
+  assert.equal(M.distanciaDoBloco(bloco, y, x), 0);
+  assert.ok(Math.abs(M.distanciaDoBloco(bloco, norte(80), x) - 30) < 0.5);
+
+  const centro = [y, x];
+  assert.deepEqual(M.localDoImovelNovo(bloco, gps(60), agora), [norte(60), x], 'na calçada do quarteirão');
+  assert.deepEqual(M.localDoImovelNovo(bloco, gps(517), agora), centro, 'outro lugar (testes de 01/12)');
+  assert.deepEqual(M.localDoImovelNovo(bloco, gps(120), agora), centro, 'quadra vizinha');
+  assert.deepEqual(M.localDoImovelNovo(bloco, gps(60, { precisao: 300 }), agora), centro, 'impreciso');
+  assert.deepEqual(M.localDoImovelNovo(bloco, gps(60, { precisao: Infinity }), agora), centro, 'sem precisão');
+  assert.deepEqual(M.localDoImovelNovo(bloco, gps(60, { em: agora - 10 * 60 * 1000 }), agora), centro, 'antigo');
+  assert.deepEqual(M.localDoImovelNovo(bloco, null, agora), centro, 'desligado');
+
+  assert.equal(M.longeDoBloco(bloco, norte(350), x), false);
+  assert.equal(M.longeDoBloco(bloco, norte(517), x), true);
+  // Quarteirão grande (há um com 572 m do centro à ponta): dentro dele ou na borda nunca é longe.
+  assert.equal(M.longeDoBloco(quadra(570), norte(560), x), false);
+  assert.equal(M.longeDoBloco(quadra(570), norte(600), x), false);
+  assert.equal(M.longeDoBloco(quadra(570), norte(640), x), true);
+}

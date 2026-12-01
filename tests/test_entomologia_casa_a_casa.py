@@ -243,7 +243,7 @@ def test_plano_recupera_csrf_json_com_token_atualizado(client, base, app):
     dados = {'acao': 'planejar', 'blocos': [base['a']], 'responsavel_id': ana.id,
              'esperado': [{'b': base['a']}]}
     pagina = client.get(RAIZ, **HTTPS).get_data(as_text=True)
-    assert 'casa_a_casa.js?v=20261201-boletim' in pagina
+    assert 'casa_a_casa.js?v=20261201-local' in pagina
     rejeitada = client.post(RAIZ + '/plano', json=dados,
                            headers={'Accept': 'application/json', 'X-CSRFToken': 'vencido'}, **HTTPS)
     assert rejeitada.status_code == 400 and rejeitada.is_json
@@ -1104,3 +1104,59 @@ def test_ordem_da_volta_segue_o_boletim_de_papel():
         'Avenida G 431', 'Avenida G 431A Fundos', 'Avenida G 411', 'Avenida G 387', 'Avenida G 375',
         'Avenida G 343', 'Rua 1 659', 'Rua 1 639A', 'Rua 1 631A', 'Rua 1 631A Fundos', 'Rua 1 631A Fundos 2',
         'Rua 1 617A']
+
+
+# ---------------------------------------------------------------------------
+# Imóvel acrescentado com a posição de outro lugar
+# ---------------------------------------------------------------------------
+# Regra protegida (01/12): o GPS do escritório gravou imóveis a 517 m e a 659 m do quarteirão, onde ninguém
+# os via. O servidor guarda a visita e põe o imóvel no centro do quarteirão; perto dele, respeita o local.
+
+def test_imovel_novo_com_posicao_longe_fica_no_quarteirao_sem_perder_a_visita(client, base):
+    from models.entomologia import EntomologiaImovelCampo as Campo
+    entrar(client, agente())
+    cx, cy = servico.indice()['blocos'][base['a']]['c']
+    longe, perto = cy - 517 / 110_540, cy + 60 / 110_540
+    resposta = enviar(client,
+                      visita(base['a'], 'novo-longe000001', 'FECHADO', 'visita-longe', numero='995', lat=longe, lng=cx),
+                      visita(base['a'], 'novo-perto000001', 'FECHADO', 'visita-perto', numero='997', lat=perto, lng=cx),
+                      visita(base['a'], 'novo-semgps00001', 'FECHADO', 'visita-semgps', numero='999'))
+    assert resposta.status_code == 200
+    assert sorted(resposta.json['aceitas']) == ['visita-longe', 'visita-perto', 'visita-semgps']
+    onde = {c.imovel: (c.latitude, c.longitude) for c in Campo.query.all()}
+    assert onde['novo-longe000001'] == pytest.approx((cy, cx), abs=1e-7)
+    assert onde['novo-perto000001'] == pytest.approx((perto, cx), abs=1e-7)
+    assert onde['novo-semgps00001'] == pytest.approx((cy, cx), abs=1e-7)
+    registrada = Visita.query.filter_by(uuid_local='visita-longe').one()
+    assert (registrada.latitude, registrada.longitude) == pytest.approx((cy, cx), abs=1e-7)
+
+
+def test_quarteirao_grande_aceita_imovel_na_ponta(base):
+    """Em 4 quarteirões reais a ponta fica a mais de 400 m do centro: dentro deles nunca é longe."""
+    from services.entomologia_casa_a_casa import MOVER_ATE_M, _longe_do_bloco
+    import math
+    grandes = 0
+    for bloco in servico.indice()['blocos'].values():
+        cx, cy = bloco['c']
+        for poligono in bloco['g']:
+            for x, y in poligono[0]:
+                if math.hypot((x - cx) * 111_320 * math.cos(math.radians(cy)), (y - cy) * 110_540) > MOVER_ATE_M:
+                    grandes += 1
+                    assert not _longe_do_bloco(bloco, y, x), bloco['n']
+        assert _longe_do_bloco(bloco, cy + 0.02, cx), bloco['n']
+    assert grandes
+
+
+def test_mover_aceita_a_ponta_do_quarteirao_grande(client, base):
+    import math
+    from models.entomologia import EntomologiaImovelCampo as Campo
+    entrar(client, agente())
+    distancia = lambda bloco, p: math.hypot((p[0] - bloco['c'][0]) * 111_320 * math.cos(math.radians(bloco['c'][1])),
+                                            (p[1] - bloco['c'][1]) * 110_540)
+    bloco, ponta = max(((b, p) for b in servico.indice()['blocos'].values() for poligono in b['g'] for p in poligono[0]),
+                       key=lambda par: distancia(*par))
+    assert enviar(client, visita(bloco['id'], 'novo-ponta000001', 'FECHADO', 'visita-ponta', numero='1')).status_code == 200
+    resposta = client.post(RAIZ + '/imoveis-campo/mover',
+                           json={'imovel': 'novo-ponta000001', 'lat': ponta[1], 'lng': ponta[0]}, **HTTPS)
+    assert resposta.status_code == 200
+    assert Campo.query.one().latitude == pytest.approx(ponta[1], abs=1e-6)

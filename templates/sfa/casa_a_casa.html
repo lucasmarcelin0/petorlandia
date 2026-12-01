@@ -98,11 +98,11 @@
 
   <script type="application/json" id="cac-config">{{ config | tojson }}</script>
   <script src="{{ url_for('static', filename='leaflet/leaflet.js') }}"></script>
-  <script src="{{ url_for('static', filename='js/casa_a_casa_model.js', v='20261201-boletim') }}"></script>
+  <script src="{{ url_for('static', filename='js/casa_a_casa_model.js', v='20261201-local') }}"></script>
   <script src="{{ url_for('static', filename='js/casa_a_casa_planejamento.js', v='20261126-toque') }}"></script>
   <script src="{{ url_for('static', filename='js/casa_a_casa_impressao.js', v='20261126-toque') }}"></script>
   <script src="{{ url_for('static', filename='js/casa_a_casa_relatorio.js', v='20261201-historico') }}"></script>
-  <script src="{{ url_for('static', filename='js/casa_a_casa.js', v='20261201-boletim') }}"></script>
+  <script src="{{ url_for('static', filename='js/casa_a_casa.js', v='20261201-local') }}"></script>
   {% if config.urls.prefeitura or config.urls.prefeitura_mapa %}
   <script src="{{ url_for('static', filename='js/casa_a_casa_prefeitura.js', v='20261126-prefeitura') }}"></script>
   {% endif %}
