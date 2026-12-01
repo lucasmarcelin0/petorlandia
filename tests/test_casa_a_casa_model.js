@@ -315,3 +315,14 @@ assert.deepEqual([concluidoReal.inicio, concluidoReal.prog.feitas], ['2026-10-10
   assert.deepEqual(preparar([{ bloco: duas, de: '2026-10-01' }, { bloco: duas, de: '2026-10-20' }], HOJE).fora, ['duas: está marcado em mais de uma data']);
   assert.deepEqual(preparar([{ bloco: livre, de: '2026-10-01' }], HOJE).fora, ['livre: não está mais na agenda']);
 }
+
+// --- dividido com uma parte concluída: só a que falta, e sem mudar a data
+{
+  const metade = (d, pt, c) => ({ b: 'q', d, pt, c, ri: 1, r: 'Ana', nv: 0 });
+  const bloco = { id: 'q', n: '530', planos: [metade('2026-10-05', 'NE', null), metade('2026-10-05', 'SO', '2026-10-05T15:00:00Z')] };
+  const preparar = (de, dia) => M.prepararAgendamento([{ bloco, de }], dia, HOJE, true);
+  assert.deepEqual(preparar('2026-10-05', '2026-10-05').prontos.map(x => x.de), ['2026-10-05']);
+  assert.deepEqual(preparar('2026-10-05', '2026-10-05').divididos, []);
+  assert.equal(preparar('2026-10-05', HOJE).fora[0].motivo, 'já começou: a data não muda');
+  assert.deepEqual(preparar(null, '2026-10-05').prontos, []);
+}
