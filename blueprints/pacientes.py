@@ -10,6 +10,7 @@ from dateutil.relativedelta import relativedelta
 from extensions import csrf, db
 from flask import abort, current_app, flash, jsonify, redirect, render_template, request, send_file, session, url_for
 from flask_login import current_user, login_required
+from werkzeug.exceptions import HTTPException
 from forms import AnimalForm, ConsultaPlanAuthorizationForm, EditProfileForm
 from helpers import has_professional_access
 from io import BytesIO
@@ -1239,6 +1240,22 @@ def _documentos_lista_html(animal):
     )
 
 
+def _pode_ver_lista_documentos(animal):
+    """Mesma visibilidade da ficha (get_animal_or_404) + permissão de editar.
+
+    `can_edit_animal_record` sozinho aceita qualquer veterinário, de qualquer
+    clínica; sem a checagem de visibilidade, um 403/404 viraria atalho para
+    ler os documentos de animal alheio.
+    """
+    if animal is None:
+        return False
+    try:
+        get_animal_or_404(animal.id)
+    except HTTPException:
+        return False
+    return bool(can_edit_animal_record(current_user, animal))
+
+
 def _upload_document_response(animal, message, category, status=200, doc_ids=None):
     # Pedido da página (XHR): devolve a lista atualizada para trocar só esse
     # trecho, sem recarregar. Sem JavaScript: flash + redirect, como sempre.
@@ -1249,9 +1266,9 @@ def _upload_document_response(animal, message, category, status=200, doc_ids=Non
             'category': category,
             'doc_ids': list(doc_ids or []),
         }
-        # A lista só vai para quem pode mexer no prontuário: um 403/404 não
-        # pode servir de atalho para ler documentos de outro animal.
-        if animal is not None and status < 500 and can_edit_animal_record(current_user, animal):
+        # A lista só vai para quem vê e pode mexer no prontuário: um 403/404
+        # não pode servir de atalho para ler documentos de outro animal.
+        if status < 500 and _pode_ver_lista_documentos(animal):
             payload['html'] = _documentos_lista_html(animal)
             payload['count'] = len(animal.documentos)
         return jsonify(payload), status

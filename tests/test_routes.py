@@ -3617,6 +3617,40 @@ def test_delete_document_xhr_returns_updated_list(app, monkeypatch):
     assert f'data-doc-id="{keep_id}"' in again.get_json()['html']
 
 
+def test_delete_document_xhr_vet_of_other_clinic_gets_no_list(app, monkeypatch):
+    """Veterinário de outra clínica: documento inexistente não devolve a lista."""
+    with app.app_context():
+        db.drop_all()
+        db.create_all()
+        dono = User(id=1, name='Dono', email='d@d')
+        dono.set_password('x')
+        tutor = User(id=2, name='Tutor', email='t@t', clinica_id=1)
+        tutor.set_password('x')
+        vet_fora = User(id=3, name='Vet Fora', email='f@f', worker='veterinario')
+        vet_fora.set_password('x')
+        clinica = Clinica(id=1, nome='Clinica A', owner_id=1)
+        animal = Animal(id=1, name='Dog', user_id=2, clinica_id=1, added_by_id=1)
+        doc = AnimalDocumento(id=1, animal_id=1, veterinario_id=1, filename='laudo.pdf', file_url='http://segredo')
+        db.session.add_all([dono, tutor, vet_fora, clinica, animal, doc])
+        db.session.commit()
+
+    import flask_login.utils as login_utils
+    monkeypatch.setattr(login_utils, '_get_user', lambda: db.session.get(User, 3))
+    monkeypatch.setattr(app_module, 'is_veterinarian', lambda *args, **kwargs: True)
+    client = app.test_client()
+    for doc_id, status in ((999, 404), (1, 403)):
+        resp = client.post(
+            f'/animal/1/documentos/{doc_id}/delete',
+            headers={'Accept': 'application/json'},
+        )
+        assert resp.status_code == status
+        payload = resp.get_json()
+        assert 'html' not in payload
+        assert 'segredo' not in resp.get_data(as_text=True)
+    with app.app_context():
+        assert db.session.get(AnimalDocumento, 1) is not None
+
+
 def test_delete_document_xhr_denied_does_not_leak_list(app, monkeypatch):
     with app.app_context():
         db.drop_all()
