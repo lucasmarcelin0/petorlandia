@@ -217,3 +217,28 @@ assert.deepEqual([concluidoReal.inicio, concluidoReal.prog.feitas], ['2026-10-10
   assert.deepEqual([v.moradores, v.moradores_removidos], [[{ u: 'm4', nome: 'Dora', telefone: '1638261111' }], ['m1']]);
   assert.ok(!('moradores' in M.novaVisita({ bloco: 'q1', imovel: 'a', data: HOJE, situacao: 'FECHADO' })));
 }
+
+// --- rótulo no mapa e unidades acrescentadas, na ordem do boletim
+{
+  assert.equal(M.rotuloDaCasa({ n: '631A', cp: 'Fundos 2' }), '631A·F2');
+  assert.equal(M.rotuloDaCasa({ n: '342', cp: 'Frente' }), '342·Fr');
+  assert.equal(M.rotuloDaCasa({ n: '600', cp: 'Casa A' }), '600·CA');
+  assert.equal(M.rotuloDaCasa({ n: '443', cp: 'Depósito' }), '443·Dep');
+  assert.equal(M.rotuloDaCasa({ n: '10', cp: '' }), '10');
+
+  const rua = (r, n, cp = '', id = r + n + cp) => ({ id, rua: r, n, cp });
+  const base = [rua('Avenida F', '340'), rua('Avenida F', '340', 'Fundos'), rua('Avenida F', '342'), rua('Rua 2', '600')];
+  const juntas = M.juntarExtras(base, [rua('Avenida F', '340', 'Fundos 2'), rua('Rua 2', '620A'), rua('Rua Nova', '1')]);
+  assert.deepEqual(juntas.map(c => c.n + c.cp), ['340', '340Fundos', '340Fundos 2', '342', '600', '620A', '1']);
+  assert.equal(base.length, 4, 'não mexe na lista original');
+
+  // 640 acha o 640A da Rua 2 (o lançamento errado do dia 30/11); o endereço igual vem marcado.
+  const lista = [rua('Rua 2', '640A'), rua('Avenida F', '378'), rua('Rua 1', '639A')];
+  assert.deepEqual(M.casasParecidas(lista, 'Rua 1', '640', '').map(p => p.casa.rua + ' ' + p.casa.n), ['Rua 2 640A']);
+  assert.equal(M.casasParecidas(lista, 'rua 2', '640A', '')[0].igual, true);
+  assert.deepEqual(M.casasParecidas(lista, 'Rua 2', '', ''), []);
+
+  assert.equal(M.proximoComplemento(base, 'Avenida F', '342'), 'Fundos');
+  assert.equal(M.proximoComplemento(base, 'Avenida F', '340'), 'Fundos 2');
+}
+
