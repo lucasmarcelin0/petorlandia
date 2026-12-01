@@ -502,6 +502,15 @@ def estado(hoje: date, desde: int = 0) -> dict:
                                  and_(Q.concluido_em.isnot(None),
                                       or_(Q.data >= recente, Q.concluido_em >= _inicio_do_dia(recente)))))
               .order_by(Q.data, Q.id).all())
+    # Dividido com uma parte em aberto: a outra vai junto, por mais antiga que seja a conclusão dela.
+    # Sem ela, a tela não sabia que falta só uma parte e a conferência ao salvar nunca batia.
+    metades = {(p.bloco, p.data) for p in planos if p.concluido_em is None and p.parte}
+    if metades:
+        mostrados = {p.id for p in planos}
+        planos += [p for p in Q.query.filter(Q.bloco.in_({bloco for bloco, _dia in metades}),
+                                             Q.concluido_em.isnot(None), Q.parte != "").all()
+                   if (p.bloco, p.data) in metades and p.id not in mostrados]
+        planos.sort(key=lambda p: (p.data, p.id))
     andamento = _andamento_dos_planos({p.bloco for p in planos if p.concluido_em is None})
     na_janela = V.query.filter(V.data_visita >= inicio)
     if desde:
@@ -720,6 +729,7 @@ def agendar(itens, dia: date, hoje: date, responsavel, por: str, atividade=None,
     igual a ``dia``, muda só o trabalhador e a atividade, o que vale também para o atrasado e para o que
     já começou. A data de quem já começou não muda, para não perder a contagem do que foi feito. O
     quarteirão dividido em L muda de data e de atividade com as duas metades e os mesmos trabalhadores.
+    Com uma das partes concluída, dá para trocar o trabalhador e a atividade só da que falta.
     """
     from extensions import db
     from models.entomologia import EntomologiaQuarteiraoTrabalho as Q
@@ -742,7 +752,9 @@ def agendar(itens, dia: date, hoje: date, responsavel, por: str, atividade=None,
         origem = destino if de == dia else (_linhas_do_dia(bloco_id, de, travar=True) if de else [])
         if de and not origem:
             raise ConflitoPlano("A agenda mudou em outro aparelho. Confira e salve de novo.")
-        if any(linha.concluido_em is not None for linha in origem + destino):
+        abertas = [linha for linha in origem if linha.concluido_em is None]
+        so_a_que_falta = de == dia and len(origem) > 1 and len(abertas) == 1
+        if not so_a_que_falta and any(linha.concluido_em is not None for linha in origem + destino):
             raise ValueError(f"{nome} já foi concluído nessa data, no todo ou em parte.")
         if de != dia:
             if not hoje <= dia <= hoje + timedelta(days=60):
@@ -751,8 +763,8 @@ def agendar(itens, dia: date, hoje: date, responsavel, por: str, atividade=None,
                 raise ValueError(f"{nome} já começou: a data não muda, para não perder o que foi feito.")
             if de and destino:
                 raise ConflitoPlano(f"{nome} já tem outro agendamento nessa data. Confira a agenda.")
-        mudancas.append((bloco, origem or destino))
-    for bloco, linhas in mudancas:
+        mudancas.append((bloco, abertas if so_a_que_falta else origem or destino, so_a_que_falta))
+    for bloco, linhas, so_a_que_falta in mudancas:
         novo = not linhas
         if novo:
             linhas = [Q(bloco=bloco["id"], setor=bloco["s"], quarteirao=bloco["n"], data=dia, criado_por=por, parte="")]
@@ -761,7 +773,8 @@ def agendar(itens, dia: date, hoje: date, responsavel, por: str, atividade=None,
             linha.data = dia
             if atividade:
                 linha.atividade = atividade
-        if len(linhas) == 1 and not linhas[0].parte and (novo or not manter_responsavel):
+        inteiro = len(linhas) == 1 and not linhas[0].parte
+        if (inteiro or so_a_que_falta) and (novo or not manter_responsavel):
             linhas[0].responsavel_id = getattr(responsavel, "id", None)
             linhas[0].responsavel = nome_da_conta(responsavel) or None
     return len(mudancas)

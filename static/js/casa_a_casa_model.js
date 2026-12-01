@@ -228,7 +228,8 @@
       const itens = agendamentos(bloco, hoje), noDia = itens.find(i => i.dia === dia);
       let sai = de || null, atual = sai ? itens.find(i => i.dia === sai) : null;
       if (sai && !atual) { deixarFora('não está mais na agenda'); continue; }
-      if ((atual && (atual.concluido || atual.parcial)) || (noDia && (noDia.concluido || noDia.parcial))) { deixarFora('já foi concluído nessa data, no todo ou em parte'); continue; }
+      // Com uma parte concluída, só dá para mexer na que falta, sem mudar a data.
+      if ((atual && atual.concluido) || (noDia && (noDia.concluido || (noDia.parcial && sai !== dia)))) { deixarFora('já foi concluído nessa data, no todo ou em parte'); continue; }
       if (sai && sai !== dia && atual.comecou) { deixarFora('já começou: a data não muda'); continue; }
       if (sai && sai !== dia && noDia) { deixarFora('já tem outro agendamento nessa data'); continue; }
       if (!sai && noDia) { sai = dia; atual = noDia; r.jaNoDia.push(bloco); }
@@ -240,7 +241,7 @@
         if (livres.length === 1 && mover) { atual = livres[0]; sai = atual.dia; }
         if (itens.some(i => i.comecou && !i.concluido)) r.emCurso.push(bloco);
       }
-      if (atual && atual.dividido) r.divididos.push(bloco);
+      if (atual && atual.dividido && !atual.parcial) r.divididos.push(bloco);
       r.prontos.push({ bloco, de: sai, atual });
     }
     return r;

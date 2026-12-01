@@ -573,12 +573,15 @@
     const visiveis = S.blocos.filter(bloco => naVista(bloco.caixa, limites));
     // Número do quarteirão: sempre que couber; afastado, só os que têm trabalho.
     let rotulos = 0;
+    // Com a cidade toda na tela não cabe o número de todos, e o limite deixava de fora justamente os agendados.
+    const soComTrabalho = zoom < ZOOM_ROTULOS || visiveis.length > 450;
     for (const bloco of visiveis) {
       const tipo = bloco.estado.tipo;
-      if (zoom < ZOOM_ROTULOS && (tipo === 'livre' || tipo === 'anterior') && S.blocoAtivo !== bloco) continue;
+      if (soComTrabalho && (tipo === 'livre' || tipo === 'anterior') && S.blocoAtivo !== bloco) continue;
       if (rotulos > 450) continue;
-      const situacao = zoom >= 14.5 ? situacaoNoRotulo(bloco) : [];
-      const plano = zoom >= 14 ? planoDoRotulo(bloco) : null;
+      // De longe o quarteirão só comporta o número; a situação já está na cor.
+      const situacao = zoom >= ZOOM_RUAS ? situacaoNoRotulo(bloco) : [];
+      const plano = zoom >= 16 ? planoDoRotulo(bloco) : null;
       const icone = L.divIcon({
         className: 'cac-rotulo cac-rotulo-' + tipo + (S.blocoAtivo === bloco ? ' ativo' : ''),
         html: '<div><b></b>' + situacao.map(() => '<i></i>').join('') + (plano ? '<u></u>' : '') + '</div>', iconSize: [0, 0],

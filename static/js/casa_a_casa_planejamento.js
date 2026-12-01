@@ -201,16 +201,16 @@
         item.emCampo && !fechado ? h('p', { class: 'cac-alerta-texto' }, item.comecou ? 'Ninguém agendou: foi aberto por um registro em campo.'
           : 'Ninguém agendou: foi aberto por um registro cujo endereço foi excluído depois. Se não há trabalho a fazer, toque em ⋯ e em Retirar.') : null,
         h('div', { class: 'cac-item-acoes' },
-          cfg.registra && !fechado ? [
+          cfg.registra && !item.concluido ? [
             acao(item.comecou ? '✏️ Trocar trabalhador' : '✏️ Mudar', evento => abrirAgendamento([{ id: b.id, de: item.dia }], evento.currentTarget), 'cac-ag-mudar', { 'aria-haspopup': 'dialog' }),
-            item.dia >= S.hoje ? acao(item.dividido ? 'Ajustar divisão' : 'Dividir', evento => abrirDivisao(b, item.dia, p, evento.currentTarget), null, { 'aria-haspopup': 'dialog' }) : null,
-            item.dividido ? acao('Reunir', () => {
+            item.dia >= S.hoje && !item.parcial ? acao(item.dividido ? 'Ajustar divisão' : 'Dividir', evento => abrirDivisao(b, item.dia, p, evento.currentTarget), null, { 'aria-haspopup': 'dialog' }) : null,
+            item.dividido && !item.parcial ? acao('Reunir', () => {
               if (window.confirm(`Reunir as duas partes do quarteirão ${b.n} em ${dataBr(item.dia)}? Todos os imóveis ficarão com ${p.r || 'Sem responsável'}.`)) juntarBloco(b, item.dia, p.ri || null);
             }) : null] : null,
           cfg.registra && !item.concluido && item.comecou && atual && !noQuarteirao ? h('button', { type: 'button', onclick: () => concluirBloco(b) }, '🏁 Concluir') : null,
           h('button', { type: 'button', onclick: () => imprimirDia(item.dia, { bloco: b }) }, 'Roteiro A4'),
           cfg.registra && !fechado && !item.comecou ? acao('Retirar', () => removerDoPlano(b, item.dia), 'cac-ag-retirar') : null),
-        cfg.registra && item.comecou && !fechado ? h('p', { class: 'cac-nota' }, 'Já começou: a data não muda, para não perder o que foi feito. Conclua para encerrar.') : null);
+        cfg.registra && item.comecou && !item.concluido ? h('p', { class: 'cac-nota' }, 'Já começou: a data não muda, para não perder o que foi feito. Conclua para encerrar.') : null);
     }
 
     // ---------------------------------------------------------------- agendar ou mudar (uma janela só)
@@ -222,8 +222,10 @@
       const primeiro = S.porId.get(alvos[0].id);
       const unico = mudando && !varios && primeiro ? M.agendamentos(primeiro, S.hoje).find(i => i.dia === alvos[0].de) : null;
       if (!primeiro || (mudando && !varios && !unico)) return;
-      const travada = Boolean(unico && unico.comecou), dividido = Boolean(unico && unico.dividido);
-      const p0 = unico && unico.planos[0];
+      // Com uma parte concluída, a janela trata só da parte que falta.
+      const falta = unico && unico.parcial ? unico.planos.find(p => !p.c) : null;
+      const travada = Boolean(unico && unico.comecou), dividido = Boolean(unico && unico.dividido && !falta);
+      const p0 = falta || (unico && unico.planos[0]);
       let dia = unico ? (travada || unico.dia >= S.hoje ? unico.dia : S.hoje) : (S.diaAgenda && S.diaAgenda >= S.hoje ? S.diaAgenda : S.hoje);
       // No novo, o trabalhador é sempre uma escolha: antes vinha marcado quem estava usando o aparelho.
       let quem = unico ? (p0.ri || null) : mudando ? 'manter' : S.responsavelPlano;
@@ -268,7 +270,7 @@
         if (dividido) return quadro('2. Trabalhador', h('p', { class: 'cac-nota' }, `Dividido: ${quemDe(unico)}. Para trocar quem faz cada parte, use “Ajustar divisão”.`));
         const carga = M.agendaDoDia(S.blocos, dia);
         const lista = (mudando && varios ? [{ id: 'manter', nome: 'Manter o de cada um' }] : []).concat(pessoas());
-        return quadro('2. Trabalhador', h('div', { class: 'cac-agentes', role: 'radiogroup', 'aria-label': 'Trabalhador' }, lista.map(p => {
+        return quadro(falta ? `2. Trabalhador da parte que falta (${nomeDaParte(falta.pt)})` : '2. Trabalhador', h('div', { class: 'cac-agentes', role: 'radiogroup', 'aria-label': 'Trabalhador' }, lista.map(p => {
           const grupo = carga.find(g => g.id === p.id);
           const legenda = p.id === 'manter' ? 'Não troca ninguém' : grupo ? `${qtd(grupo.imoveis, 'imóvel', 'imóveis')} ${diaCurto(dia)}` : `Livre ${diaCurto(dia)}`;
           return opcao(quem === p.id, () => { quem = p.id; }, [h('i', { 'aria-hidden': 'true' }), h('span', {}, p.nome, h('small', {}, legenda))],
@@ -312,7 +314,7 @@
 
         const pessoa = pessoas().find(p => p.id === quem);
         const nome = quem === 'manter' ? 'mesmos trabalhadores' : quem === undefined ? 'falta escolher o trabalhador' : pessoa ? pessoa.nome : (p0 && p0.r) || 'Sem responsável';
-        const depois = [diaLongo(dia), dividido ? quemDe(unico) : nome, atividade ? nomeDaAtividade(atividade) : ''].filter(Boolean).join(' · ');
+        const depois = [diaLongo(dia), dividido ? quemDe(unico) : nome + (falta ? ` (${nomeDaParte(falta.pt)})` : ''), atividade ? nomeDaAtividade(atividade) : ''].filter(Boolean).join(' · ');
         const igual = Boolean(unico) && dia === unico.dia && (dividido || quem === (p0.ri || null)) && atividade === (p0.at || '');
         const numeros = blocos => blocos.map(b => 'Q ' + b.n).join(', ');
         const avisos = [
@@ -323,7 +325,7 @@
           ...r.fora.map(x => `Q ${x.bloco.n} fica de fora: ${x.motivo}.`),
         ].filter(Boolean);
         resumo.replaceChildren(...[
-          unico ? h('p', { class: 'cac-agendar-antes' }, h('b', {}, 'Está: '), [diaLongo(unico.dia), quemDe(unico), atividadeDe(unico)].filter(Boolean).join(' · ')) : null,
+          unico ? h('p', { class: 'cac-agendar-antes' }, h('b', {}, 'Está: '), [diaLongo(unico.dia), falta ? `${falta.r || 'Sem responsável'} (${nomeDaParte(falta.pt)})` : quemDe(unico), p0.at ? nomeDaAtividade(p0.at) : ''].filter(Boolean).join(' · ')) : null,
           h('p', { class: 'cac-agendar-depois' }, unico ? 'Vai ficar: ' : '',
             varios ? `${qtd(r.prontos.length, 'quarteirão', 'quarteirões')}, ${qtd(total(r.prontos.map(x => x.bloco)), 'imóvel', 'imóveis')} → ` : '', depois),
           ...avisos.map(texto => h('p', { class: 'cac-alerta-texto' }, texto)),

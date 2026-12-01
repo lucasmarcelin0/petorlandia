@@ -921,3 +921,48 @@ def test_na_rua_a_missao_separa_hoje_atrasados_e_por_vir(navegador, client, base
         assert not erros, erros
     finally:
         contexto.close()
+
+
+def test_na_janela_da_para_trocar_so_a_parte_que_falta(navegador, client, base):
+    """O caso do 530: uma parte concluída em outubro e a outra ainda em aberto."""
+    from datetime import datetime, timedelta, timezone
+
+    from extensions import db
+
+    ana, bia = _casa.agente(), _casa.agente("bia@example.test", "Bia Souza")
+    _casa.entrar(client, ana)
+    antes = datetime.now(timezone.utc) - timedelta(days=47)
+    _casa.agendamento(base["a"], -47, ana, parte="NE")
+    _casa.agendamento(base["a"], -47, ana, parte="SO", concluido_em=antes, concluido_por=ana.name, concluido_por_id=ana.id)
+    contexto, aba, erros = _abrir_agenda(navegador, client)
+    try:
+        cartao = aba.locator(".cac-ag")
+        assert "Uma parte concluída, falta a outra" in cartao.inner_text()
+        assert cartao.locator("button", has_text="Ajustar divisão").count() == 0
+        cartao.locator(".cac-ag-mudar").click()
+        assert "parte que falta" in aba.locator("#cac-agendar").inner_text()
+        _escolher(aba, bia.name)
+        _salvar_agenda(aba)
+        db.session.expire_all()
+        assert {p.parte: p.responsavel for p in _casa.Plano.query.all()} == {"NE": bia.name, "SO": ana.name}
+        assert not erros, erros
+    finally:
+        contexto.close()
+
+
+def test_com_a_cidade_na_tela_o_numero_dos_agendados_aparece(navegador, client, base):
+    """O limite de números na tela era gasto com quarteirões livres e deixava os agendados sem número."""
+    ana = _casa.agente()
+    _casa.entrar(client, ana)
+    blocos = list(_casa.servico.indice()["blocos"].values())
+    for posicao in (0, 300, 600, len(blocos) - 1):
+        _casa.agendamento(blocos[posicao]["id"], -3, ana)
+    contexto, aba, erros = _abrir_agenda(navegador, client)
+    try:
+        aba.set_viewport_size({"width": 1900, "height": 1200})
+        aba.locator("#cac-cidade").click()
+        aba.wait_for_function("() => document.querySelectorAll('.cac-rotulo').length === 4")
+        assert aba.locator(".cac-rotulo-atrasado").count() == 4 and aba.locator(".cac-rotulo-livre").count() == 0
+        assert not erros, erros
+    finally:
+        contexto.close()

@@ -243,7 +243,7 @@ def test_plano_recupera_csrf_json_com_token_atualizado(client, base, app):
     dados = {'acao': 'planejar', 'blocos': [base['a']], 'responsavel_id': ana.id,
              'esperado': [{'b': base['a']}]}
     pagina = client.get(RAIZ, **HTTPS).get_data(as_text=True)
-    assert 'casa_a_casa.js?v=20261201-agenda' in pagina
+    assert 'casa_a_casa.js?v=20261201-partes' in pagina
     rejeitada = client.post(RAIZ + '/plano', json=dados,
                            headers={'Accept': 'application/json', 'X-CSRFToken': 'vencido'}, **HTTPS)
     assert rejeitada.status_code == 400 and rejeitada.is_json
@@ -1342,3 +1342,26 @@ def test_data_antiga_esquecida_nao_reaparece_depois_de_concluir_a_mais_nova(clie
     # Reaberta a mais nova, a antiga volta a ser mostrada.
     assert planejar(client, 'reabrir', [base['a']]).json['feitos'] == 1
     assert {p['d'] for p in do_bloco(client, base['a'])} == {em(-20), em(-10), em(5)}
+
+
+def test_dividido_com_uma_parte_concluida_ha_tempos_troca_so_a_que_falta(client, base):
+    """Caso do 530: a parte concluída em outubro não ia para a tela e a conferência nunca batia (409 eterno)."""
+    ana, bia = agente(), agente('bia@example.test', 'Bia')
+    entrar(client, ana)
+    antes = datetime.now(timezone.utc) - timedelta(days=47)
+    agendamento(base['a'], -48, ana)                                        # esquecida, superada pela seguinte
+    agendamento(base['a'], -47, ana, parte='NE')
+    agendamento(base['a'], -47, bia, parte='SO', concluido_em=antes, concluido_por='Bia', concluido_por_id=bia.id)
+    assert [(p['d'], p['pt'], bool(p['c'])) for p in do_bloco(client, base['a'])] == [
+        (em(-47), 'NE', False), (em(-47), 'SO', True)]
+
+    salvo = agendar(client, em(-47), (base['a'], em(-47)), responsavel_id=bia.id, atividade='ADL')
+    assert salvo.status_code == 200
+    partes = {p.parte: p for p in Plano.query.filter(Plano.parte != '').all()}
+    assert (partes['NE'].responsavel, partes['NE'].atividade, partes['NE'].concluido_em) == ('Bia', 'ADL', None)
+    assert (partes['SO'].atividade, partes['SO'].concluido_por) == ('VI_ROTINA', 'Bia')     # a concluída não muda
+    # Nem outra data nem um agendamento novo por cima da parte concluída.
+    assert agendar(client, em(1), (base['a'], em(-47)), responsavel_id=ana.id).status_code == 400
+    # Concluída a parte que falta, o quarteirão sai dos atrasados e a data esquecida não volta.
+    assert planejar(client, 'concluir', [base['a']]).json['feitos'] == 1
+    assert all(p['c'] for p in do_bloco(client, base['a']))

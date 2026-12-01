@@ -30,6 +30,8 @@ barra lateral do SFA. Tela própria, leve, pensada primeiro para o celular.
   **Quem já começou** troca de trabalhador, mas não de data nem sai da agenda: a contagem
   recomeçaria. Cada visita conta só para o agendamento da época dela, e a visita em
   endereço acrescentado e depois excluído não conta como começo (`nv` no estado).
+  Dividido com uma parte concluída: dá para trocar o trabalhador só da que falta. A parte
+  concluída vai no estado junto com a aberta, por mais antiga que seja.
   O plano aberto por um registro em campo, sem ninguém agendar, é identificado (`au`).
   O atrasado concluído aparece em Feitos pelo dia em que foi concluído. Uma data em aberto
   anterior a outra já concluída deixa de aparecer, mas continua no banco e nos relatórios.
