@@ -224,8 +224,11 @@ def test_tutor_detail_and_store_a11y():
 
 
 def test_historico_and_documentos_a11y():
-    with open("templates/partials/documentos.html", "r", encoding="utf-8") as f:
-        doc_content = f.read()
+    doc_content = ""
+    # A lista de documentos fica num parcial próprio (trocado sem recarregar).
+    for path in ("templates/partials/documentos.html", "templates/partials/documentos_lista.html"):
+        with open(path, "r", encoding="utf-8") as f:
+            doc_content += f.read()
     assert 'aria-expanded="false"' in doc_content
     assert 'aria-controls="termos-container-' in doc_content
     assert 'aria-label="Abrir {{ d.filename }}"' in doc_content

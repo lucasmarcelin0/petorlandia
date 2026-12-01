@@ -3572,9 +3572,81 @@ def test_upload_document_xhr_returns_json_with_new_ids(app, monkeypatch):
     with app.app_context():
         ids = sorted(d.id for d in AnimalDocumento.query.filter_by(animal_id=animal_id))
     assert sorted(payload['doc_ids']) == ids
-    # A mensagem fica para a página recarregada mostrar.
+    # A página troca só a lista: o HTML já vem com os novos cartões.
+    assert payload['count'] == 2
+    for doc_id in ids:
+        assert f'data-doc-id="{doc_id}"' in payload['html']
+    # Sem recarregar, não sobra flash para aparecer na próxima tela.
     with client.session_transaction() as sess:
-        assert ('success', '2 documentos enviados com sucesso!') in sess.get('_flashes', [])
+        assert not sess.get('_flashes')
+
+
+def test_delete_document_xhr_returns_updated_list(app, monkeypatch):
+    animal_id = _setup_vet_animal_for_upload(app, monkeypatch)
+    with app.app_context():
+        docs = [
+            AnimalDocumento(animal_id=animal_id, veterinario_id=2, filename=f'doc{i}.pdf', file_url=f'http://doc{i}')
+            for i in range(2)
+        ]
+        db.session.add_all(docs)
+        db.session.commit()
+        keep_id, drop_id = docs[0].id, docs[1].id
+    client = app.test_client()
+    resp = client.post(
+        f'/animal/{animal_id}/documentos/{drop_id}/delete',
+        headers={'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest'},
+    )
+    assert resp.status_code == 200
+    payload = resp.get_json()
+    assert payload['ok'] is True
+    assert payload['count'] == 1
+    assert f'data-doc-id="{keep_id}"' in payload['html']
+    assert f'data-doc-id="{drop_id}"' not in payload['html']
+    with app.app_context():
+        assert db.session.get(AnimalDocumento, drop_id) is None
+    with client.session_transaction() as sess:
+        assert not sess.get('_flashes')
+
+    # Toque repetido no mesmo documento: 404 em JSON, com a lista atual.
+    again = client.post(
+        f'/animal/{animal_id}/documentos/{drop_id}/delete',
+        headers={'Accept': 'application/json'},
+    )
+    assert again.status_code == 404
+    assert again.get_json()['ok'] is False
+    assert f'data-doc-id="{keep_id}"' in again.get_json()['html']
+
+
+def test_delete_document_xhr_denied_does_not_leak_list(app, monkeypatch):
+    with app.app_context():
+        db.drop_all()
+        db.create_all()
+        tutor = User(id=1, name='Tutor', email='t@t')
+        tutor.set_password('x')
+        vet = User(id=2, name='Vet', email='v@v', worker='veterinario')
+        vet.set_password('x')
+        intruso = User(id=3, name='Outro', email='o@o')
+        intruso.set_password('x')
+        animal = Animal(id=1, name='Dog', user_id=tutor.id, added_by_id=vet.id)
+        doc = AnimalDocumento(id=1, animal_id=1, veterinario_id=2, filename='laudo.pdf', file_url='http://doc')
+        db.session.add_all([tutor, vet, intruso, animal, doc])
+        db.session.commit()
+
+    import flask_login.utils as login_utils
+    monkeypatch.setattr(login_utils, '_get_user', lambda: db.session.get(User, 3))
+    monkeypatch.setattr(app_module, 'is_veterinarian', lambda *args, **kwargs: False)
+    client = app.test_client()
+    for doc_id, status in ((1, 403), (999, 404)):
+        resp = client.post(
+            f'/animal/1/documentos/{doc_id}/delete',
+            headers={'Accept': 'application/json'},
+        )
+        assert resp.status_code == status
+        payload = resp.get_json()
+        assert payload['ok'] is False
+        assert 'html' not in payload
+    with app.app_context():
+        assert db.session.get(AnimalDocumento, 1) is not None
 
 
 def test_upload_document_xhr_rejects_more_than_five_with_json(app, monkeypatch):
@@ -3623,6 +3695,8 @@ def test_documentos_partial_shows_image_thumbnail_and_upload_preview(app):
     assert '<img src="https://bucket.s3.amazonaws.com/documentos/foto.jpg"' in rendered
     assert rendered.count('data-doc-thumb') == 1  # PDF continua com ícone
     assert 'js/documentos_upload.js' in rendered
+    assert 'data-doc-list-container' in rendered
+    assert 'data-doc-delete' in rendered
     with open('templates/partials/documentos.html', encoding='utf-8') as fh:
         source = fh.read()
     assert 'data-doc-upload-preview' in source

@@ -8,10 +8,17 @@
  *   reduz para 1280 px; aqui só se evita mandar 5 MB por foto). Qualquer falha
  *   nessa etapa envia o arquivo original.
  *
- * Sem JavaScript, o formulário continua enviando do jeito tradicional.
+ * - Envio e exclusão trocam só a lista de documentos (HTML vindo do servidor),
+ *   sem recarregar a página.
+ *
+ * Sem JavaScript, os formulários continuam funcionando do jeito tradicional.
  */
 (() => {
   'use strict';
+  // O parcial pode ser incluído mais de uma vez: registrar só uma vez evita
+  // exclusões/envios em dobro.
+  if (window.__petorlandiaDocsUpload) return;
+  window.__petorlandiaDocsUpload = true;
 
   const HIGHLIGHT_KEY = 'petorlandia:docsEnviados';
   const IMAGE_PREVIEW = /^image\/(jpeg|png|gif|webp)$/i;
@@ -47,6 +54,105 @@
       img.addEventListener('error', () => markBroken(img), {once: true});
       if (img.complete && img.naturalWidth === 0) markBroken(img);
     });
+  }
+
+  /* ---------- Troca só da lista ---------- */
+  function notify(message, category) {
+    if (!message) return;
+    if (typeof window.showToast === 'function') {
+      try { window.showToast(message, category || 'info'); return; } catch (err) { /* segue */ }
+    }
+    window.alert(message);
+  }
+
+  function updateCounters(container, count) {
+    if (!container || !Number.isFinite(count)) return;
+    container.dataset.docCount = String(count);
+    // Contador da aba "Docs" na ficha do animal.
+    const pane = container.closest('.tab-pane');
+    const trigger = pane && pane.id ? document.querySelector(`[data-bs-target="#${CSS.escape(pane.id)}"]`) : null;
+    if (!trigger) return;
+    let badge = trigger.querySelector('.ficha-abas__contador');
+    if (!badge && count > 0 && trigger.closest('.ficha-page, .ficha-abas')) {
+      badge = document.createElement('span');
+      badge.className = 'ficha-abas__contador';
+      trigger.append(badge);
+    }
+    if (!badge) return;
+    if (count > 0) badge.textContent = String(count);
+    else badge.remove();
+  }
+
+  /* Troca o conteúdo da lista. Devolve false se não houver HTML para trocar. */
+  function replaceList(anchorEl, payload) {
+    const container = anchorEl && anchorEl.closest('.tab-pane, .card-body, .ficha-card, body')
+      ?.querySelector('[data-doc-list-container]');
+    if (!container || !payload || typeof payload.html !== 'string') return false;
+    container.innerHTML = payload.html;
+    bindThumbs(container);
+    if (Number.isFinite(payload.count)) updateCounters(container, payload.count);
+    return container;
+  }
+
+  function highlightCards(container, ids) {
+    if (!container || !Array.isArray(ids) || !ids.length) return;
+    const cards = ids
+      .map(id => container.querySelector(`.doc-card[data-doc-id="${CSS.escape(String(id))}"]`))
+      .filter(Boolean);
+    if (!cards.length) return;
+    cards.forEach(card => card.classList.add('doc-card--novo'));
+    setTimeout(() => cards[0].scrollIntoView({behavior: 'smooth', block: 'center'}), 150);
+    setTimeout(() => cards.forEach(card => card.classList.remove('doc-card--novo')), 6000);
+  }
+
+  /* ---------- Exclusão sem recarregar ---------- */
+  async function handleDelete(event) {
+    const form = event.target;
+    if (!(form instanceof HTMLFormElement) || !form.matches('form[data-doc-delete]')) return;
+    if (event.defaultPrevented || typeof fetch !== 'function') return; // envio tradicional
+    event.preventDefault();
+    if (form.dataset.deleting === 'true') return;
+    form.dataset.deleting = 'true';
+
+    const card = form.closest('.doc-card');
+    const button = form.querySelector('button, [type="submit"]');
+    if (button) button.disabled = true;
+    if (card) card.classList.add('doc-card--saindo');
+
+    let response = null;
+    let payload = null;
+    try {
+      response = await fetch(form.action, {
+        method: 'POST',
+        body: new FormData(form),
+        credentials: 'same-origin',
+        headers: {'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest'},
+      });
+      try { payload = await response.json(); } catch (err) { payload = null; }
+    } catch (err) {
+      payload = null;
+    }
+
+    if (response && response.ok && payload && payload.ok) {
+      const anchorEl = card || form;
+      const done = () => {
+        if (!replaceList(anchorEl, payload) && card) card.remove();
+        notify(payload.message || 'Documento excluído.', 'success');
+      };
+      if (card) setTimeout(done, 180); else done();
+      return;
+    }
+
+    // Falhou: devolve o cartão ao normal (ou mostra a lista atual do servidor).
+    form.dataset.deleting = '';
+    if (button) button.disabled = false;
+    if (card) card.classList.remove('doc-card--saindo');
+    if (payload && typeof payload.html === 'string') replaceList(card || form, payload);
+    notify(
+      (payload && payload.message) ||
+        'Não foi possível excluir agora. Verifique a conexão e tente de novo.',
+      (payload && payload.category) || 'danger',
+    );
   }
 
   /* ---------- Redução de fotos grandes ---------- */
@@ -218,13 +324,22 @@
         try { payload = JSON.parse(xhr.responseText); } catch (err) { payload = null; }
         if (xhr.status >= 200 && xhr.status < 300 && payload && payload.ok) {
           setProgress(100);
-          if (statusText) statusText.textContent = payload.message || 'Enviado com sucesso! Atualizando…';
-          if (submitLabel) submitLabel.textContent = 'Enviado ✓';
-          try {
-            sessionStorage.setItem(HIGHLIGHT_KEY, JSON.stringify(payload.doc_ids || []));
-          } catch (err) { /* armazenamento indisponível: só não destaca */ }
           sending = false;
-          window.location.reload();
+          const container = replaceList(form, payload);
+          if (!container) {
+            // Sem HTML da lista (não deveria acontecer): recarrega como antes.
+            if (statusText) statusText.textContent = payload.message || 'Enviado com sucesso! Atualizando…';
+            try {
+              sessionStorage.setItem(HIGHLIGHT_KEY, JSON.stringify(payload.doc_ids || []));
+            } catch (err) { /* armazenamento indisponível: só não destaca */ }
+            window.location.reload();
+            return;
+          }
+          form.reset();
+          setSending(false);
+          renderPreview();
+          notify(payload.message || 'Documento enviado com sucesso!', 'success');
+          highlightCards(container, payload.doc_ids || []);
           return;
         }
         setSending(false);
@@ -270,7 +385,13 @@
     setTimeout(() => cards.forEach(card => card.classList.remove('doc-card--novo')), 6000);
   }
 
+  let deleteBound = false;
+
   function init() {
+    if (!deleteBound) {
+      deleteBound = true;
+      document.addEventListener('submit', handleDelete);
+    }
     bindThumbs(document);
     document.querySelectorAll('form[data-doc-upload]').forEach(setupForm);
     highlightRecent();

@@ -6599,6 +6599,7 @@ main.container {
 .doc-card__thumb.is-broken img { display: none; }
 .doc-card__thumb.is-broken .doc-card__icon { display: inline-flex; }
 .doc-card--novo { border-color: #16a34a; box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.25); }
+.doc-card--saindo { opacity: 0.45; transform: scale(0.98); pointer-events: none; transition: opacity .18s ease, transform .18s ease; }
 .doc-upload__preview { display: grid; grid-template-columns: repeat(auto-fill, minmax(6.5rem, 1fr)); gap: 0.6rem; margin-bottom: 0.75rem; }
 .doc-upload__item { display: flex; flex-direction: column; gap: 0.3rem; min-width: 0; }
 .doc-upload__thumb {

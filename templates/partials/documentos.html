@@ -37,62 +37,9 @@ document.getElementById('toggle-termos-{{ animal.id }}').addEventListener('click
 });
 </script>
 {% endif %}
-{% if animal.documentos %}
-  <div class="doc-list mb-4">
-    {% for d in animal.documentos %}
-      {# Uploads antigos guardam um prefixo hexadecimal de 32 caracteres no nome; escondemos so na exibicao. #}
-      {% set _partes = d.filename.split('_', 1) %}
-      {% set nome_exibido = (_partes[1] if _partes|length > 1 and _partes[0]|length == 32 else d.filename)|replace('_', ' ') %}
-      {% set ext = (d.filename.rsplit('.', 1)[-1]|lower) if '.' in d.filename else '' %}
-      {% if ext == 'pdf' %}{% set doc_icon, doc_tone = 'fa-file-pdf', 'pdf' %}
-      {% elif ext in ['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic'] %}{% set doc_icon, doc_tone = 'fa-file-image', 'img' %}
-      {% elif ext in ['doc', 'docx', 'odt', 'txt'] %}{% set doc_icon, doc_tone = 'fa-file-word', 'doc' %}
-      {% elif ext in ['xls', 'xlsx', 'csv'] %}{% set doc_icon, doc_tone = 'fa-file-excel', 'xls' %}
-      {% else %}{% set doc_icon, doc_tone = 'fa-file-lines', 'other' %}{% endif %}
-      <article class="doc-card" data-doc-id="{{ d.id }}">
-        <div class="doc-card__main">
-          {# Formatos que o navegador mostra direto viram miniatura; HEIC e os
-             demais continuam com o ícone. Se a imagem falhar, volta o ícone.
-             Tocar na miniatura amplia pelo visualizador global (photo_lightbox.js). #}
-          {% if ext in ['jpg', 'jpeg', 'png', 'gif', 'webp'] and d.file_url %}
-          <span class="doc-card__thumb">
-            <img src="{{ d.file_url }}" alt="{{ nome_exibido }}" loading="lazy" decoding="async" data-doc-thumb data-zoom-caption="{{ nome_exibido }}">
-            <span class="doc-card__icon doc-card__icon--{{ doc_tone }}" aria-hidden="true"><i class="fa-solid {{ doc_icon }}"></i></span>
-          </span>
-          {% else %}
-          <span class="doc-card__icon doc-card__icon--{{ doc_tone }}" aria-hidden="true"><i class="fa-solid {{ doc_icon }}"></i></span>
-          {% endif %}
-          <div class="doc-card__info">
-            <h6 class="doc-card__name" title="{{ d.filename }}">{{ nome_exibido }}</h6>
-            <div class="doc-card__meta">
-              {% if ext %}<span class="doc-card__badge">{{ ext|upper }}</span>{% endif %}
-              {% if d.uploaded_at %}<span><i class="fa-regular fa-calendar me-1" aria-hidden="true"></i>{{ d.uploaded_at.strftime('%d/%m/%Y') }}</span>{% endif %}
-              {% if d.veterinario and d.veterinario.name %}<span><i class="fa-regular fa-user me-1" aria-hidden="true"></i>{{ d.veterinario.name }}</span>{% endif %}
-            </div>
-            {% if d.descricao %}<p class="doc-card__desc mb-0">{{ d.descricao }}</p>{% endif %}
-          </div>
-        </div>
-        <div class="doc-card__actions">
-          <a href="{{ d.file_url }}" target="_blank" rel="noopener" class="btn btn-sm btn-primary" aria-label="Abrir {{ d.filename }}"><i class="fa-solid fa-arrow-up-right-from-square me-1" aria-hidden="true"></i>Abrir</a>
-          {% if tutor.phone %}
-            <a href="https://api.whatsapp.com/send?phone={{ tutor.phone|digits_only }}&text={{ ('Olá ' ~ tutor.name ~ '! Segue o documento: ' ~ d.file_url)|urlencode }}" target="_blank" rel="noopener" class="btn btn-sm btn-outline-success" aria-label="Enviar {{ d.filename }} por WhatsApp"><i class="fa-brands fa-whatsapp me-1" aria-hidden="true"></i>WhatsApp</a>
-          {% endif %}
-          {% if current_user.role == 'admin' or (pode_documentar and current_user.id == d.veterinario_id) %}
-          <form action="{{ url_for('delete_document', animal_id=animal.id, doc_id=d.id) }}" method="post" class="d-inline ms-sm-auto">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <button class="btn btn-sm btn-outline-danger" onclick="return confirm('Excluir documento?')" aria-label="Excluir {{ d.filename }}"><i class="fa-regular fa-trash-can me-1" aria-hidden="true"></i>Excluir</button>
-          </form>
-          {% endif %}
-        </div>
-      </article>
-    {% endfor %}
-  </div>
-{% else %}
-  <div class="doc-empty mb-3">
-    <i class="fa-regular fa-folder-open" aria-hidden="true"></i>
-    <span>Nenhum documento enviado.</span>
-  </div>
-{% endif %}
+<div data-doc-list-container data-doc-count="{{ animal.documentos|length }}">
+  {% include 'partials/documentos_lista.html' %}
+</div>
 
 {% if pode_documentar %}
 <form action="{{ url_for('upload_document', animal_id=animal.id) }}" method="post" enctype="multipart/form-data" class="doc-upload mt-2" data-doc-upload data-max-files="5">
@@ -122,4 +69,4 @@ document.getElementById('toggle-termos-{{ animal.id }}').addEventListener('click
   <button class="btn btn-success" data-doc-upload-submit><i class="fa-solid fa-paper-plane me-1" aria-hidden="true"></i><span data-doc-upload-label>Enviar</span></button>
 </form>
 {% endif %}
-<script src="{{ url_for('static', filename='js/documentos_upload.js') }}?v=20261130-previa" defer></script>
+<script src="{{ url_for('static', filename='js/documentos_upload.js') }}?v=20261201-semrecarregar" defer></script>
