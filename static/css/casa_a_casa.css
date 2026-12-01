@@ -472,6 +472,19 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .cac-divisao { margin-top: .5rem; padding: .45rem .6rem; border-radius: .6rem; background: #f5f9f8; font-size: .84rem; }
 .cac-divisao p { margin-top: .2rem; }
 .cac-l-nome span { position: absolute; transform: translate(-50%, -50%); padding: 0 .3rem; border-radius: .35rem; color: #fff; font-size: .62rem; font-weight: 700; white-space: nowrap; pointer-events: none; }
+/* Histórico de relatórios: um mês por cartão, um dia por linha. */
+.cac-mes h3 { margin: 0; }
+.cac-mes h3 button { display: flex; align-items: center; justify-content: space-between; gap: .5rem; width: 100%; min-height: 44px; padding: 0 .2rem; border: 0; background: none; font-weight: 700; text-align: left; }
+.cac-mes h3 small { color: var(--cac-suave); font-size: .74rem; font-weight: 600; white-space: nowrap; }
+.cac-dia { min-height: 3.4rem; }
+.cac-dia:focus-visible, .cac-mes h3 button:focus-visible { outline: 2px solid var(--cac-verde); outline-offset: -2px; }
+.cac-dia-data { flex: 0 0 3.6rem; padding: .45rem .2rem; border-radius: .6rem; color: #fff; background: var(--cac-verde); text-align: center; }
+.cac-dia.sem-visitas .cac-dia-data { color: var(--cac-suave); background: #eef2f1; }
+.cac-dia .cac-linha-fim { font-size: 1.3rem; }
+.cac-linha-meio .cac-dia-larva { color: #9c36b5; font-weight: 700; }
+.cac-link-botao.cac-voltar-dias { margin: -.4rem 0 .2rem -.6rem; font-size: .9rem; }
+.cac-vizinhos { justify-content: space-between; }
+.cac-vizinhos button { min-height: 44px; color: var(--cac-verde); }
 .cac-relatorio { width: 100%; border-collapse: collapse; font-size: .78rem; }
 .cac-relatorio th, .cac-relatorio td { padding: .3rem .35rem; border-bottom: 1px solid var(--cac-linha); text-align: left; vertical-align: top; white-space: nowrap; }
 .cac-relatorio thead th { color: var(--cac-suave); font-size: .7rem; text-transform: uppercase; letter-spacing: .03em; }

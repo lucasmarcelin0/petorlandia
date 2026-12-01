@@ -1797,6 +1797,40 @@ def relatorio(inicio: date, fim: date, com_casas: bool = False, so_bloco: str | 
             "grupos": {grupo: titulo for grupo, titulo, _ in GRUPOS_RECIPIENTE}}
 
 
+def relatorio_dias(ate: date) -> list[dict]:
+    """Histórico do relatório: cada dia com quarteirão planejado ou visitado, do mais novo ao mais antigo.
+
+    Os números são os mesmos totais de ``relatorio`` (vale a última visita de cada imóvel
+    no dia), mas somados no banco: o histórico inteiro sai sem carregar as visitas.
+    """
+    from extensions import db
+    from models.entomologia import EntomologiaQuarteiraoTrabalho as Q, EntomologiaVisitaDomiciliar as V
+
+    ultimas = (db.select(db.func.max(V.id)).where(V.data_visita <= ate)
+               .group_by(V.data_visita, V.bloco, V.imovel))
+    visitas = db.session.execute(
+        db.select(V.data_visita, V.bloco, V.agente, db.func.count(V.id),
+                  db.func.sum(db.case((V.larvas_encontradas.is_(True), 1), else_=0)))
+        .where(V.id.in_(ultimas)).group_by(V.data_visita, V.bloco, V.agente))
+    dias: dict = defaultdict(lambda: {"blocos": set(), "planos": {}, "agentes": set(), "imoveis": 0, "com_larva": 0})
+    for dia, bloco, agente, imoveis, com_larva in visitas:
+        conta = dias[dia]
+        conta["blocos"].add(bloco)
+        conta["imoveis"] += imoveis
+        conta["com_larva"] += com_larva
+        if agente:
+            conta["agentes"].add(agente)
+    planos = db.session.execute(db.select(Q.data, Q.bloco, Q.concluido_em).where(Q.data <= ate))
+    for dia, bloco, concluido_em in planos:
+        conta = dias[dia]
+        conta["blocos"].add(bloco)
+        # Dividido em Ls, o quarteirão só conclui quando todas as partes concluem.
+        conta["planos"][bloco] = conta["planos"].get(bloco, True) and concluido_em is not None
+    return [{"data": dia.isoformat(), "quarteiroes": len(conta["blocos"]), "concluidos": sum(conta["planos"].values()),
+             "imoveis": conta["imoveis"], "com_larva": conta["com_larva"], "agentes": sorted(conta["agentes"])}
+            for dia, conta in sorted(dias.items(), reverse=True)]
+
+
 def _ordem_natural(texto) -> tuple:
     return tuple(int(parte) if parte.isdigit() else parte for parte in re.split(r"(\d+)", str(texto or "")))
 

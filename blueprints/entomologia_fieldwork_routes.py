@@ -112,6 +112,7 @@ def register(bp, require_access):
                 'boletim_csv': url_for('sfa_routes.casa_a_casa_boletim_csv', token=_token()),
                 'recipientes_csv': url_for('sfa_routes.casa_a_casa_recipientes_csv', token=_token()),
                 'relatorio': url_for('sfa_routes.casa_a_casa_relatorio', token=_token()),
+                'relatorio_dias': url_for('sfa_routes.casa_a_casa_relatorio_dias', token=_token()),
                 'relatorio_csv': url_for('sfa_routes.casa_a_casa_relatorio_csv', token=_token()),
                 'relatorio_casas_csv': url_for('sfa_routes.casa_a_casa_relatorio_casas_csv', token=_token()),
                 'equipe': url_for('sfa_routes.casa_a_casa_equipe'),
@@ -601,6 +602,14 @@ def register(bp, require_access):
             abort(400)
         return _sem_cache(jsonify(relatorio(inicio, fim, request.args.get('casas') == '1',
                                             request.args.get('bloco') or None)))
+
+    @bp.route('/entomologia/casa-a-casa/relatorio-dias.json')
+    @require_access
+    def casa_a_casa_relatorio_dias():
+        """Histórico: os dias que têm relatório, para a pessoa escolher na lista."""
+        from services.entomologia_casa_a_casa import relatorio_dias
+        from services.sfa_workflow import hoje_local
+        return _sem_cache(jsonify({'dias': relatorio_dias(hoje_local())}))
 
     @bp.route('/entomologia/casa-a-casa/relatorio.csv')
     @require_access
