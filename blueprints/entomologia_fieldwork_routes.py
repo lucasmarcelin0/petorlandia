@@ -172,7 +172,7 @@ def register(bp, require_access):
     @require_access
     @login_required
     def casa_a_casa_plano():
-        """Escritório: planejar, dividir em L, tirar do plano, concluir ou reabrir quarteirões."""
+        """Agenda: criar, mudar, dividir em L, retirar, concluir ou reabrir quarteirões."""
         ensure_entomologia_editor()
         from extensions import db
         from models import User
@@ -194,7 +194,16 @@ def register(bp, require_access):
                     raise ValueError('Essa pessoa não faz parte da equipe.')
                 return db.session.get(User, responsavel_id)
 
-            if acao in ('planejar', 'reagendar'):
+            if acao == 'agendar':
+                # Criar e mudar agendamentos num lote só: cada item diz de que data sai (ou que é novo).
+                itens = pedido.get('itens')
+                servico.conferir_agendamento(itens, dia, hoje, pedido.get('conferencia'))
+                feitos = servico.agendar(itens, dia, hoje, pessoa(pedido.get('responsavel_id')),
+                                         servico.nome_da_conta(current_user), pedido.get('atividade'),
+                                         pedido.get('manter_responsavel') is True)
+                blocos = [item.get('b') for item in itens]
+                mudou_de = [f"{item.get('b')}: {item['de']}" for item in itens if item.get('de')][:60]
+            elif acao in ('planejar', 'reagendar'):
                 responsavel = pessoa(pedido.get('responsavel_id'))
                 if acao == 'reagendar':
                     feitos = servico.reagendar(blocos, origem, dia, hoje, responsavel)
@@ -231,7 +240,7 @@ def register(bp, require_access):
             from sqlalchemy.exc import IntegrityError
             try:
                 _auditar('casa_a_casa_' + acao, f'Casa a casa: {acao} em {feitos} quarteirão(ões)',
-                         {'data': dia, 'origem': origem if acao == 'reagendar' else None,
+                         {'data': dia, 'origem': origem if acao == 'reagendar' else mudou_de if acao == 'agendar' else None,
                           'blocos': [str(b) for b in (blocos or [])][:60]})
                 db.session.commit()
             except IntegrityError:

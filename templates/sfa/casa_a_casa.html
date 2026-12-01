@@ -10,7 +10,7 @@
   {# Tela própria, leve e sem dependência de rede externa: o service worker guarda esta página, o Leaflet e os
      dois scripts, e o aparelho guarda quarteirões, imóveis e a fila de visitas. Assim ela abre e registra sem internet. #}
   <link rel="stylesheet" href="{{ url_for('static', filename='leaflet/leaflet.css') }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/casa_a_casa.css', v='20261201-boletim-historico') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/casa_a_casa.css', v='20261201-agenda') }}">
   {% include 'components/destructive_actions_assets.html' %}
 </head>
 <body class="cac" data-modo="rua">
@@ -54,7 +54,6 @@
         {% endif %}
       </div>
       <div class="cac-dica" id="cac-dica" aria-live="polite"></div>
-      <button type="button" class="cac-conferir" id="cac-conferir" hidden></button>
     </section>
 
     <aside class="cac-painel" id="cac-painel" aria-label="Painel">
@@ -98,11 +97,11 @@
 
   <script type="application/json" id="cac-config">{{ config | tojson }}</script>
   <script src="{{ url_for('static', filename='leaflet/leaflet.js') }}"></script>
-  <script src="{{ url_for('static', filename='js/casa_a_casa_model.js', v='20261201-local') }}"></script>
-  <script src="{{ url_for('static', filename='js/casa_a_casa_planejamento.js', v='20261126-toque') }}"></script>
+  <script src="{{ url_for('static', filename='js/casa_a_casa_model.js', v='20261201-agenda') }}"></script>
+  <script src="{{ url_for('static', filename='js/casa_a_casa_planejamento.js', v='20261201-agenda') }}"></script>
   <script src="{{ url_for('static', filename='js/casa_a_casa_impressao.js', v='20261126-toque') }}"></script>
   <script src="{{ url_for('static', filename='js/casa_a_casa_relatorio.js', v='20261201-historico') }}"></script>
-  <script src="{{ url_for('static', filename='js/casa_a_casa.js', v='20261201-local') }}"></script>
+  <script src="{{ url_for('static', filename='js/casa_a_casa.js', v='20261201-agenda') }}"></script>
   {% if config.urls.prefeitura or config.urls.prefeitura_mapa %}
   <script src="{{ url_for('static', filename='js/casa_a_casa_prefeitura.js', v='20261126-prefeitura') }}"></script>
   {% endif %}

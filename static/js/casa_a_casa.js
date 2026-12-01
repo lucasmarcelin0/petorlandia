@@ -68,8 +68,8 @@
     solicitacoes: lerLocal(SOLICITACOES, []), fotosNaMemoria: new Map(), moradores: new Map(), solicitacoesDoImovel: new Map(),
     movendo: null, removidosLocais: new Set(), posicoesAjustadas: new Map(),
     prefs: Object.assign({ modo: cfg.registra ? 'rua' : 'escritorio', ruas: false, painel: true, vista: null }, lerLocal(PREFS, {})),
-    aba: null, blocoAtivo: null, diaPlano: null, responsavelPlano: cfg.usuario ? cfg.usuario.id : null, planejando: true,
-    selecionados: new Set(), origemPlano: null, salvandoPlano: false, buscaPlano: '', setorPlano: '', filtroCasas: 'todas',
+    aba: null, blocoAtivo: null, diaPlano: null, responsavelPlano: undefined, planejando: false,
+    selecionados: new Set(), marcados: new Set(), salvandoPlano: false, erroPlano: '', agendaMomento: null, agendaPessoa: 'todos', diaAgenda: null, buscaPlano: '', setorPlano: '', filtroCasas: 'todas',
     atividadePlano: 'VI_ROTINA', relatorio: null, relatorioInicio: null, relatorioFim: null,
     relatorioCasas: null, relatorioSemVisita: true, relatorioImprimindo: false,
     aoVivo: false, enviando: false, precisaEntrar: false, pronto: false, novas: new Set(), historicos: new Map(),
@@ -92,6 +92,9 @@
   const nomeDaAtividade = at => (cfg.atividades && cfg.atividades[at]) || '';
   // Acrescentados em campo entram logo depois do seu número (ou no fim da sua rua), na ordem do boletim.
   const casasDe = bloco => bloco.extras && bloco.extras.length ? M.juntarExtras(bloco.casas, bloco.extras) : bloco.casas;
+  const emAberto = bloco => M.EM_ABERTO.has(bloco.estado.tipo);
+  // Escolhendo quarteirões para um novo agendamento: o toque no mapa marca e desmarca.
+  const escolhendo = () => S.planejando && cfg.registra && S.prefs.modo === 'escritorio';
   const nomeDoBloco = bloco => 'Quarteirão ' + bloco.n;
   // Planos em aberto do passe atual (dois quando o quarteirão está dividido em L).
   function planosAbertos(bloco) {
@@ -259,8 +262,10 @@
       if (!lista.some(p => p.c && M.dia(p.c) === M.dia(agora))) lista.push({ b: id, d: S.hoje, c: agora, ri: eu() && eu().id, r: eu() ? eu().nome : '', local: true });
       planos.set(id, lista);
     }
+    const filaDe = new Map();
+    for (const visita of S.fila) { if (!filaDe.has(visita.bloco)) filaDe.set(visita.bloco, []); filaDe.get(visita.bloco).push(visita); }
     for (const bloco of S.blocos) {
-      bloco.planos = planos.get(bloco.id) || [];
+      bloco.planos = M.contarFila(planos.get(bloco.id) || [], filaDe.get(bloco.id) || []);
       bloco.estado = M.estadoDoBloco(bloco.planos, casasDe(bloco), S.ultimas, S.hoje, S.base.janela_dias);
     }
   }
@@ -381,7 +386,8 @@
 
   function casaNoPonto(x, y) {
     if (!S.mapa || S.movendo || !S.alvosCasas || !S.alvosCasas.length) return null;
-    if (S.prefs.modo === 'escritorio' && S.planejando && S.aba === 'plano') return null;
+    // Na agenda o toque é no quarteirão; as casas voltam a responder ao abrir um deles.
+    if (S.prefs.modo === 'escritorio' && (S.planejando || S.aba === 'plano')) return null;
     const caixa = S.mapa.getContainer().getBoundingClientRect();
     let melhor = null, menor = Infinity;
     for (const alvo of S.alvosCasas) {
@@ -482,16 +488,28 @@
     S.mapa.fitBounds([[Math.min(...caixas.map(c => c[1])), Math.min(...caixas.map(c => c[0]))], [Math.max(...caixas.map(c => c[3])), Math.max(...caixas.map(c => c[2]))]], { padding: [12, 12] });
   }
 
+  // A cor diz sempre a situação (o que já aconteceu, o que é de agora, o que está por vir), nos dois
+  // modos; quem vai fazer aparece no nome dentro do quarteirão.
   function estiloDoBloco(bloco) {
-    const cores = M.BLOCOS[bloco.estado ? bloco.estado.tipo : 'livre'];
-    const selecionado = S.prefs.modo === 'escritorio' && S.selecionados.has(bloco.id);
+    const tipo = bloco.estado ? bloco.estado.tipo : 'livre', cores = M.BLOCOS[tipo];
+    const selecionado = escolhendo() && S.selecionados.has(bloco.id);
     const ativo = S.blocoAtivo === bloco || selecionado;
-    const plano = S.prefs.modo === 'escritorio' && (bloco.planos || []).find(p => p.d === (S.diaPlano || S.hoje));
-    const escritorio = S.prefs.modo === 'escritorio';
     return {
-      renderer: S.tela, color: ativo ? '#0b6568' : (plano ? corDoAgente(plano.ri) : cores.borda), weight: ativo ? 4 : (plano ? 2 : 1),
-      fillColor: selecionado ? '#b2f2e5' : (plano ? corDoAgente(plano.ri) : escritorio ? '#fff' : cores.fundo), fillOpacity: plano && !selecionado ? 0.22 : (S.prefs.ruas ? 0.55 : 1), dashArray: selecionado ? '5 3' : null,
+      renderer: S.tela, color: ativo ? '#0b6568' : cores.borda, weight: ativo ? 4 : (M.EM_ABERTO.has(tipo) || cores.tracejado || tipo === 'concluido' ? 2.5 : 1),
+      fillColor: selecionado ? '#63e6be' : cores.fundo, fillOpacity: S.prefs.ruas ? 0.55 : 1, dashArray: selecionado ? '5 3' : cores.tracejado ? '8 5' : null,
     };
+  }
+
+  // Embaixo do número no mapa: quando foi, quanto falta ou para quando está marcado (curto, para caber).
+  function situacaoNoRotulo(bloco) {
+    const { tipo, plano, prog, futuro, ultimaData } = bloco.estado;
+    const conta = prog.total ? `${prog.feitas}/${prog.total}` : '';
+    const agora = tipo === 'atrasado' ? `⚠ ${dataBr(plano.d)}`
+      : tipo === 'planejado' ? ['Hoje', conta].filter(Boolean).join(' · ')
+      : tipo === 'andamento' ? [plano.d < S.hoje ? '⚠' : '', conta || 'começou'].filter(Boolean).join(' ')
+      : tipo === 'concluido' ? '✓ hoje'
+      : tipo === 'recente' ? `✓ ${dataBr(ultimaData)}` : '';
+    return [agora, futuro ? '📅 ' + dataBr(futuro.d) : ''].filter(Boolean);
   }
 
   function montarQuarteiroes() {
@@ -559,18 +577,17 @@
       const tipo = bloco.estado.tipo;
       if (zoom < ZOOM_ROTULOS && (tipo === 'livre' || tipo === 'anterior') && S.blocoAtivo !== bloco) continue;
       if (rotulos > 450) continue;
-      const prog = bloco.estado.prog;
-      const comConta = (S.prefs.modo === 'rua' || (S.diaPlano || S.hoje) === S.hoje) && (tipo === 'andamento' || tipo === 'planejado' || tipo === 'concluido') && prog.total && zoom >= 14;
+      const situacao = zoom >= 14.5 ? situacaoNoRotulo(bloco) : [];
       const plano = zoom >= 14 ? planoDoRotulo(bloco) : null;
       const icone = L.divIcon({
         className: 'cac-rotulo cac-rotulo-' + tipo + (S.blocoAtivo === bloco ? ' ativo' : ''),
-        html: '<div><b></b>' + (comConta ? '<i></i>' : '') + (plano ? '<u></u>' : '') + '</div>', iconSize: [0, 0],
+        html: '<div><b></b>' + situacao.map(() => '<i></i>').join('') + (plano ? '<u></u>' : '') + '</div>', iconSize: [0, 0],
       });
       const marcador = L.marker([bloco.c[1], bloco.c[0]], { icon: icone, interactive: false, keyboard: false }).addTo(S.camadaRotulos);
       const no = marcador.getElement();
       if (no) {
         no.querySelector('b').textContent = bloco.n;
-        if (comConta) no.querySelector('i').textContent = prog.feitas + '/' + prog.total;
+        no.querySelectorAll('i').forEach((linha, i) => { linha.textContent = situacao[i]; });
         if (plano) {
           const quem = no.querySelector('u'), todos = planosDoRotulo(bloco);
           quem.textContent = todos.map(p => primeiroNome(p.r)).join(' / ');
@@ -582,7 +599,8 @@
     const casas = [];
     if (zoom >= ZOOM_CASAS) for (const bloco of visiveis) for (const casa of casasDe(bloco)) if (limites.contains([casa.y, casa.x]) && !(S.movendo && S.movendo.casa.id === casa.id)) casas.push(casa);
     const comNumero = zoom >= ZOOM_NUMEROS && casas.length <= 420;
-    $('cac-dica').textContent = S.prefs.modo === 'escritorio' && S.aba === 'plano' ? 'Selecione quarteirões no mapa ou pela busca'
+    $('cac-dica').textContent = escolhendo() ? 'Toque nos quarteirões que quer agendar'
+      : S.prefs.modo === 'escritorio' && S.aba === 'plano' ? 'Toque em um quarteirão para ver a agenda dele'
       : comNumero ? 'Toque no número da casa para registrar'
       : (zoom >= ZOOM_CASAS ? 'Toque no ponto da casa ou aproxime para ver os números' : (S.prefs.modo === 'rua' ? 'Toque em um quarteirão para trabalhar nele' : ''));
     if (zoom < ZOOM_CASAS) return;
@@ -762,9 +780,9 @@
 
   // Quem trabalha o quarteirão: no escritório, o plano do dia escolhido; na rua, o plano em aberto.
   function planosDoRotulo(bloco) {
-    if (S.prefs.modo === 'escritorio') return M.planosDoDia(bloco, S.diaPlano || S.hoje).filter(p => !p.c && p.r);
     const e = bloco.estado;
-    return e.tipo === 'planejado' || e.tipo === 'andamento' ? planosAbertos(bloco).filter(p => p.r) : [];
+    if (emAberto(bloco)) return planosAbertos(bloco).filter(p => p.r);
+    return e.tipo === 'agendado' ? M.planosDoDia(bloco, e.plano.d).filter(p => !p.c && p.r) : [];
   }
   function planoDoRotulo(bloco) { return planosDoRotulo(bloco)[0] || null; }
 
@@ -775,7 +793,7 @@
     const limites = S.mapa.getBounds().pad(0.1);
     for (const bloco of S.blocos) {
       if (!naVista(bloco.caixa, limites)) continue;
-      const planos = S.prefs.modo === 'escritorio' ? M.planosDoDia(bloco, S.diaPlano || S.hoje) : planosAbertos(bloco);
+      const planos = bloco.estado.tipo === 'agendado' ? M.planosDoDia(bloco, bloco.estado.plano.d) : planosAbertos(bloco);
       const partes = planos.filter(p => p.pt);
       if (!partes.length) continue;
       const [a, b] = M.linhaDaDivisao(bloco, partes[0].pt);
@@ -886,7 +904,7 @@
 
   // ---------------------------------------------------------------- ações
   function tocarBloco(bloco) {
-    if (S.prefs.modo === 'escritorio' && S.planejando && cfg.registra && S.aba === 'plano') { selecionarBloco(bloco); return; }
+    if (escolhendo()) { selecionarBloco(bloco); return; }
     S.blocoAtivo = bloco;
     S.aba = 'quarteirao';
     abrirPainel(true);
@@ -897,7 +915,7 @@
   async function mudarPlano(corpo, sucesso) {
     if (S.salvandoPlano) return false;
     if (!navigator.onLine) { avisar('O plano é feito com internet. Tente de novo quando o sinal voltar.'); return false; }
-    S.salvandoPlano = true;
+    S.salvandoPlano = true; S.erroPlano = '';
     desenharPainel();
     try {
       const dados = await pedir(cfg.urls.plano, corpo);
@@ -908,7 +926,8 @@
     } catch (erro) {
       if (erro.conflito) await atualizar().catch(() => {});
       if (erro.sessao) { S.precisaEntrar = true; desenharConexao(); }
-      avisar(erro.message || 'Não deu para salvar o plano.', 'ruim');
+      S.erroPlano = erro.message || 'Não deu para salvar o plano.';
+      avisar(S.erroPlano, 'ruim');
       return false;
     } finally {
       S.salvandoPlano = false;
@@ -918,7 +937,6 @@
 
   function selecionarBloco(bloco) {
     if (S.salvandoPlano) return;
-    if (S.origemPlano) { avisar('Finalize ou cancele o reagendamento antes de selecionar outros quarteirões.'); return; }
     if (S.selecionados.has(bloco.id)) S.selecionados.delete(bloco.id);
     else if (S.selecionados.size < 400) S.selecionados.add(bloco.id);
     else { avisar('Selecione até 400 quarteirões por vez.'); return; }
@@ -933,23 +951,29 @@
     });
   }
 
-  async function aplicarSelecao() {
+  function comecarEscolha() {
+    S.planejando = true; S.aba = 'plano'; S.selecionados.clear(); S.marcados.clear();
+    // No celular o painel cobriria o mapa: recolhe para tocar nos quarteirões (a busca continua nele).
+    if (window.matchMedia('(max-width: 899px)').matches) abrirPainel(false);
+    desenhar();
+  }
+  function terminarEscolha() {
+    const estava = S.planejando;
+    S.planejando = false; S.selecionados.clear();
+    if (estava && S.prefs.modo === 'escritorio') { S.aba = 'plano'; abrirPainel(true); }
+    desenhar();
+  }
+  function desenharBarraDaEscolha() {
+    let barra = $('cac-escolha');
+    if (!escolhendo()) { if (barra) barra.remove(); return; }
+    if (!barra) { barra = h('div', { class: 'cac-mover cac-escolha-mapa', id: 'cac-escolha', role: 'status' }); document.querySelector('.cac-mapa-area').append(barra); }
     const blocos = S.blocos.filter(b => S.selecionados.has(b.id));
-    if (!blocos.length || S.salvandoPlano) return;
-    const dia = S.diaPlano || S.hoje;
-    const ok = await mudarPlano({ acao: S.origemPlano ? 'reagendar' : 'planejar', blocos: blocos.map(b => b.id), data: dia,
-      origem: S.origemPlano, responsavel_id: S.responsavelPlano, atividade: S.atividadePlano, esperado: fotografiaPlano(blocos, S.origemPlano || dia) },
-      dados => `${dados.feitos} de ${blocos.length} quarteirões salvos para ${dataBr(dia)}.${dados.feitos < blocos.length ? ' Quarteirões concluídos foram preservados.' : ''}`);
-    if (ok) { S.selecionados.clear(); S.origemPlano = null; desenhar(); }
+    barra.replaceChildren(
+      h('p', {}, blocos.length ? `${plural(blocos.length, 'quarteirão escolhido', 'quarteirões escolhidos')} · ${plural(blocos.reduce((n, b) => n + casasDe(b).length, 0), 'imóvel', 'imóveis')}` : 'Toque nos quarteirões que quer agendar'),
+      h('div', {}, h('button', { type: 'button', class: 'cac-botao', onclick: terminarEscolha }, 'Cancelar'),
+        h('button', { type: 'button', class: 'cac-botao forte', disabled: !blocos.length, onclick: evento => planejamento.agendarEscolhidos(evento.currentTarget) }, 'Continuar')));
   }
 
-  function reagendarBloco(bloco, dia) {
-    S.selecionados = new Set([bloco.id]); S.origemPlano = dia;
-    S.responsavelPlano = bloco.planos.find(p => p.d === dia).ri || null;
-    const seguinte = M.diasDeTrabalho(somarDias(dia < S.hoje ? S.hoje : dia, 1), 1)[0];
-    S.diaPlano = seguinte <= somarDias(S.hoje, 60) ? seguinte : S.hoje;
-    desenhar(); $('cac-conteudo').scrollTop = 0;
-  }
 
   // Divide o quarteirão do dia em dois Ls opostos, um para cada pessoa.
   function dividirBloco(bloco, dia, divisao, esperado, atividade) {
@@ -981,9 +1005,9 @@
   }
 
   function removerDoPlano(bloco, dia) {
-    if (!window.confirm(`Retirar ${nomeDoBloco(bloco)} (SC ${bloco.s}) do plano de ${dataBr(dia)}? Visitas registradas serão preservadas.`)) return;
+    if (!window.confirm(`Retirar da agenda: ${nomeDoBloco(bloco)} (SC ${bloco.s}), de ${dataBr(dia)}?\n\nAs visitas registradas continuam guardadas.`)) return;
     mudarPlano({ acao: 'remover', blocos: [bloco.id], data: dia, esperado: fotografiaPlano([bloco], dia) },
-      dados => dados.feitos ? 'Quarteirão retirado do plano.' : 'Este quarteirão já começou e foi mantido no plano.');
+      dados => dados.feitos ? `${nomeDoBloco(bloco)} retirado da agenda de ${dataBr(dia)}.` : 'Este quarteirão já começou e foi mantido na agenda.');
   }
 
   function concluirBloco(bloco) {
@@ -1784,7 +1808,7 @@
   // ---------------------------------------------------------------- painel
   const ABAS = {
     rua: [['missao', '🎯 Missão'], ['quarteirao', '🏘️ Quarteirão'], ['equipe', '🏆 Equipe']],
-    escritorio: [['plano', '🗓️ Plano'], ['aovivo', '📡 Ao vivo'], ['relatorio', '📊 Relatório'], ['quarteirao', '🏘️ Quarteirão']],
+    escritorio: [['plano', '🗓️ Agenda'], ['aovivo', '📡 Ao vivo'], ['relatorio', '📊 Relatório'], ['quarteirao', '🏘️ Quarteirão']],
   };
 
   function abrirPainel(aberto) {
@@ -1826,7 +1850,7 @@
 
   function painelMissao() {
     const meu = eu() ? eu().id : null;
-    const abertos = S.blocos.filter(b => b.estado.tipo === 'planejado' || b.estado.tipo === 'andamento');
+    const abertos = S.blocos.filter(emAberto);
     const concluidos = S.blocos.filter(b => b.estado.tipo === 'concluido');
     const meus = abertos.filter(b => planosAbertos(b).some(p => p.ri === meu));
     const semDono = abertos.filter(b => b.estado.plano && !b.estado.plano.ri);
@@ -1851,12 +1875,17 @@
         h('small', {}, nivel.teto ? `Faltam ${nivel.teto - nivel.xp} pontos para o próximo nível` : 'Nível máximo. Lenda!'),
         h('div', { class: 'cac-medalhas' }, M.medalhas(resumo).map(m => h('span', { class: m.ganha ? 'ganha' : '', title: `${m.nome}: ${m.como}` }, m.icone)))),
       doDia.total ? h('section', { class: 'cac-cartao' }, h('h3', {}, 'Seu dia'), chipsDeSituacao(doDia.porSituacao, doDia.larvas)) : null,
-      meus.length ? h('section', { class: 'cac-cartao' }, h('h3', {}, 'Seus quarteirões'), meus.map(b => {
-        const plano = meuPlano(b);
-        return linhaDeBloco(b, [plano && plano.pt ? nomeDaParte(plano.pt) : '', plano && plano.at ? nomeDaAtividade(plano.at) : ''].filter(Boolean).join(' · '), progDe(b));
-      })) : null,
+      ...[['Para hoje', b => b.estado.plano.d === S.hoje], ['Começou e não terminou', b => b.estado.plano.d < S.hoje && b.estado.tipo === 'andamento'],
+        ['Atrasados', b => b.estado.tipo === 'atrasado']].map(([titulo, entra]) => {
+        const lista = meus.filter(entra);
+        return lista.length ? h('section', { class: 'cac-cartao' }, h('h3', {}, titulo), lista.map(b => {
+          const plano = meuPlano(b);
+          return linhaDeBloco(b, [plano && plano.d < S.hoje ? 'de ' + dataBr(plano.d) : '', plano && plano.pt ? nomeDaParte(plano.pt) : '', plano && plano.at ? nomeDaAtividade(plano.at) : ''].filter(Boolean).join(' · '), progDe(b));
+        })) : null;
+      }),
       meusFeitos.length ? h('section', { class: 'cac-cartao' }, h('h3', {}, 'Concluídos hoje'), meusFeitos.map(b => linhaDeBloco(b))) : null,
-      semDono.length ? h('section', { class: 'cac-cartao' }, h('h3', {}, 'No plano, sem responsável'), semDono.map(b => linhaDeBloco(b))) : null,
+      planejamento.meusProximos(),
+      semDono.length ? h('section', { class: 'cac-cartao' }, h('h3', {}, 'Em aberto, sem responsável'), semDono.map(b => linhaDeBloco(b))) : null,
     ];
   }
 
@@ -1892,7 +1921,7 @@
         cfg.registra ? h('div', { class: 'cac-bloco-acoes' },
           bloco.estado.tipo === 'concluido'
             ? h('button', { type: 'button', class: 'cac-botao', onclick: () => reabrirBloco(bloco) }, 'Reabrir quarteirão')
-            : (bloco.estado.tipo === 'planejado' || bloco.estado.tipo === 'andamento' || prog.feitas
+            : (emAberto(bloco) || prog.feitas
               ? h('button', { type: 'button', class: 'cac-botao forte', onclick: () => concluirBloco(bloco) }, temMeuL ? `Concluir meu ${nomeDaParte(meu.pt)} 🏁` : 'Concluir quarteirão 🏁') : null),
           rua ? h('button', { type: 'button', class: 'cac-botao', onclick: () => abrirCasa({ id: '', rua: '', n: '', cp: '', bloco }, true) }, '＋ Imóvel que não está na lista') : null) : null,
         abertos.length > 1 || (abertos[0] && abertos[0].pt)
@@ -1901,6 +1930,7 @@
               `${p.r || 'Sem responsável'} · ${nomeDaParte(p.pt)} · ${plural(M.casasDoL(bloco, casas, p.pt).length, 'imóvel', 'imóveis')}`)))
           : (plano && plano.r ? h('p', { class: 'cac-conta' }, 'Responsável: ' + plano.r) : null),
         meu && meu.at ? h('p', { class: 'cac-conta' }, 'Atividade: ' + nomeDaAtividade(meu.at)) : null),
+      planejamento.doQuarteirao(bloco),
       h('section', { class: 'cac-cartao' },
         h('div', { class: 'cac-bloco-acoes' },
           rua && cfg.registra && M.proximaCasa(casasDoMeuL(bloco), S.ultimas, bloco.estado.inicio) ? h('button', { type: 'button', class: 'cac-botao forte', onclick: () => abrirCasa(M.proximaCasa(casasDoMeuL(bloco), S.ultimas, bloco.estado.inicio)) }, 'Começar pela próxima casa ▶') : null,
@@ -1914,10 +1944,11 @@
 
   function descricaoDoEstado(bloco) {
     const e = bloco.estado;
-    if (e.tipo === 'planejado') return e.plano.d === S.hoje ? 'No plano de hoje' : `No plano desde ${dataBr(e.plano.d)}`;
-    if (e.tipo === 'andamento') return 'Em andamento';
+    if (e.tipo === 'planejado') return 'Para fazer hoje';
+    if (e.tipo === 'atrasado') return `Atrasado: era para ${dataBr(e.plano.d)}`;
+    if (e.tipo === 'andamento') return e.plano.d < S.hoje ? `Em andamento desde ${dataBr(e.plano.d)}` : 'Em andamento';
     if (e.tipo === 'concluido') return 'Concluído hoje' + (e.plano && e.plano.cp ? ' por ' + primeiroNome(e.plano.cp) : '');
-    if (e.tipo === 'agendado') return 'Planejado para ' + dataBr(e.plano.d);
+    if (e.tipo === 'agendado') return 'Agendado para ' + dataBr(e.plano.d);
     if (e.ha === null) return 'Sem trabalho registrado nos últimos ' + S.base.janela_dias + ' dias';
     return e.ha === 0 ? 'Trabalhado hoje' : (e.ha === 1 ? 'Trabalhado ontem' : `Trabalhado há ${e.ha} dias`);
   }
@@ -1940,7 +1971,7 @@
   function painelAoVivo() {
     const visitas = Array.from(S.doDia.values()).concat(S.fila.filter(v => v.data === S.hoje).map(v => M.comoRegistro(v, eu())));
     const doDia = M.resumoDoDia(visitas, S.hoje);
-    const abertos = S.blocos.filter(b => b.estado.tipo === 'planejado' || b.estado.tipo === 'andamento');
+    const abertos = S.blocos.filter(emAberto);
     const concluidos = S.blocos.filter(b => b.estado.tipo === 'concluido');
     const numero = (valor, rotulo, cor) => h('div', { class: 'cac-kpi' }, h('strong', { style: cor ? 'color:' + cor : null }, String(valor)), h('span', {}, rotulo));
     const feed = visitas.sort((a, b) => Date.parse(b.h || '') - Date.parse(a.h || '')).slice(0, 14);
@@ -1965,7 +1996,7 @@
     const rolagemCatalogo = $('cac-conteudo').querySelector('.cac-catalogo')?.scrollTop || 0;
     const abas = ABAS[S.prefs.modo];
     if (!abas.some(([id]) => id === S.aba)) S.aba = abas[0][0];
-    $('cac-abas').replaceChildren(...abas.map(([id, rotulo]) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(id === S.aba), onclick: () => { S.aba = id; abrirPainel(true); desenharPainel(); } }, rotulo)));
+    $('cac-abas').replaceChildren(...abas.map(([id, rotulo]) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(id === S.aba), onclick: () => { S.aba = id; abrirPainel(true); desenhar(); } }, rotulo)));
     const conteudo = { missao: painelMissao, quarteirao: painelQuarteirao, equipe: painelEquipe, plano: painelPlano, aovivo: painelAoVivo, relatorio: () => relatorio.painel() }[S.aba]();
     const rolagem = $('cac-conteudo').scrollTop;
     $('cac-conteudo').replaceChildren(...[conteudo].flat(3).filter(Boolean));
@@ -1998,19 +2029,15 @@
   }
 
   function desenharLegenda() {
-    if (S.prefs.modo === 'escritorio') {
-      $('cac-legenda-itens').replaceChildren(h('h4', {}, 'Plano de ' + dataBr(S.diaPlano || S.hoje)),
-        ...(cfg.equipe || []).map(p => h('span', {}, h('i', { style: `background:${corDoAgente(p.id)};border-color:${corDoAgente(p.id)}` }), p.nome)),
-        h('span', {}, h('i', { style: 'background:#495057;border-color:#495057' }), 'Sem responsável'),
-        h('span', {}, h('i', { style: 'background:#fff;border-color:#adb5bd' }), 'Livre nesta data'),
-        h('span', {}, h('i', { style: 'background:#b2f2e5;border-color:#0b6568;border-style:dashed' }), 'Selecionado · ainda não salvo'),
-        h('span', {}, h('i', { style: 'background:#fff;border-color:#12343b;border-style:dashed' }), 'Linha tracejada: dividido em dois Ls'));
-      return;
+    const itens = [];
+    let quando = '';
+    for (const c of Object.values(M.BLOCOS)) {
+      if (c.quando !== quando) { quando = c.quando; itens.push(h('h4', {}, quando)); }
+      itens.push(h('span', {}, h('i', { style: `background:${c.fundo};border-color:${c.borda};${c.tracejado ? 'border-style:dashed' : ''}` }), c.nome));
     }
-    const itens = Object.entries(M.BLOCOS).map(([, c]) => h('span', {}, h('i', { style: `background:${c.fundo};border-color:${c.borda}` }), c.nome));
     const casas = M.OPCOES.map(s => h('span', {}, h('i', { class: 'redondo', style: `background:${s.cor};border-color:${s.cor}` }), s.nome));
     casas.push(h('span', {}, h('i', { class: 'redondo', style: `background:${M.LARVA.cor};border-color:${M.LARVA.cor}` }), 'Com larva'));
-    $('cac-legenda-itens').replaceChildren(h('h4', {}, 'Quarteirões'), ...itens, h('h4', {}, 'Casas'), ...casas);
+    $('cac-legenda-itens').replaceChildren(...itens, h('h4', {}, 'Casas'), ...casas);
   }
 
   function desenhar() {
@@ -2021,8 +2048,7 @@
     desenharPainel();
     desenharConexao();
     desenharLegenda();
-    $('cac-conferir').hidden = S.prefs.modo !== 'escritorio' || !S.selecionados.size;
-    $('cac-conferir').textContent = `${S.selecionados.size} selecionado${S.selecionados.size === 1 ? '' : 's'} · Conferir e salvar`;
+    desenharBarraDaEscolha();
   }
 
   // ---------------------------------------------------------------- menu, impressão, sem internet
@@ -2149,6 +2175,7 @@
   function ligarTela() {
     document.querySelectorAll('.cac-modos button').forEach(botao => botao.addEventListener('click', () => {
       if (botao.dataset.modo === 'rua' && !cfg.registra) { avisar('O modo Rua é para contas da equipe.'); return; }
+      S.planejando = false; S.selecionados.clear();
       S.prefs.modo = botao.dataset.modo;
       S.aba = null;
       salvarLocal(PREFS, S.prefs);
@@ -2178,7 +2205,6 @@
     $('cac-onde').addEventListener('click', ondeEstou);
     $('cac-ruas').addEventListener('click', alternarRuas);
     $('cac-cidade').addEventListener('click', verCidade);
-    $('cac-conferir').addEventListener('click', () => { S.aba = 'plano'; abrirPainel(true); desenharPainel(); $('cac-conteudo').querySelector('.cac-revisao')?.scrollIntoView({ block: 'start', behavior: 'smooth' }); });
     window.addEventListener('online', ciclo);
     window.addEventListener('offline', () => { S.aoVivo = false; desenharConexao(); });
     document.addEventListener('visibilitychange', () => {
@@ -2221,7 +2247,7 @@
   }
 
   const planejamento = window.CasaACasaPlanejamento({ S, cfg, h, casasDe, dataBr, somarDias, corDoAgente,
-    desenhar, desenharPainel, selecionarBloco, aplicarSelecao, reagendarBloco, removerDoPlano, irParaBloco, imprimir,
+    emAberto, desenhar, desenharPainel, selecionarBloco, comecarEscolha, terminarEscolha, mudarPlano, concluirBloco, removerDoPlano, irParaBloco, imprimir,
     dividirBloco, juntarBloco, incluirTrabalhador, nomeDaParte, nomeDaAtividade, fotografiaPlano });
   const impressao = window.CasaACasaImpressao({ S, h, casasDe, dataBr, nomeDaParte, nomeDaAtividade });
   const relatorio = window.CasaACasaRelatorio({ S, cfg, h, dataBr, somarDias, pedir, avisar, desenharPainel, nomeDaParte, nomeDaAtividade,
