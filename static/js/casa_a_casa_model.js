@@ -404,7 +404,55 @@
     return r;
   }
 
+  // Rótulo curto do imóvel no mapa, como no boletim: "340·F", "631A·F2", "342·Fr". Sem a sigla, quatro
+  // pontos "631A" (casa, fundos, fundos 2 e lado) ficavam iguais e o agente tocava no errado.
+  const SIGLAS = { fundos: 'F', fundo: 'F', frente: 'Fr', lado: 'L', casa: 'C', apartamento: 'Ap', apto: 'Ap', ap: 'Ap', salao: 'Sl', loja: 'Lj', bloco: 'Bl', deposito: 'Dep', edicula: 'Ed', sobrado: 'Sb', terreno: 'Tr', comercio: 'Com' };
+  const semAcento = texto => String(texto || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+  function siglaDoComplemento(complemento) {
+    const palavras = String(complemento || '').trim().split(/[\s,.;/-]+/).filter(Boolean).slice(0, 2);
+    return palavras.map(p => (/^\d+$/.test(p) || /^[a-z]$/i.test(p) ? p.toUpperCase()
+      : SIGLAS[semAcento(p)] || p[0].toUpperCase() + p.slice(1, 3).toLowerCase())).join('');
+  }
+  const rotuloDaCasa = casa => (casa.cp ? `${casa.n}·${siglaDoComplemento(casa.cp)}` : String(casa.n || ''));
+  const mesmaRua = (a, b) => semAcento(a).replace(/\s+/g, ' ').trim() === semAcento(b).replace(/\s+/g, ' ').trim();
+  const numeroBase = numero => { const achado = /^\s*(\d+)/.exec(String(numero || '')); return achado ? achado[1] : semAcento(numero).trim(); };
+
+  // Imóvel acrescentado em campo entra na lista logo depois do seu número (frente, fundos, F2...) ou, sem
+  // ele, no fim da sua rua: a lista continua na ordem do boletim, e "Salvar e próxima" segue dali.
+  function juntarExtras(casas, extras) {
+    const lista = casas.slice();
+    for (const extra of extras || []) {
+      let depois = -1;
+      for (let i = 0; i < lista.length; i += 1) {
+        if (!mesmaRua(lista[i].rua, extra.rua)) continue;
+        if (numeroBase(lista[i].n) === numeroBase(extra.n)) depois = i;
+        else if (depois < 0 || numeroBase(lista[depois].n) !== numeroBase(extra.n)) depois = i;
+      }
+      lista.splice(depois < 0 ? lista.length : depois + 1, 0, extra);
+    }
+    return lista;
+  }
+
+  // Já na lista? Mesmo número (640 acha 640A) em qualquer rua do quarteirão, a rua digitada primeiro.
+  function casasParecidas(casas, rua, numero, complemento) {
+    const alvo = numeroBase(numero);
+    if (!alvo) return [];
+    return casas.filter(c => numeroBase(c.n) === alvo)
+      .map(c => ({ casa: c, igual: mesmaRua(c.rua, rua) && semAcento(c.n).trim() === semAcento(numero).trim() && semAcento(c.cp).trim() === semAcento(complemento).trim() }))
+      .sort((a, b) => (b.igual - a.igual) || (mesmaRua(b.casa.rua, rua) - mesmaRua(a.casa.rua, rua)))
+      .slice(0, 6);
+  }
+
+  // Próxima unidade para o mesmo número: sem nada acrescentado, "Fundos"; depois "Fundos 2", "Fundos 3"...
+  function proximoComplemento(casas, rua, numero) {
+    const usados = casas.filter(c => mesmaRua(c.rua, rua) && semAcento(c.n).trim() === semAcento(numero).trim()).map(c => semAcento(c.cp).trim());
+    if (!usados.includes('fundos')) return 'Fundos';
+    for (let n = 2; n < 50; n += 1) if (!usados.includes('fundos ' + n)) return 'Fundos ' + n;
+    return '';
+  }
+
   const api = {
+    siglaDoComplemento, rotuloDaCasa, juntarExtras, casasParecidas, proximoComplemento,
     SITUACOES, OPCOES, OCULTAS, CONTROLES, PRODUTOS, PARTES, NOME_PARTE, POR_ID, INSPECIONADO, PENDENCIA, LARVA, BLOCOS, XP, NIVEIS, RECENTE_DIAS,
     dia, diasEntre, diasDeTrabalho, planosDoDia, agendaDoDia, geometriaDoBloco, noL, casasDoL, linhaDaDivisao, paginasDoRoteiro, uuid, maisRecente, juntarVisitas, historicoDoImovel, planoAberto, progresso, estadoDoBloco, corDaCasa,
     proximaCasa, recipientesPorTipo, somaDosTipos, telefoneDigitos, telefoneValido, telefoneBr, moradoresDoImovel, novaVisita, comoRegistro, pontos, nivel, medalhas, comFila, resumoDoDia,

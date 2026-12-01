@@ -129,6 +129,17 @@ def _abrir_no_quarteirao(navegador, client, zoom):
     return contexto, aba, erros
 
 
+def _caixa(locator, tentativas=20):
+    """Caixa do número na tela. O mapa redesenha os números quando chegam dados novos; espera o novo."""
+    for _ in range(tentativas):
+        locator.wait_for()
+        caixa = locator.bounding_box()
+        if caixa:
+            return caixa
+        locator.page.wait_for_timeout(100)
+    raise AssertionError("número da casa não ficou estável na tela")
+
+
 def _toque(aba, x, y, tremor=0):
     """Dedo de verdade (eventos de toque do Chromium): encosta, treme ``tremor`` px e solta."""
     cdp = aba.context.new_cdp_session(aba)
@@ -148,8 +159,7 @@ def test_toque_no_numero_abre_a_casa_mesmo_com_dedo_ao_lado_ou_tremendo(navegado
     contexto, aba, erros = _abrir_no_quarteirao(navegador, client, 19.5)
     try:
         numero = aba.locator(".cac-casa span", has_text="10").first
-        numero.wait_for()
-        caixa = numero.bounding_box()
+        caixa = _caixa(numero)
         meio_x, meio_y = caixa["x"] + caixa["width"] / 2, caixa["y"] + caixa["height"] / 2
 
         # Dedo trêmulo (8 px): o Leaflet já trata como arrasto; o toque precisa continuar valendo.
@@ -188,8 +198,7 @@ def test_toque_no_numero_sobrevive_a_atualizacao_da_equipe_no_meio_do_toque(nave
     contexto, aba, erros = _abrir_no_quarteirao(navegador, client, 19.5)
     try:
         numero = aba.locator(".cac-casa span", has_text="10").first
-        numero.wait_for()
-        caixa = numero.bounding_box()
+        caixa = _caixa(numero)
         x, y = caixa["x"] + caixa["width"] / 2, caixa["y"] + caixa["height"] / 2
         cdp = aba.context.new_cdp_session(aba)
         cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]})
@@ -353,6 +362,60 @@ def test_relatorio_de_ontem_abre_pelo_historico(navegador, client, base):
         aba.get_by_text("← Todos os dias").click()
         linha.wait_for()
         assert aba.locator(f'[data-dia="{antigo}"]').is_visible()
+        assert not erros, erros
+    finally:
+        contexto.close()
+
+
+# ---------------------------------------------------------------------------
+# Números empilhados e "outra casa neste número"
+# ---------------------------------------------------------------------------
+# Regra protegida (boletim de 30/11, quarteirão 523): imóveis no mesmo ponto (casa, fundos, lado) não
+# podem abrir um ao acaso — o toque pergunta qual. E a unidade que falta (fundos 2, ".1", salão) se
+# acrescenta a partir da própria casa, com rua e número já preenchidos, no ponto dela e sem duplicar
+# endereço que já está na lista.
+
+def test_numeros_empilhados_perguntam_qual_e_outra_casa_entra_pelo_numero(navegador, client, base):
+    from models.entomologia import EntomologiaVisitaDomiciliar as V
+
+    contexto, aba, erros = _abrir_no_quarteirao(navegador, client, 19.5)
+    try:
+        fundos = aba.locator(".cac-casa span", has_text="5·F").first
+        _caixa(fundos)
+        assert aba.locator(".cac-casa span", has_text="5·Fr").count() == 1  # rótulo com a sigla do complemento
+        caixa = _caixa(fundos)
+        _toque(aba, caixa["x"] + caixa["width"] / 2, caixa["y"] + caixa["height"] / 2)
+        assert _ficha_aberta(aba) == "Qual imóvel?"
+        opcoes = aba.locator(".cac-escolha .cac-linha-casa")
+        assert opcoes.count() == 2
+        opcoes.filter(has_text="Fundos").click()
+        aba.wait_for_function("() => document.getElementById('cac-ficha-titulo').textContent === 'Rua Dois, 5'")
+        assert "Fundos" in aba.locator("#cac-ficha-sub").inner_text()
+
+        aba.locator(".cac-outra-casa").click()
+        aba.wait_for_function("() => document.getElementById('cac-ficha-titulo').textContent === 'Outra casa no nº 5 · Rua Dois'")
+        assert aba.locator("#cac-nova-rua").input_value() == "Rua Dois"
+        assert aba.locator("#cac-nova-numero").input_value() == "5"
+        assert aba.locator("#cac-nova-complemento").input_value() == "Fundos 2"
+        # Endereço que já existe: avisa e não cria outro igual.
+        aba.locator("#cac-nova-complemento").fill("Frente")
+        assert "já está na lista" in aba.locator(".cac-parecidas").inner_text()
+        aba.locator(".cac-situacoes button[data-id='FECHADO']").click()
+        aba.once("dialog", lambda dialogo: dialogo.dismiss())
+        aba.locator(".cac-ficha-acoes button", has_text="Salvar e próxima").click()
+        assert aba.locator("#cac-ficha-titulo").inner_text().startswith("Outra casa")
+        # Um toque no atalho e a casa nova entra logo depois do número, no ponto dele.
+        aba.locator(".cac-atalhos button", has_text="Fundos 2").click()
+        aba.locator(".cac-ficha-acoes button", has_text="Salvar e próxima").click()
+        aba.wait_for_function("() => !document.getElementById('cac-ficha-titulo').textContent.startsWith('Outra casa')")
+        assert aba.locator("#cac-ficha:not([hidden])").count() == 1  # a próxima casa já abriu
+        aba.wait_for_function("() => JSON.parse(localStorage.getItem('cac:fila:v1') || '[]').length === 0", timeout=8000)
+        nova = V.query.filter_by(complemento="Fundos 2").one()
+        assert (nova.logradouro, nova.numero, nova.situacao) == ("Rua Dois", "5", "FECHADO")
+        assert nova.imovel.startswith("novo-")
+        from services.entomologia_service import load_field_territory
+        cx, cy = load_field_territory()["features"][0]["properties"]["label"]
+        assert abs(nova.longitude - (cx + 0.00001)) < 1e-6 and abs(nova.latitude - (cy - 0.00003)) < 1e-6
         assert not erros, erros
     finally:
         contexto.close()

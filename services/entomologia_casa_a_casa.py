@@ -306,6 +306,50 @@ def _vias() -> dict:
     return {"nomes": list(nomes), "pontos": pontos, "linhas": linhas}
 
 
+def _chave_natural(texto: str) -> list:
+    """"Fundos 2" antes de "Fundos 10": números comparados como números."""
+    return [(0, int(parte), "") if parte.isdigit() else (1, 0, parte)
+            for parte in re.findall(r"\d+|\D+", str(texto or "").casefold().strip())]
+
+
+def _ordem_da_volta(casas: list, cx: float, cy: float) -> list:
+    """Imóveis de um quarteirão na ordem em que o agente anota o boletim.
+
+    ``casas`` são linhas ``[id, x, y, rua, numero, complemento, posicao]``. A volta em torno do centro
+    dá a sequência das ruas; dentro de cada rua os números seguem crescendo ou decrescendo conforme o
+    sentido da caminhada, e frente, fundos e unidades ficam logo depois do número principal. A casa de
+    esquina, que pela volta cairia no meio da outra rua, fica com a sua rua.
+    """
+    escala = math.cos(math.radians(cy))
+
+    def angulo(casa):
+        return math.atan2(casa[2] - cy, (casa[1] - cx) * escala)
+
+    def numero(casa):
+        achado = re.match(r"\s*(\d+)", str(casa[4] or ""))
+        return int(achado.group(1)) if achado else None
+
+    volta = sorted(casas, key=lambda casa: (-angulo(casa), casa[4], casa[0]))
+    por_rua: dict = {}
+    for casa in volta:
+        por_rua.setdefault(casa[3], []).append(casa)
+    grupos = []
+    for lista in por_rua.values():
+        sx, sy = sum(math.cos(angulo(c)) for c in lista), sum(math.sin(angulo(c)) for c in lista)
+        media = math.atan2(sy, sx) if abs(sx) + abs(sy) > 1e-9 else angulo(lista[0])
+        # Passo da caminhada em torno da média da rua, sem a quebra de ±π.
+        passo = sorted(lista, key=lambda c: -math.remainder(angulo(c) - media, math.tau))
+        numeros = [numero(c) for c in passo if numero(c) is not None]
+        sentido = sum((b > a) - (b < a) for a, b in zip(numeros, numeros[1:]))
+        desce = sentido < 0
+        ordenadas = sorted(lista, key=lambda c: (
+            numero(c) is None, -(numero(c) or 0) if desce else (numero(c) or 0),
+            _chave_natural(c[4]), _chave_natural(c[5]), c[0]))
+        grupos.append((-media, ordenadas))
+    grupos.sort(key=lambda grupo: grupo[0])
+    return [casa for _media, ordenadas in grupos for casa in ordenadas]
+
+
 def _montar_base() -> dict:
     from services.entomologia_cnefe import inside
     from services.entomologia_service import load_field_territory
@@ -381,13 +425,10 @@ def _montar_base() -> dict:
         por_bloco[posicao].append([identificador, round(x, 6), round(y, 6), ruas.setdefault(rua, len(ruas)),
                                    str(numero)[:20], complemento[:60], posicao])
 
-    # Na ordem da volta no quarteirão: o ângulo em torno do centro dá a sequência de quem caminha.
+    # Na ordem da volta no quarteirão, como no boletim de papel: rua por rua, números na sequência da caminhada.
     imoveis = []
     for posicao in sorted(por_bloco):
-        cx, cy = blocos[posicao]["c"]
-        escala = math.cos(math.radians(cy))
-        imoveis.extend(sorted(por_bloco[posicao],
-                              key=lambda casa: (-math.atan2(casa[2] - cy, (casa[1] - cx) * escala), casa[4])))
+        imoveis.extend(_ordem_da_volta(por_bloco[posicao], *blocos[posicao]["c"]))
 
     dados = {"blocos": blocos, "ruas": list(ruas), "imoveis": imoveis, "sem_quarteirao": fora,
              "janela_dias": JANELA_DIAS, "vias": _vias(),

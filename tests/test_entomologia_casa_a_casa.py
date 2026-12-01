@@ -243,7 +243,7 @@ def test_plano_recupera_csrf_json_com_token_atualizado(client, base, app):
     dados = {'acao': 'planejar', 'blocos': [base['a']], 'responsavel_id': ana.id,
              'esperado': [{'b': base['a']}]}
     pagina = client.get(RAIZ, **HTTPS).get_data(as_text=True)
-    assert 'casa_a_casa.js?v=20261130-casas' in pagina
+    assert 'casa_a_casa.js?v=20261201-boletim' in pagina
     rejeitada = client.post(RAIZ + '/plano', json=dados,
                            headers={'Accept': 'application/json', 'X-CSRFToken': 'vencido'}, **HTTPS)
     assert rejeitada.status_code == 400 and rejeitada.is_json
@@ -1068,3 +1068,39 @@ def test_endereco_acrescentado_tem_local_ajustado_excluido_e_historico_para_o_ad
     assert client.post(RAIZ + '/imoveis-campo/excluir', json={'imovel': 'novo-abc123def456'}, **HTTPS).status_code in (403, 404)
     sair(client)
     assert client.post(RAIZ + '/imoveis-campo/mover', json={'imovel': 'novo-abc123def456', 'lat': cy, 'lng': cx}, **HTTPS).status_code in (302, 401)
+
+
+def test_ordem_da_volta_segue_o_boletim_de_papel():
+    """Quarteirão 523 (30/11): a lista sai rua por rua, com os números na sequência da caminhada e frente,
+    fundos e unidades logo depois do número — a mesma sequência que o agente anotou no papel. Antes, a
+    casa de esquina (Rua 2, 640A) caía no meio da Avenida F e a Avenida F aparecia partida em duas."""
+    pontos = [
+        ('Avenida F', '378', '', -47.87449, -20.720543), ('Avenida F', '378', 'Fundos', -47.874497, -20.720507),
+        ('Rua 2', '640A', '', -47.874466, -20.720443), ('Avenida F', '400', '', -47.874532, -20.7203),
+        ('Avenida F', '462', '', -47.874581, -20.720178), ('Rua 2', '600', 'Casa A', -47.874345, -20.720028),
+        ('Rua 2', '612A', '', -47.874244, -20.720074), ('Rua 2', '622A', '', -47.874182, -20.720029),
+        ('Rua 2', '632A', '', -47.87405, -20.720072), ('Avenida G', '431A', 'Fundos', -47.873679, -20.720106),
+        ('Avenida G', '431', '', -47.873656, -20.720098), ('Avenida G', '411', '', -47.87374, -20.72022),
+        ('Avenida G', '387', '', -47.873726, -20.720464), ('Avenida G', '375', '', -47.873733, -20.720483),
+        ('Avenida G', '343', '', -47.873647, -20.720827), ('Rua 1', '659', '', -47.873666, -20.720966),
+        ('Rua 1', '639A', '', -47.873871, -20.72097), ('Rua 1', '631A', 'Fundos 2', -47.874073, -20.720993),
+        ('Rua 1', '631A', '', -47.874128, -20.720982), ('Rua 1', '631A', 'Fundos', -47.874141, -20.721045),
+        ('Rua 1', '617A', '', -47.874171, -20.721006), ('Avenida F', '340', '', -47.874285, -20.720851),
+        ('Avenida F', '340', 'Fundos', -47.874355, -20.720855), ('Avenida F', '322', '', -47.874481, -20.7209),
+        ('Avenida F', '342', 'Frente', -47.874533, -20.720759), ('Avenida F', '350', 'Fundos', -47.874465, -20.720693),
+        ('Avenida F', '350', '', -47.874464, -20.720659), ('Avenida F', '368', '', -47.874513, -20.720568),
+    ]
+    ruas = {}
+    casas = [[f'i{i}', x, y, ruas.setdefault(rua, len(ruas)), numero, cp, 0] for i, (rua, numero, cp, x, y) in enumerate(pontos)]
+    cx, cy = sum(c[1] for c in casas) / len(casas), sum(c[2] for c in casas) / len(casas)
+    nome = {indice: rua for rua, indice in ruas.items()}
+    ordem = [f"{nome[c[3]]} {c[4]}{' ' + c[5] if c[5] else ''}" for c in servico._ordem_da_volta(list(reversed(casas)), cx, cy)]
+    # A volta é um ciclo: começa pela rua que vier primeiro e segue no mesmo sentido.
+    inicio = ordem.index('Avenida F 322')
+    assert ordem[inicio:] + ordem[:inicio] == [
+        'Avenida F 322', 'Avenida F 340', 'Avenida F 340 Fundos', 'Avenida F 342 Frente', 'Avenida F 350',
+        'Avenida F 350 Fundos', 'Avenida F 368', 'Avenida F 378', 'Avenida F 378 Fundos', 'Avenida F 400',
+        'Avenida F 462', 'Rua 2 600 Casa A', 'Rua 2 612A', 'Rua 2 622A', 'Rua 2 632A', 'Rua 2 640A',
+        'Avenida G 431', 'Avenida G 431A Fundos', 'Avenida G 411', 'Avenida G 387', 'Avenida G 375',
+        'Avenida G 343', 'Rua 1 659', 'Rua 1 639A', 'Rua 1 631A', 'Rua 1 631A Fundos', 'Rua 1 631A Fundos 2',
+        'Rua 1 617A']

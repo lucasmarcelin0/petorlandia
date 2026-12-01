@@ -90,7 +90,8 @@
   const nomeDoControle = r => (M.CONTROLES.find(c => c.id === r.c) || { nome: r.c }).nome.toLowerCase() + (r.p ? ' ' + nomeDoProduto(r.p) : '');
   const nomeDaParte = parte => (cfg.partes && cfg.partes[parte]) || M.NOME_PARTE[parte] || '';
   const nomeDaAtividade = at => (cfg.atividades && cfg.atividades[at]) || '';
-  const casasDe = bloco => bloco.extras && bloco.extras.length ? bloco.casas.concat(bloco.extras) : bloco.casas;
+  // Acrescentados em campo entram logo depois do seu número (ou no fim da sua rua), na ordem do boletim.
+  const casasDe = bloco => bloco.extras && bloco.extras.length ? M.juntarExtras(bloco.casas, bloco.extras) : bloco.casas;
   const nomeDoBloco = bloco => 'Quarteirão ' + bloco.n;
   // Planos em aberto do passe atual (dois quando o quarteirão está dividido em L).
   function planosAbertos(bloco) {
@@ -394,6 +395,17 @@
     return melhor;
   }
 
+  // Números empilhados no mesmo ponto (casa, fundos, lado...): o toque pergunta qual, em vez de abrir um
+  // deles ao acaso. Números só vizinhos continuam abrindo direto o que está sob o dedo.
+  const EMPILHADOS_PX = 10;
+  function empilhadas(alvo) {
+    if (!alvo || !alvo.no || !alvo.no.isConnected) return [alvo];
+    const centro = no => { const r = no.firstElementChild.getBoundingClientRect(); return [(r.left + r.right) / 2, (r.top + r.bottom) / 2]; };
+    const [cx, cy] = centro(alvo.no);
+    return S.alvosCasas.filter(outro => outro === alvo || (outro.no && outro.no.isConnected
+      && Math.hypot(centro(outro.no)[0] - cx, centro(outro.no)[1] - cy) <= EMPILHADOS_PX));
+  }
+
   function marcarTocada(alvo) {
     if (!alvo.no || !alvo.no.isConnected) return;
     alvo.no.classList.add('tocada');
@@ -432,7 +444,9 @@
       // O clique que o navegador manda logo depois não pode abrir também o quarteirão nem dar zoom.
       S.engolirCliqueAte = Date.now() + 450;
       marcarTocada(alvo);
-      abrirCasa(alvo.casa);
+      const juntas = empilhadas(alvo);
+      if (juntas.length > 1) escolherCasa(juntas.map(a => a.casa));
+      else abrirCasa(alvo.casa);
     }, true);
     area.addEventListener('pointercancel', soltarDedo, true);
     // Na página toda: a ficha abre no soltar do dedo e o clique seguinte cairia no fundo dela, fechando-a.
@@ -572,7 +586,7 @@
         const no = marcador.getElement();
         if (no) {
           const etiqueta = no.querySelector('span');
-          etiqueta.textContent = casa.n;
+          etiqueta.textContent = M.rotuloDaCasa(casa);
           etiqueta.style.cssText = `background:${cor.fundo};color:${cor.texto};border-color:${cor.cor}`;
           no.dataset.casa = casa.id;
         }
@@ -917,7 +931,15 @@
     // Dividido em L, cada pessoa conclui o seu L (o servidor só fecha a parte de quem envia).
     const prog = M.progresso(casasDoMeuL(bloco), S.ultimas, bloco.estado.inicio), faltam = prog.total - prog.feitas;
     const onde = casasDoMeuL(bloco).length !== casasDe(bloco).length ? 'no seu L de ' + nomeDoBloco(bloco) : 'em ' + nomeDoBloco(bloco);
-    if (faltam > 0 && !window.confirm(`Ainda ${faltam === 1 ? 'falta 1 imóvel' : 'faltam ' + faltam + ' imóveis'} sem registro ${onde}. Concluir mesmo assim?`)) return;
+    if (faltam > 0) {
+      const faltando = casasDoMeuL(bloco).filter(c => { const v = S.ultimas.get(c.id); return !v || v.d < bloco.estado.inicio; });
+      const nomes = faltando.slice(0, 10).map(c => `• ${c.rua}, ${c.n}${c.cp ? ' ' + c.cp : ''}`).join('\n') + (faltando.length > 10 ? `\n… e mais ${faltando.length - 10}` : '');
+      if (!window.confirm(`Ainda ${faltam === 1 ? 'falta 1 imóvel' : 'faltam ' + faltam + ' imóveis'} sem registro ${onde}:\n${nomes}\n\nConcluir mesmo assim? (Cancelar mostra a lista do que falta.)`)) {
+        S.blocoAtivo = bloco; S.aba = 'quarteirao'; S.filtroCasas = 'faltam'; S.filtroBloco = bloco.id;
+        abrirPainel(true); desenharPainel();
+        return;
+      }
+    }
     const acoes = S.acoes.concat({ acao: 'concluir', blocos: [bloco.id] });
     if (!salvarLocal(ACOES, acoes)) { avisar('Não foi possível guardar a conclusão. Libere espaço no aparelho e tente de novo.', 'ruim'); return; }
     S.acoes = acoes;
@@ -995,7 +1017,8 @@
       focal_produto: deHoje && deHoje.fp ? deHoje.fp.split(',').filter(Boolean) : [],
       moradores: [], moradores_removidos: [],
     };
-    $('cac-ficha-titulo').textContent = nova ? 'Imóvel que não está na lista' : `${casa.rua}, ${casa.n}`;
+    if (!nova) S.ultimaCasaAberta = casa;
+    $('cac-ficha-titulo').textContent = nova ? (casa.pai ? `Outra casa no nº ${casa.n} · ${casa.rua}` : 'Imóvel que não está na lista') : `${casa.rua}, ${casa.n}`;
     const posicaoCasa = casasDe(casa.bloco).findIndex(c => c.id === casa.id) + 1;
     $('cac-ficha-sub').textContent = `${nomeDoBloco(casa.bloco)} · SC ${casa.bloco.s}` + (casa.cp ? ' · ' + casa.cp : '') + (posicaoCasa ? ` · Imóvel ${posicaoCasa} de ${casasDe(casa.bloco).length}` : '');
     const corpo = $('cac-ficha-corpo');
@@ -1003,18 +1026,45 @@
     corpo.replaceChildren();
 
     if (nova) {
-      const ruas = Array.from(new Set(casa.bloco.casas.map(c => c.rua))).sort();
+      const doBloco = casasDe(casa.bloco);
+      // Ruas na ordem do boletim; começa pela rua da casa de onde a pessoa veio (ou a última aberta aqui).
+      const ruas = Array.from(new Set(doBloco.map(c => c.rua)));
+      const ultima = S.ultimaCasaAberta && S.ultimaCasaAberta.bloco === casa.bloco ? S.ultimaCasaAberta.rua : '';
       const lista = h('datalist', { id: 'cac-ruas-do-bloco' }, ruas.map(rua => h('option', { value: rua })));
+      const campoRua = h('input', { type: 'text', id: 'cac-nova-rua', list: 'cac-ruas-do-bloco', maxlength: '200', value: casa.rua || ultima || ruas[0] || '', autocomplete: 'off' });
+      const campoNumero = h('input', { type: 'text', id: 'cac-nova-numero', maxlength: '20', inputmode: 'text', autocomplete: 'off', value: casa.n || '' });
+      const campoComplemento = h('input', { type: 'text', id: 'cac-nova-complemento', maxlength: '60', placeholder: 'fundos, casa 2…', autocomplete: 'off',
+        value: casa.pai ? M.proximoComplemento(doBloco, casa.rua, casa.n) : '' });
+      // Um toque preenche o complemento, como o "F2" ou ".1" escrito no papel.
+      const atalhos = h('div', { class: 'cac-chips cac-atalhos', role: 'group', 'aria-label': 'Complementos comuns' },
+        ['Fundos', 'Fundos 2', 'Fundos 3', 'Frente', 'Casa 2', 'Salão', 'Lado'].map(texto => h('button', { type: 'button', class: 'cac-chip',
+          onclick: () => { campoComplemento.value = texto; S.fichaSuja = true; mostrarParecidas(); } }, texto)));
+      const parecidas = h('div', { class: 'cac-parecidas', 'aria-live': 'polite' });
+      const mostrarParecidas = () => {
+        const achadas = M.casasParecidas(doBloco, campoRua.value, campoNumero.value, campoComplemento.value);
+        parecidas.replaceChildren(...(achadas.length ? [
+          h('p', { class: 'cac-nota' + (achadas[0].igual ? ' forte' : '') }, achadas[0].igual ? 'Este endereço já está na lista. Toque nele para registrar:' : 'Já na lista com esse número (confira se não é um destes):'),
+          h('div', { class: 'cac-casas' }, achadas.map(a => linhaDaCasa(a.casa, () => trocarFicha(() => abrirCasa(a.casa)))))] : []));
+      };
+      for (const campo of [campoRua, campoNumero, campoComplemento]) campo.addEventListener('input', mostrarParecidas);
       corpo.append(h('div', { class: 'cac-nova' },
-        h('label', {}, 'Rua', h('input', { type: 'text', id: 'cac-nova-rua', list: 'cac-ruas-do-bloco', maxlength: '200', value: ruas[0] || '', autocomplete: 'off' })), lista,
-        h('label', {}, 'Número', h('input', { type: 'text', id: 'cac-nova-numero', maxlength: '20', inputmode: 'numeric', autocomplete: 'off' })),
-        h('label', {}, 'Complemento', h('input', { type: 'text', id: 'cac-nova-complemento', maxlength: '60', placeholder: 'fundos, casa 2…', autocomplete: 'off' })),
-        h('p', { class: 'cac-nota' }, 'Ao salvar, este endereço passa a fazer parte do mapa da equipe, na sua posição atual (toque em 📍 antes, se puder).')));
+        h('label', {}, 'Rua', campoRua), lista,
+        h('label', {}, 'Número', campoNumero),
+        h('label', {}, 'Complemento', campoComplemento), atalhos, parecidas,
+        h('p', { class: 'cac-nota' }, casa.pai
+          ? `Ao salvar, entra na lista logo depois de ${casa.rua}, ${casa.n}, no mesmo ponto do mapa.`
+          : 'Ao salvar, este endereço passa a fazer parte do mapa da equipe, na sua posição atual (toque em 📍 antes, se puder).')));
+      mostrarParecidas();
     }
     if (!nova) {
       const s = anterior && M.POR_ID[anterior.s];
       const ultima = anterior ? `Última visita: ${s.icone} ${s.nome}${anterior.l ? ' com larva' : ''} em ${dataBr(anterior.d)}${anterior.a ? ' por ' + primeiroNome(anterior.a) : ''}${anterior.pendente ? ' (ainda não enviada)' : ''}` : '';
       corpo.append(historicoDaCasa(casa, ultima));
+      // Fundos, F2, ".1", salão: no papel o agente só escreve mais uma linha; aqui, um toque a partir desta casa.
+      if (S.prefs.modo === 'rua') {
+        corpo.append(h('button', { type: 'button', class: 'cac-botao cac-outra-casa', onclick: () => trocarFicha(() => abrirCasa(
+          { id: '', rua: casa.rua, n: casa.n, cp: '', bloco: casa.bloco, x: casa.x, y: casa.y, pai: casa.id }, true)) }, '＋ Outra casa neste nº (fundos, F2, salão…)'));
+      }
       if (podeAjustar(casa)) corpo.append(enderecoAcrescentado(casa));
       if (cfg.urls.moradores) corpo.append(moradoresDaCasa(casa, d));
       if (cfg.urls.solicitacao) corpo.append(solicitacaoDaCasa(casa));
@@ -1139,15 +1189,22 @@
       if ((atual ? atual.u : null) !== versaoAoAbrir) { avisar('Este imóvel recebeu outra visita enquanto a ficha estava aberta. Reabra a ficha para conferir.', 'ruim'); return; }
       let alvo = casa;
       if (nova) {
-        const numero = $('cac-nova-numero').value.trim(), rua = $('cac-nova-rua').value.trim();
+        const numero = $('cac-nova-numero').value.trim(), rua = $('cac-nova-rua').value.trim(), complemento = $('cac-nova-complemento').value.trim();
         if (!rua || !numero) { avisar('Informe a rua e o número do imóvel.', 'ruim'); return; }
-        const ponto = S.posicao || [casa.bloco.c[1], casa.bloco.c[0]];
-        alvo = { id: 'novo-' + M.uuid().replace(/[^A-Za-z0-9]/g, '').slice(0, 20), rua, n: numero.slice(0, 20), cp: $('cac-nova-complemento').value.trim().slice(0, 60), y: ponto[0], x: ponto[1], bloco: casa.bloco, extra: true };
+        // O mesmo endereço já está na lista: registra nele, sem criar outro igual.
+        const igual = M.casasParecidas(casasDe(casa.bloco), rua, numero, complemento).find(a => a.igual);
+        if (igual) {
+          if (window.confirm(`${igual.casa.rua}, ${igual.casa.n}${igual.casa.cp ? ' ' + igual.casa.cp : ''} já está na lista. Abrir esse imóvel para registrar?`)) { S.fichaSuja = false; abrirCasa(igual.casa); }
+          return;
+        }
+        // Unidade do mesmo número fica no ponto da casa de onde veio; senão, onde a pessoa está.
+        const ponto = casa.pai ? [casa.y, casa.x] : (S.posicao || [casa.bloco.c[1], casa.bloco.c[0]]);
+        alvo = { id: 'novo-' + M.uuid().replace(/[^A-Za-z0-9]/g, '').slice(0, 20), rua, n: numero.slice(0, 20), cp: complemento.slice(0, 60), y: ponto[0], x: ponto[1], bloco: casa.bloco, extra: true };
       }
-      registrar(alvo, d, seguir && !nova);
+      registrar(alvo, d, seguir);
     };
     acoes.append(h('p', { class: 'cac-nota-salvar' }, 'Confira o endereço e a situação. A visita fica guardada no aparelho até o envio.'), h('button', { type: 'button', class: 'cac-botao', onclick: () => salvar(false) }, 'Salvar'),
-      !nova && h('button', { type: 'button', class: 'cac-botao forte', onclick: () => salvar(true) }, 'Salvar e próxima ▶'));
+      h('button', { type: 'button', class: 'cac-botao forte', onclick: () => salvar(true) }, 'Salvar e próxima ▶'));
     corpo.append(h('h3', {}, 'Situação do imóvel'), botoes, detalhes);
     $('cac-ficha').querySelector('.cac-folha').append(acoes);
     desenharDetalhesDaFicha();
@@ -1155,6 +1212,38 @@
     document.querySelector('.cac-corpo').inert = true;
     document.querySelector('.cac-topo').inert = true;
     corpo.querySelector('button')?.focus();
+  }
+
+  // Trocar de imóvel com a ficha aberta: pergunta antes de perder o que já foi marcado.
+  function trocarFicha(abrir) {
+    if (S.fichaSuja && !window.confirm('Sair sem salvar as alterações desta visita?')) return;
+    S.fichaSuja = false;
+    abrir();
+  }
+
+  // Uma linha da lista de casas: número com a cor da situação, complemento e o que já foi registrado.
+  function linhaDaCasa(casa, aoTocar) {
+    const visita = S.ultimas.get(casa.id), cor = M.corDaCasa(visita, casa.bloco.estado.inicio);
+    const s = visita ? M.POR_ID[visita.s] : null;
+    const texto = !visita ? 'toque para registrar'
+      : `${s.icone} ${s.nome}${visita.l ? ' · com larva' : ''} · ${visita.d === S.hoje ? horaBr(visita.h) : dataBr(visita.d)}${visita.a ? ' · ' + primeiroNome(visita.a) : ''}${visita.pendente ? ' · a enviar' : ''}`;
+    return h('button', { type: 'button', class: 'cac-linha-casa' + (cor.apagada ? ' apagada' : ''), onclick: aoTocar },
+      h('span', { class: 'cac-casa-num', style: `background:${cor.fundo};color:${cor.texto};border-color:${cor.cor}` }, casa.n),
+      h('span', { class: 'cac-linha-meio' }, casa.cp ? h('small', {}, casa.cp) : null, h('span', {}, texto)));
+  }
+
+  // Números empilhados no mapa: a pessoa escolhe qual dos imóveis daquele ponto vai registrar.
+  function escolherCasa(casas) {
+    S.fichaCasa = null; S.fichaSuja = false;
+    S.focoAnterior = document.activeElement;
+    $('cac-ficha').querySelector('.cac-ficha-acoes')?.remove();
+    $('cac-ficha-titulo').textContent = 'Qual imóvel?';
+    $('cac-ficha-sub').textContent = `${plural(casas.length, 'imóvel', 'imóveis')} no mesmo ponto do mapa`;
+    $('cac-ficha-corpo').replaceChildren(h('div', { class: 'cac-casas cac-escolha' }, casas.map(casa => linhaDaCasa(casa, () => abrirCasa(casa)))));
+    $('cac-ficha').hidden = false;
+    document.querySelector('.cac-corpo').inert = true;
+    document.querySelector('.cac-topo').inert = true;
+    $('cac-ficha-corpo').querySelector('button')?.focus();
   }
 
   function mostrarVisita(casa) {
@@ -1722,13 +1811,7 @@
       if (S.filtroCasas === 'retorno' && (!atual || !M.PENDENCIA.has(atual.s))) continue;
       if (S.filtroCasas === 'meu' && !doMeuL.has(casa.id)) continue;
       if (casa.rua !== ruaAtual) { ruaAtual = casa.rua; lista.append(h('h4', {}, casa.rua)); }
-      const visita = S.ultimas.get(casa.id), cor = M.corDaCasa(visita, bloco.estado.inicio);
-      const s = visita ? M.POR_ID[visita.s] : null;
-      const texto = !visita ? 'toque para registrar'
-        : `${s.icone} ${s.nome}${visita.l ? ' · com larva' : ''} · ${visita.d === S.hoje ? horaBr(visita.h) : dataBr(visita.d)}${visita.a ? ' · ' + primeiroNome(visita.a) : ''}${visita.pendente ? ' · a enviar' : ''}`;
-      lista.append(h('button', { type: 'button', class: 'cac-linha-casa' + (cor.apagada ? ' apagada' : ''), onclick: () => { S.mapa.setView([casa.y, casa.x], Math.max(S.mapa.getZoom(), 18.5)); abrirCasa(casa); } },
-        h('span', { class: 'cac-casa-num', style: `background:${cor.fundo};color:${cor.texto};border-color:${cor.cor}` }, casa.n),
-        h('span', { class: 'cac-linha-meio' }, casa.cp ? h('small', {}, casa.cp) : null, h('span', {}, texto))));
+      lista.append(linhaDaCasa(casa, () => { S.mapa.setView([casa.y, casa.x], Math.max(S.mapa.getZoom(), 18.5)); abrirCasa(casa); }));
     }
     const rua = S.prefs.modo === 'rua';
     return [

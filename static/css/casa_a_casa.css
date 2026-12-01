@@ -284,7 +284,7 @@ a.cac-icone { color: inherit; text-decoration: none; }
 .cac-tipo-escolha { display: block; width: 100%; margin-top: .45rem; padding: .55rem .6rem; border: 1.5px dashed var(--cac-verde); border-radius: .7rem; color: var(--cac-verde); background: var(--cac-verde-claro); font-weight: 700; }
 
 .cac-detalhes textarea, .cac-nova input { display: block; width: 100%; margin-top: .6rem; padding: .5rem .6rem; border: 1.5px solid var(--cac-linha); border-radius: .7rem; background: #fff; }
-.cac-nova { display: grid; grid-template-columns: 1fr 6rem; gap: .4rem; margin-bottom: .5rem; }
+.cac-nova { display: grid; grid-template-columns: minmax(5rem, 7rem) 1fr; gap: .4rem; margin-bottom: .5rem; }
 .cac-nova label { color: var(--cac-suave); font-size: .76rem; font-weight: 700; }
 .cac-nova label:first-child { grid-column: 1 / -1; }
 .cac-nova input { margin-top: .15rem; color: var(--cac-tinta); font-weight: 500; }
@@ -584,3 +584,12 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .cac-pi-folha { width: min(100%, 44rem); height: 92%; padding-bottom: .9rem; }
 .cac-pi-folha .cac-folha-topo p a { color: var(--cac-verde); font-weight: 700; }
 #cac-pi-moldura { flex: 1 1 auto; width: 100%; min-height: 0; border: 0; border-radius: .7rem; background: #fff; }
+
+/* Outra casa no mesmo número (fundos, F2, salão) e endereços já na lista: o fluxo do boletim de papel. */
+.cac-outra-casa { width: 100%; margin: .2rem 0 .6rem; padding: .45rem .7rem; font-size: .85rem; }
+.cac-nova .cac-atalhos, .cac-nova .cac-parecidas, .cac-nova > .cac-nota { grid-column: 1 / -1; }
+.cac-atalhos .cac-chip { padding: .4rem .75rem; border: 1.5px solid var(--cac-linha); border-radius: 999px; background: #fff; color: var(--cac-tinta); font: inherit; font-size: .82rem; font-weight: 600; cursor: pointer; }
+.cac-atalhos .cac-chip:active { border-color: var(--cac-verde); background: var(--cac-verde); color: #fff; }
+.cac-parecidas .cac-nota { margin: .2rem 0; text-align: left; }
+.cac-parecidas .cac-nota.forte { color: #c92a2a; font-weight: 700; }
+.cac-escolha .cac-linha-casa { min-height: 3rem; }
