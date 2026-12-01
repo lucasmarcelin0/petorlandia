@@ -83,14 +83,43 @@
     else badge.remove();
   }
 
+  /* Contêiner da lista para um elemento da aba (cartão, formulário ou o próprio
+     contêiner). Capturado antes das requisições: depois de uma troca de HTML,
+     cartões antigos ficam desconectados e já não acham o contêiner. */
+  function findContainer(el) {
+    if (!el) return null;
+    if (el.matches && el.matches('[data-doc-list-container]')) return el;
+    return el.closest('[data-doc-list-container]') ||
+      el.closest('.tab-pane, .card-body, .ficha-card, body')?.querySelector('[data-doc-list-container]') ||
+      null;
+  }
+
+  /* Estado por lista: exclusões em andamento e ids já excluídos nesta tela. */
+  function listState(container) {
+    if (!container.__docState) container.__docState = {pending: 0, deleted: new Set()};
+    return container.__docState;
+  }
+
+  /* Tira da lista atual os documentos já excluídos (respostas fora de ordem
+     podem trazer um HTML anterior a outra exclusão). */
+  function dropDeleted(container) {
+    const state = listState(container);
+    state.deleted.forEach(id => {
+      container.querySelector(`.doc-card[data-doc-id="${CSS.escape(id)}"]`)?.remove();
+    });
+  }
+
   /* Troca o conteúdo da lista. Devolve false se não houver HTML para trocar. */
-  function replaceList(anchorEl, payload) {
-    const container = anchorEl && anchorEl.closest('.tab-pane, .card-body, .ficha-card, body')
-      ?.querySelector('[data-doc-list-container]');
+  function replaceList(target, payload) {
+    const container = findContainer(target);
     if (!container || !payload || typeof payload.html !== 'string') return false;
     container.innerHTML = payload.html;
+    dropDeleted(container);
     bindThumbs(container);
-    if (Number.isFinite(payload.count)) updateCounters(container, payload.count);
+    const count = listState(container).deleted.size
+      ? container.querySelectorAll('.doc-card').length
+      : payload.count;
+    if (Number.isFinite(count)) updateCounters(container, count);
     return container;
   }
 
@@ -115,9 +144,13 @@
     form.dataset.deleting = 'true';
 
     const card = form.closest('.doc-card');
+    const docId = card ? card.dataset.docId : null;
+    const container = findContainer(card || form);
+    const state = container ? listState(container) : null;
     const button = form.querySelector('button, [type="submit"]');
     if (button) button.disabled = true;
     if (card) card.classList.add('doc-card--saindo');
+    if (state) state.pending += 1;
 
     let response = null;
     let payload = null;
@@ -132,11 +165,23 @@
     } catch (err) {
       payload = null;
     }
+    if (state) state.pending -= 1;
+
+    // Cartão como está agora na tela (outra exclusão pode ter trocado a lista).
+    const currentCard = () => (container && docId
+      ? container.querySelector(`.doc-card[data-doc-id="${CSS.escape(docId)}"]`)
+      : null) || (card && card.isConnected ? card : null);
 
     if (response && response.ok && payload && payload.ok) {
-      const anchorEl = card || form;
+      if (state && docId) state.deleted.add(docId);
       const done = () => {
-        if (!replaceList(anchorEl, payload) && card) card.remove();
+        // Só troca o HTML quando nenhuma outra exclusão está em andamento;
+        // antes disso, tira apenas este cartão da lista atual.
+        const replaced = (!state || state.pending === 0) && replaceList(container || card || form, payload);
+        if (!replaced) {
+          currentCard()?.remove();
+          if (container) updateCounters(container, container.querySelectorAll('.doc-card').length);
+        }
         notify(payload.message || 'Documento excluído.', 'success');
       };
       if (card) setTimeout(done, 180); else done();
@@ -146,8 +191,15 @@
     // Falhou: devolve o cartão ao normal (ou mostra a lista atual do servidor).
     form.dataset.deleting = '';
     if (button) button.disabled = false;
-    if (card) card.classList.remove('doc-card--saindo');
-    if (payload && typeof payload.html === 'string') replaceList(card || form, payload);
+    [card, currentCard()].forEach(el => el && el.classList.remove('doc-card--saindo'));
+    const live = currentCard();
+    if (live) {
+      live.querySelectorAll('form[data-doc-delete]').forEach(f => { f.dataset.deleting = ''; });
+      live.querySelectorAll('form[data-doc-delete] button').forEach(b => { b.disabled = false; });
+    }
+    if (payload && typeof payload.html === 'string' && (!state || state.pending === 0)) {
+      replaceList(container || card || form, payload);
+    }
     notify(
       (payload && payload.message) ||
         'Não foi possível excluir agora. Verifique a conexão e tente de novo.',
