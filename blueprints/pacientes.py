@@ -10,6 +10,7 @@ from dateutil.relativedelta import relativedelta
 from extensions import csrf, db
 from flask import abort, current_app, flash, jsonify, redirect, render_template, request, send_file, session, url_for
 from flask_login import current_user, login_required
+from werkzeug.exceptions import HTTPException
 from forms import AnimalForm, ConsultaPlanAuthorizationForm, EditProfileForm
 from helpers import has_professional_access
 from io import BytesIO
@@ -1229,17 +1230,51 @@ def _upload_document_wants_json():
     return 'application/json' in accept or xrw == 'xmlhttprequest'
 
 
+def _documentos_lista_html(animal):
+    """HTML só da lista de documentos, para a página trocar esse trecho."""
+    db.session.expire(animal, ['documentos'])
+    return render_template(
+        'partials/documentos_lista.html',
+        animal=animal,
+        tutor=getattr(animal, 'owner', None),
+    )
+
+
+def _pode_ver_lista_documentos(animal):
+    """Mesma visibilidade da ficha (get_animal_or_404) + permissão de editar.
+
+    `can_edit_animal_record` sozinho aceita qualquer veterinário, de qualquer
+    clínica; sem a checagem de visibilidade, um 403/404 viraria atalho para
+    ler os documentos de animal alheio.
+    """
+    if animal is None:
+        return False
+    try:
+        get_animal_or_404(animal.id)
+    except HTTPException:
+        return False
+    return bool(can_edit_animal_record(current_user, animal))
+
+
 def _upload_document_response(animal, message, category, status=200, doc_ids=None):
-    # O flash vale nos dois modos: no XHR a página recarrega em seguida e
-    # mostra a mesma mensagem que o envio comum mostraria.
-    flash(message, category)
+    # Pedido da página (XHR): devolve a lista atualizada para trocar só esse
+    # trecho, sem recarregar. Sem JavaScript: flash + redirect, como sempre.
     if _upload_document_wants_json():
-        return jsonify({
+        payload = {
             'ok': category == 'success',
             'message': message,
             'category': category,
             'doc_ids': list(doc_ids or []),
-        }), status
+        }
+        # A lista só vai para quem vê e pode mexer no prontuário: um 403/404
+        # não pode servir de atalho para ler documentos de outro animal.
+        if status < 500 and _pode_ver_lista_documentos(animal):
+            payload['html'] = _documentos_lista_html(animal)
+            payload['count'] = len(animal.documentos)
+        return jsonify(payload), status
+    flash(message, category)
+    if animal is None:
+        return redirect(request.referrer or url_for('index'))
     return redirect(request.referrer or url_for('ficha_animal', animal_id=animal.id))
 
 
@@ -1302,7 +1337,14 @@ def upload_document(animal_id):
 @bp.route('/animal/<int:animal_id>/documentos/<int:doc_id>/delete', methods=['POST'])
 @login_required
 def delete_document(animal_id, doc_id):
-    documento = AnimalDocumento.query.filter_by(id=doc_id, animal_id=animal_id).first_or_404()
+    documento = AnimalDocumento.query.filter_by(id=doc_id, animal_id=animal_id).first()
+    if documento is None:
+        if _upload_document_wants_json():
+            # Já excluído (outra aba, toque duplo): a lista atualizada resolve.
+            animal = db.session.get(Animal, animal_id)
+            return _upload_document_response(animal, 'Este documento já não existe.', 'warning', 404)
+        abort(404)
+    animal = documento.animal
 
     if not (
         current_user.role == 'admin'
@@ -1311,8 +1353,9 @@ def delete_document(animal_id, doc_id):
             and current_user.id == documento.veterinario_id
         )
     ):
-        flash('Você não tem permissão para excluir este documento.', 'danger')
-        return redirect(request.referrer or url_for('ficha_animal', animal_id=animal_id))
+        return _upload_document_response(
+            animal, 'Você não tem permissão para excluir este documento.', 'danger', 403
+        )
 
     prefix = f"https://{BUCKET}.s3.amazonaws.com/"
     if documento.file_url and documento.file_url.startswith(prefix):
@@ -1325,8 +1368,7 @@ def delete_document(animal_id, doc_id):
     db.session.delete(documento)
     db.session.commit()
 
-    flash('Documento excluído com sucesso!', 'success')
-    return redirect(request.referrer or url_for('ficha_animal', animal_id=animal_id))
+    return _upload_document_response(animal, 'Documento excluído com sucesso!', 'success', 200)
 
 
 @bp.route('/animal/<int:animal_id>/editar_ficha', methods=['GET', 'POST'])
