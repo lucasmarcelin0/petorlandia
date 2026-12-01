@@ -227,6 +227,7 @@ def test_relatorio_do_quarteirao_abre_e_imprime_casa_por_casa(navegador, client,
     try:
         aba.goto(ORIGEM + TELA)
         aba.get_by_text("📊 Relatório").click()
+        aba.locator(".cac-dia", has_text="Hoje").click()
         aba.locator(".cac-ver-casas").click()
         linhas = aba.locator(".cac-casas-abertas tbody tr:not(.total)")
         linhas.first.wait_for()
@@ -271,6 +272,7 @@ def test_impressao_dos_totais_cabe_no_a4_com_a_coluna_concluido(navegador, clien
     try:
         aba.goto(ORIGEM + TELA)
         aba.get_by_text("📊 Relatório").click()
+        aba.locator(".cac-dia", has_text="Hoje").click()
         aba.locator(".cac-ver-casas").wait_for()
         aba.get_by_text("Imprimir relatório").click()
         aba.wait_for_function("() => window.impressoes === 1")
@@ -290,5 +292,67 @@ def test_impressao_dos_totais_cabe_no_a4_com_a_coluna_concluido(navegador, clien
         assert medidas["ultima"] == "Concluído" and medidas["limite"] <= 718.5
         assert medidas["sobra"] <= 0 and medidas["direita"] <= medidas["limite"] + 0.5
         assert medidas["cortadas"] == []
+    finally:
+        contexto.close()
+
+
+# Regra protegida: a aba Relatório abre no histórico; o relatório de um dia passado sai com um toque,
+# sem digitar data, e dá para ir ao dia vizinho e voltar à lista.
+
+def test_relatorio_de_ontem_abre_pelo_historico(navegador, client, base):
+    from datetime import timedelta
+
+    from extensions import db
+    from services.sfa_workflow import hoje_local
+
+    hoje = hoje_local()
+    ontem, antigo = hoje - timedelta(days=1), hoje - timedelta(days=100)
+    _casa.entrar(client, _casa.agente())
+    _casa.enviar(client, _casa.visita(base["a"], "1001", uuid="visita-hist-1", recipientes=[{"t": 1, "e": 2, "l": 1}]),
+                 _casa.visita(base["a"], "1002", uuid="visita-hist-2"))
+    for uuid, dia in (("visita-hist-1", ontem), ("visita-hist-2", antigo)):
+        _casa.Visita.query.filter_by(uuid_local=uuid).one().data_visita = dia
+    _casa.Plano.query.delete()  # o registro abre o plano de hoje sozinho
+    db.session.commit()
+
+    contexto = navegador.new_context(viewport={"width": 1280, "height": 900}, service_workers="block")
+    contexto.add_init_script("localStorage.setItem('cac:prefs:v1', JSON.stringify({modo: 'escritorio', painel: true}));")
+    contexto.route("**/*", _tratar(client))
+    aba = contexto.new_page()
+    erros: list[str] = []
+    aba.on("pageerror", lambda e: erros.append(str(e)))
+    try:
+        aba.goto(ORIGEM + TELA)
+        aba.get_by_text("📊 Relatório").click()
+        dias = aba.locator(".cac-dia")
+        dias.first.wait_for()
+        assert aba.locator("#cac-conteudo input[type=date]").count() == 0
+        assert "Hoje" in dias.first.inner_text() and "Nada planejado" in dias.first.inner_text()
+        linha = aba.locator(f'[data-dia="{ontem}"]')
+        assert "Ontem" in linha.inner_text() and ontem.strftime("%d/%m") in linha.inner_text()
+        assert "1 imóvel visitado" in linha.inner_text() and "1 imóvel com larva" in linha.inner_text()
+
+        # Mês antigo vem fechado e continua aberto depois que a pessoa abre.
+        mes = aba.locator(".cac-mes h3 button").last
+        assert mes.get_attribute("aria-expanded") == "false"
+        mes.click()
+        aba.locator(f'[data-dia="{antigo}"]').wait_for()
+
+        linha.click()
+        titulo = aba.locator("#cac-conteudo h2")
+        assert titulo.inner_text().startswith("Ontem") and ontem.strftime("%d/%m/%Y") in titulo.inner_text()
+        aba.locator(".cac-ver-casas").wait_for()
+        assert aba.get_by_text("Imprimir relatório").is_enabled()
+
+        # O dia anterior pula os dias sem relatório.
+        aba.get_by_label("Dia anterior").click()
+        aba.wait_for_function("data => document.querySelector('#cac-conteudo h2').textContent.includes(data)",
+                              arg=antigo.strftime("%d/%m/%Y"))
+        assert aba.get_by_label("Dia anterior").count() == 0 and aba.get_by_label("Dia seguinte").count() == 1
+
+        aba.get_by_text("← Todos os dias").click()
+        linha.wait_for()
+        assert aba.locator(f'[data-dia="{antigo}"]').is_visible()
+        assert not erros, erros
     finally:
         contexto.close()

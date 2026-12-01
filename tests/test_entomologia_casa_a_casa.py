@@ -1,7 +1,7 @@
 """Casa a casa: base em branco, plano do dia, visitas do boletim oficial e acesso."""
 import csv
 import io
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from flask import g
@@ -673,6 +673,44 @@ def test_relatorio_do_dia_por_quarteirao(client, base):
     assert client.get(f"{RAIZ}/relatorio.json?inicio={longe}&fim={hoje}", **HTTPS).status_code == 400
 
 
+def test_historico_do_relatorio_fecha_com_o_relatorio_de_cada_dia(client, base):
+    ana, bia = agente(), agente('bia@example.test', 'Bia Agente')
+    entrar(client, ana)
+    hoje = hoje_local()
+    ontem, antigo, amanha = hoje - timedelta(days=1), hoje - timedelta(days=400), hoje + timedelta(days=1)
+    assert client.get(f"{RAIZ}/relatorio-dias.json", **HTTPS).json == {'dias': []}
+    planejar(client, 'planejar', [base['a'], base['b']], responsavel_id=ana.id, atividade='VI_ROTINA')
+    planejar(client, 'dividir', [base['b']], data=hoje.isoformat(),
+             divisao=[{'parte': 'NE', 'responsavel_id': ana.id}, {'parte': 'SO', 'responsavel_id': bia.id}])
+    # A segunda visita do mesmo imóvel no dia substitui a primeira, inclusive a larva.
+    enviar(client, visita(base['a'], '1001', uuid='visita-h1', larvas_encontradas=True),
+           visita(base['a'], '1001', 'FECHADO', 'visita-h2'),
+           visita(base['a'], '1002', uuid='visita-h3', recipientes=[{'t': 1, 'e': 1, 'l': 1}]))
+    planejar(client, 'concluir', [base['a']])
+    # Só uma das duas metades concluída: o quarteirão dividido continua em aberto.
+    Plano.query.filter_by(bloco=base['b'], parte='NE').one().concluido_em = datetime.now(timezone.utc)
+
+    def copiar(original, uuid, dia):
+        colunas = {c.name: getattr(original, c.name) for c in Visita.__table__.columns if c.name != 'id'}
+        db.session.add(Visita(**{**colunas, 'uuid_local': uuid, 'data_visita': dia}))
+    copiar(Visita.query.filter_by(uuid_local='visita-h3').one(), 'visita-h4', ontem)
+    copiar(Visita.query.filter_by(uuid_local='visita-h2').one(), 'visita-h5', antigo)
+    db.session.add(Plano(bloco=base['a'], setor='1', quarteirao='1', data=amanha, criado_por='Ana Agente'))
+    db.session.commit()
+
+    resposta = client.get(f"{RAIZ}/relatorio-dias.json", **HTTPS)
+    assert resposta.status_code == 200 and resposta.headers['Cache-Control'] == 'private, no-store'
+    dias = resposta.json['dias']
+    # Do mais novo ao mais antigo, sem limite de período e sem o que ainda vai acontecer.
+    assert [d['data'] for d in dias] == [d.isoformat() for d in (hoje, ontem, antigo)]
+    assert dias[0] == {'data': hoje.isoformat(), 'quarteiroes': 2, 'concluidos': 1, 'imoveis': 2, 'com_larva': 1,
+                       'agentes': ['Ana Agente']}
+    for dia in dias:
+        (completo,) = client.get(f"{RAIZ}/relatorio.json?inicio={dia['data']}&fim={dia['data']}", **HTTPS).json['dias']
+        assert {chave: completo['totais'][chave] for chave in dia if chave != 'data'} == {
+            chave: valor for chave, valor in dia.items() if chave != 'data'}
+
+
 def test_relatorio_casa_por_casa(client, base):
     ana = agente()
     entrar(client, ana)
@@ -728,7 +766,7 @@ def test_relatorio_casa_por_casa(client, base):
 def test_relatorio_por_casa_nao_abre_para_quem_esta_fora(client, restrito, base):
     hoje = hoje_local()
     sair(client)
-    for caminho in ('relatorio.json', 'relatorio-casas.csv'):
+    for caminho in ('relatorio.json', 'relatorio-dias.json', 'relatorio-casas.csv'):
         resposta = client.get(f"{RAIZ}/{caminho}?inicio={hoje}&fim={hoje}&casas=1", **HTTPS)
         assert resposta.status_code in (302, 401, 403, 404)
 
