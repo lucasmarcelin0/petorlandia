@@ -111,13 +111,13 @@ def test_botao_gps_liga_acompanha_e_desliga(navegador, client, base):
 # ao lado, com o dedo tremendo, com o mapa se atualizando durante o toque e no ponto pequeno do zoom
 # intermediário. Errar por pouco não pode cair no quarteirão (que reenquadra o mapa no modo Rua).
 
-def _abrir_no_quarteirao(navegador, client, zoom):
+def _abrir_no_quarteirao(navegador, client, zoom, **opcoes):
     from services.entomologia_service import load_field_territory
 
     cx, cy = load_field_territory()["features"][0]["properties"]["label"]
     _casa.entrar(client, _casa.agente())
-    contexto = navegador.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True,
-                                     service_workers="block")
+    opcoes = {"viewport": {"width": 390, "height": 844}, "is_mobile": True, "has_touch": True, **opcoes}
+    contexto = navegador.new_context(service_workers="block", **opcoes)
     contexto.add_init_script(
         "localStorage.setItem('cac:prefs:v1', JSON.stringify({modo: 'rua', painel: false, vista: [%r, %r, %r]}))"
         % (cy, cx, zoom))
@@ -416,6 +416,249 @@ def test_numeros_empilhados_perguntam_qual_e_outra_casa_entra_pelo_numero(navega
         from services.entomologia_service import load_field_territory
         cx, cy = load_field_territory()["features"][0]["properties"]["label"]
         assert abs(nova.longitude - (cx + 0.00001)) < 1e-6 and abs(nova.latitude - (cy - 0.00003)) < 1e-6
+        assert not erros, erros
+    finally:
+        contexto.close()
+
+
+# ---------------------------------------------------------------------------
+# Imóvel novo: escolher o lugar dele no mapa
+# ---------------------------------------------------------------------------
+# Regra protegida (01/12): o imóvel acrescentado nasce no quarteirão (nunca no GPS de outro lugar) e, ao
+# salvar, já aparece para arrastar. Atualização da equipe no meio do arrasto não o desfaz, e a visita só
+# sobe depois de o local ser escolhido. Números empilhados não escondem o ajuste do acrescentado.
+
+COMPUTADOR = {"viewport": {"width": 1280, "height": 900}, "is_mobile": False, "has_touch": False}
+
+
+def _centro_do_quarteirao():
+    from services.entomologia_service import load_field_territory
+    cx, cy = load_field_territory()["features"][0]["properties"]["label"]
+    return cy, cx
+
+
+def _acrescentar(aba, numero, botao="Salvar"):
+    """Abre o quarteirão pelo mapa e acrescenta um imóvel que não está na lista."""
+    mapa = aba.locator("#cac-mapa").bounding_box()
+    _caixa(aba.locator(".cac-casa span", has_text="10").first)
+    aba.mouse.click(mapa["x"] + mapa["width"] / 2, mapa["y"] + mapa["height"] / 2 + 110)
+    aba.locator("button", has_text="Imóvel que não está na lista").first.click()
+    aba.locator("#cac-nova-numero").fill(numero)
+    aba.locator(".cac-situacoes button[data-id='FECHADO']").click()
+    aba.locator(".cac-ficha-acoes").get_by_role("button", name=botao, exact=botao == "Salvar").click()
+
+
+def _meio(locator):
+    caixa = _caixa(locator)
+    return caixa["x"] + caixa["width"] / 2, caixa["y"] + caixa["height"] / 2
+
+
+def _arrastar(aba, celular, dx, dy, no_meio=lambda: None):
+    """Arrasta o número em ajuste; ``no_meio`` roda com o dedo (ou o botão) ainda apertado."""
+    aba.wait_for_timeout(700)  # o mapa termina de se ajeitar depois que o painel recolhe
+    x, y = _meio(aba.locator(".cac-casa.movendo span"))
+    passos = [(x + dx * i / 10, y + dy * i / 10) for i in range(1, 11)]
+    if celular:
+        cdp = aba.context.new_cdp_session(aba)
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]})
+        for i, (px, py) in enumerate(passos):
+            cdp.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": px, "y": py}]})
+            aba.wait_for_timeout(20)
+            if i == 5:
+                no_meio()
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        cdp.detach()
+    else:
+        aba.mouse.move(x, y)
+        aba.mouse.down()
+        for i, (px, py) in enumerate(passos):
+            aba.mouse.move(px, py)
+            aba.wait_for_timeout(20)
+            if i == 5:
+                no_meio()
+        aba.mouse.up()
+    aba.wait_for_timeout(300)
+    fim = _meio(aba.locator(".cac-casa.movendo span"))
+    return fim[0] - x, fim[1] - y
+
+
+def _equipe_registra(aba, client, base, uuid):
+    """Outro agente registra uma visita e esta tela busca a novidade, o que redesenha o mapa."""
+    def agir():
+        with aba.expect_response(lambda r: "/casa-a-casa/estado" in r.url):
+            assert _casa.enviar(client, _casa.visita(base["a"], imovel="1002", uuid=uuid)).status_code == 200
+            aba.evaluate("() => window.dispatchEvent(new Event('online'))")
+        aba.wait_for_timeout(500)
+    return agir
+
+
+def _fila_vazia(aba):
+    aba.wait_for_function("() => JSON.parse(localStorage.getItem('cac:fila:v1') || '[]').length === 0", timeout=8000)
+
+
+@pytest.mark.parametrize("celular", [True, False], ids=["celular", "computador"])
+def test_imovel_novo_nasce_no_quarteirao_e_o_arrasto_sobrevive_a_atualizacao(navegador, client, base, celular):
+    from models.entomologia import (EntomologiaImovelCampo as C, EntomologiaImovelCampoEvento as E,
+                                    EntomologiaVisitaDomiciliar as V)
+
+    cy, cx = _centro_do_quarteirao()
+    contexto, aba, erros = _abrir_no_quarteirao(
+        navegador, client, 19.5, **({} if celular else COMPUTADOR), permissions=["geolocation"],
+        geolocation={"latitude": cy - 517 / 110_540, "longitude": cx, "accuracy": 20})  # GPS em outro lugar
+    try:
+        # Liga o 📍 sem deixar o mapa ir até o GPS: como quem volta ao quarteirão com o 📍 ainda ligado.
+        _caixa(aba.locator(".cac-casa span", has_text="10").first)
+        aba.evaluate("""() => { const original = L.Map.prototype.setView;
+            L.Map.prototype.setView = function () { L.Map.prototype.setView = original; return this; }; }""")
+        aba.locator("#cac-onde").click()
+        aba.wait_for_function("() => document.querySelector('path.cac-eu')")
+
+        _acrescentar(aba, "77", "Salvar e próxima")
+        # Sem tocar em mais nada: o número está na tela, pronto para arrastar, e a próxima casa espera.
+        barra = aba.locator("#cac-mover")
+        barra.wait_for()
+        assert "Rua Um, 77 registrado" in barra.inner_text() and "Deixar aqui" in barra.inner_text()
+        assert aba.locator("#cac-ficha").is_hidden()
+        assert barra.locator("button", has_text="Salvar local").is_disabled()
+        aba.wait_for_timeout(700)
+        x, y = _meio(aba.locator(".cac-casa.movendo span"))
+        topo = aba.evaluate("([x, y]) => document.elementFromPoint(x, y).closest('.cac-casa.movendo') !== null", [x, y])
+        assert topo, "o número novo precisa ficar visível, sem painel por cima"
+
+        dx, dy = _arrastar(aba, celular, 60, 50, _equipe_registra(aba, client, base, "visita-meio-arrasto"))
+        assert dx > 40 and dy > 30, "a atualização da equipe desfez o arrasto"
+        assert "Novo local de Rua Um, 77" in barra.inner_text()
+        # A visita da equipe chegou, mas a do imóvel novo ainda espera o local.
+        assert V.query.filter_by(numero="77").count() == 0 and C.query.count() == 0
+
+        barra.locator("button", has_text="Desfazer").click()
+        assert barra.locator("button", has_text="Salvar local").is_disabled()
+        _arrastar(aba, celular, 60, 50)
+        barra.locator("button", has_text="Salvar local").click()
+        aba.locator("#cac-ficha:not([hidden])").wait_for(timeout=4000)  # agora sim, a próxima casa
+        assert barra.count() == 0
+        _fila_vazia(aba)
+        novo = C.query.one()
+        assert 0 < (cy - novo.latitude) * 110_540 < 60 and 0 < (novo.longitude - cx) * 104_000 < 60
+        visita = V.query.filter_by(numero="77").one()
+        assert (visita.latitude, visita.longitude) == pytest.approx((novo.latitude, novo.longitude), abs=1e-6)
+        assert E.query.count() == 0  # já subiu no lugar certo, sem precisar de ajuste depois
+        assert not erros, erros
+    finally:
+        contexto.close()
+
+
+def test_deixar_aqui_envia_a_visita_e_so_depois_a_conclusao(navegador, client, base):
+    from models.entomologia import EntomologiaImovelCampo as C, EntomologiaVisitaDomiciliar as V
+
+    cy, cx = _centro_do_quarteirao()
+    contexto, aba, erros = _abrir_no_quarteirao(navegador, client, 19.5, **COMPUTADOR)
+    pedidos: list[str] = []
+    aba.on("request", lambda r: pedidos.append(r.url.rsplit("/", 1)[-1]) if r.method == "POST" else None)
+    aba.on("dialog", lambda dialogo: dialogo.accept())
+    try:
+        _acrescentar(aba, "77")
+        barra = aba.locator("#cac-mover")
+        barra.wait_for()
+        # No computador o painel continua aberto: concluir agora não pode passar na frente da visita.
+        aba.locator("button", has_text="Concluir quarteirão").click()
+        aba.wait_for_timeout(1000)
+        assert pedidos == [] and V.query.count() == 0
+
+        barra.locator("button", has_text="Deixar aqui").click()
+        _fila_vazia(aba)
+        aba.wait_for_function("() => JSON.parse(localStorage.getItem('cac:acoes:v1') || '[]').length === 0", timeout=8000)
+        assert barra.count() == 0 and pedidos[:2] == ["visitas", "plano"]
+        novo = C.query.one()
+        assert (novo.latitude, novo.longitude) == pytest.approx((cy, cx), abs=1e-6)
+        assert not erros, erros
+    finally:
+        contexto.close()
+
+
+def test_unidade_em_cima_da_casa_oficial_pode_ser_ajustada(navegador, client, base):
+    from models.entomologia import EntomologiaImovelCampo as C, EntomologiaImovelCampoEvento as E
+
+    contexto, aba, erros = _abrir_no_quarteirao(navegador, client, 19.5, **COMPUTADOR)
+    try:
+        mapa = aba.locator("#cac-mapa").bounding_box()
+        _caixa(aba.locator(".cac-casa span", has_text="10").first)
+        aba.mouse.click(mapa["x"] + mapa["width"] / 2, mapa["y"] + mapa["height"] / 2 + 110)
+        aba.locator(".cac-linha-casa", has_text="12").first.click()
+        aba.locator(".cac-outra-casa").click()
+        aba.locator(".cac-situacoes button[data-id='FECHADO']").click()
+        aba.locator(".cac-ficha-acoes").get_by_role("button", name="Salvar", exact=True).click()
+        _fila_vazia(aba)
+        assert aba.locator("#cac-mover").count() == 0  # unidade do mesmo número: fica no ponto da casa
+        aba.wait_for_timeout(1000)
+
+        # Segurar (no computador, botão direito) no ponto dos dois números ajusta o acrescentado.
+        x, y = _meio(aba.locator(".cac-casa span", has_text="12·F").first)
+        aba.mouse.click(x, y, button="right")
+        barra = aba.locator("#cac-mover")
+        barra.wait_for(timeout=4000)
+        assert "12·F" in barra.inner_text() and "Cancelar" in barra.inner_text()
+        dx, dy = _arrastar(aba, False, 60, 50, _equipe_registra(aba, client, base, "visita-meio-ajuste"))
+        assert dx > 40 and dy > 30
+        barra.locator("button", has_text="Salvar local").click()
+        barra.wait_for(state="detached")
+        assert E.query.one().acao == "MOVIDO" and C.query.one().complemento == "Fundos"
+        assert not erros, erros
+    finally:
+        contexto.close()
+
+
+def test_segurar_no_celular_mostra_o_numero_para_ajustar_com_o_dedo_na_tela(navegador, client, base):
+    _casa.entrar(client, _casa.agente("outra@example.test", "Outra Agente"))
+    cy, cx = _centro_do_quarteirao()
+    _casa.enviar(client, _casa.visita(base["a"], "novo-segurar00001", "FECHADO", "visita-segurar", numero="88",
+                                      lat=cy + 30 / 110_540, lng=cx))
+    contexto, aba, erros = _abrir_no_quarteirao(navegador, client, 19.5)
+    try:
+        x, y = _meio(aba.locator(".cac-casa span", has_text="88").first)
+        cdp = aba.context.new_cdp_session(aba)
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]})
+        # O Android manda contextmenu no toque longo; o Chromium sem tela não, então vai simulado.
+        aba.evaluate("""([x, y]) => document.elementFromPoint(x, y).dispatchEvent(
+            new PointerEvent('contextmenu', {bubbles: true, cancelable: true, clientX: x, clientY: y}))""", [x, y])
+        aba.locator(".cac-casa.movendo").wait_for(timeout=2000, state="attached")  # cresce antes de soltar
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        cdp.detach()
+        dx, dy = _arrastar(aba, True, 50, 40)
+        assert dx > 30 and dy > 20
+        assert aba.locator("#cac-mover button", has_text="Salvar local").is_enabled()
+        assert not erros, erros
+    finally:
+        contexto.close()
+
+
+def test_endereco_gravado_longe_volta_para_o_quarteirao_ao_ajustar(navegador, client, base):
+    """Os de 01/12, a mais de 500 m: ajustar já começa no centro do quarteirão, pronto para salvar."""
+    from extensions import db
+    from models.entomologia import EntomologiaImovelCampo as C
+
+    _casa.entrar(client, _casa.agente("outra@example.test", "Outra Agente"))
+    cy, cx = _centro_do_quarteirao()
+    _casa.enviar(client, _casa.visita(base["a"], "novo-distante0001", "FECHADO", "visita-distante", numero="99"))
+    C.query.one().latitude = cy - 517 / 110_540
+    db.session.commit()
+    _casa.servico.esquecer_base()
+    contexto, aba, erros = _abrir_no_quarteirao(navegador, client, 19.5, **COMPUTADOR)
+    try:
+        mapa = aba.locator("#cac-mapa").bounding_box()
+        _caixa(aba.locator(".cac-casa span", has_text="10").first)
+        aba.mouse.click(mapa["x"] + mapa["width"] / 2, mapa["y"] + mapa["height"] / 2 + 110)
+        aba.locator(".cac-linha-casa", has_text="99").first.click()
+        aba.locator("button", has_text="Ajustar local no mapa").click()
+        barra = aba.locator("#cac-mover")
+        barra.wait_for()
+        assert "estava longe e veio para o centro" in barra.inner_text()
+        dx, dy = _arrastar(aba, False, 60, 50)
+        assert dx > 40 and dy > 30
+        barra.locator("button", has_text="Salvar local").click()
+        barra.wait_for(state="detached")
+        db.session.expire_all()
+        assert abs(C.query.one().latitude - cy) * 110_540 < 60
         assert not erros, erros
     finally:
         contexto.close()

@@ -69,8 +69,13 @@ barra lateral do SFA. Tela própria, leve, pensada primeiro para o celular.
   Impede fechar alterações sem aviso, avisa sobre outra visita recebida com a ficha aberta,
   e mantém a ficha aberta se não consegue guardar a visita no aparelho. Dá para acrescentar imóvel que não está na lista:
   ele fica gravado em `entomologia_imovel_campo` e passa a fazer parte do mapa (base,
-  roteiros, contagens e relatório) para toda a equipe daí em diante, na posição do
-  aparelho quando houver (senão, no centro do quarteirão).
+  roteiros, contagens e relatório) para toda a equipe daí em diante. Ao salvar, o número
+  aparece no mapa para arrastar até o lugar certo ("Salvar local" ou "Deixar aqui"), e a
+  visita só é enviada depois disso. Ele começa na posição do aparelho se o 📍 estiver
+  ligado, recente (2 min), preciso (50 m) e a até 40 m do quarteirão; senão, no centro.
+  O servidor leva para o centro o imóvel novo que chegar fora do quarteirão e a mais
+  de 400 m do centro. "Outra casa neste nº" fica no ponto da casa de origem, sem essa
+  etapa.
 - **Ao vivo**: cada aparelho pergunta ao servidor a cada 8 s o que chegou depois
   do último registro que já tem; mapa, painel e placar se atualizam sozinhos.
 - **Jogo**: missão do dia, pontos (10 por imóvel, 15 por pendência recuperada,

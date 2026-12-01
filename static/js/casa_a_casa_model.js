@@ -451,7 +451,45 @@
     return '';
   }
 
+  // ---- local do imóvel acrescentado em campo
+  // Até 400 m do centro do quarteirão; dentro dele ou junto da borda sempre vale, porque há quarteirões
+  // com mais de 500 m do centro à ponta. Mesma regra do servidor (MOVER_ATE_M e BORDA_M).
+  const LOCAL_ATE_M = 400, BORDA_M = 40;
+  // O GPS só marca o imóvel novo quando é de agora, preciso e a pessoa está mesmo no quarteirão.
+  const GPS_NOVO = { idadeMs: 2 * 60 * 1000, precisaoM: 50 };
+  const M_POR_GRAU_LAT = 110540, mPorGrauLng = lat => 111320 * Math.cos(lat * Math.PI / 180);
+  function distanciaDoCentro(bloco, lat, lng) {
+    const [cx, cy] = bloco.c;
+    return Math.hypot((lng - cx) * mPorGrauLng(cy), (lat - cy) * M_POR_GRAU_LAT);
+  }
+  // Metros do ponto até o quarteirão; dentro dele, zero.
+  function distanciaDoBloco(bloco, lat, lng) {
+    const escala = mPorGrauLng(lat);
+    let menor = Infinity;
+    for (const poligono of bloco.g) {
+      let dentro = false;
+      const anel = poligono[0].map(([x, y]) => [(x - lng) * escala, (y - lat) * M_POR_GRAU_LAT]);
+      for (let i = 0, j = anel.length - 1; i < anel.length; j = i, i += 1) {
+        const [ax, ay] = anel[j], [bx, by] = anel[i], dx = bx - ax, dy = by - ay;
+        if ((ay > 0) !== (by > 0) && ax + (0 - ay) * dx / dy > 0) dentro = !dentro;
+        const comprimento = dx * dx + dy * dy;
+        const t = comprimento ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / comprimento)) : 0;
+        menor = Math.min(menor, Math.hypot(ax + t * dx, ay + t * dy));
+      }
+      if (dentro) return 0;
+    }
+    return menor;
+  }
+  const longeDoBloco = (bloco, lat, lng) => distanciaDoCentro(bloco, lat, lng) > LOCAL_ATE_M && distanciaDoBloco(bloco, lat, lng) > BORDA_M;
+  // Onde nasce o imóvel novo: [lat, lng] do GPS quando ele serve; senão, o centro do quarteirão.
+  function localDoImovelNovo(bloco, gps, agora) {
+    const serve = gps && agora - gps.em <= GPS_NOVO.idadeMs && gps.precisao <= GPS_NOVO.precisaoM
+      && distanciaDoBloco(bloco, gps.lat, gps.lng) <= BORDA_M;
+    return serve ? [gps.lat, gps.lng] : [bloco.c[1], bloco.c[0]];
+  }
+
   const api = {
+    distanciaDoBloco, longeDoBloco, localDoImovelNovo,
     siglaDoComplemento, rotuloDaCasa, juntarExtras, casasParecidas, proximoComplemento,
     SITUACOES, OPCOES, OCULTAS, CONTROLES, PRODUTOS, PARTES, NOME_PARTE, POR_ID, INSPECIONADO, PENDENCIA, LARVA, BLOCOS, XP, NIVEIS, RECENTE_DIAS,
     dia, diasEntre, diasDeTrabalho, planosDoDia, agendaDoDia, geometriaDoBloco, noL, casasDoL, linhaDaDivisao, paginasDoRoteiro, uuid, maisRecente, juntarVisitas, historicoDoImovel, planoAberto, progresso, estadoDoBloco, corDaCasa,

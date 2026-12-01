@@ -1052,12 +1052,16 @@ def registrar_visitas(itens, usuario, hoje: date) -> dict:
         if not dados["atividade"]:
             plano = _plano_aberto(dados["bloco"], dados["data_visita"], usuario.id)
             dados["atividade"] = plano.atividade if plano else None
+        imovel_novo = (dados["imovel"].startswith("novo-") and dados["logradouro"] and dados["numero"]
+                       and C.query.filter_by(imovel=dados["imovel"]).first() is None)
+        bloco = blocos[dados["bloco"]]
+        if imovel_novo and _longe_do_bloco(bloco, dados["latitude"], dados["longitude"]):
+            # Posição de outro lugar (GPS do escritório, por exemplo): a visita vale e o imóvel fica no quarteirão.
+            dados["latitude"], dados["longitude"] = bloco["c"][1], bloco["c"][0]
         db.session.add(V(**dados, recuperacao=recuperacao, agente_id=usuario.id, agente=nome))
         novas += 1
         # Imóvel que faltava na base: entra no mapa da equipe a partir de agora.
-        if (dados["imovel"].startswith("novo-") and dados["logradouro"] and dados["numero"]
-                and C.query.filter_by(imovel=dados["imovel"]).first() is None):
-            bloco = blocos[dados["bloco"]]
+        if imovel_novo:
             db.session.add(C(imovel=dados["imovel"], bloco=dados["bloco"], setor=dados["setor"],
                              quarteirao=dados["quarteirao"], logradouro=dados["logradouro"],
                              numero=dados["numero"], complemento=dados["complemento"],
@@ -1079,10 +1083,25 @@ def registrar_visitas(itens, usuario, hoje: date) -> dict:
 # Imóveis acrescentados em campo: ajuste do local, exclusão e histórico
 # ---------------------------------------------------------------------------
 
-# O local ajustado precisa ficar perto do quarteirão do imóvel (evita arrastar para outra quadra).
+# O local precisa ficar perto do quarteirão do imóvel, ao acrescentar e ao ajustar (evita cair em outra
+# quadra): até 400 m do centro. Dentro do quarteirão ou junto da borda sempre vale, porque há quarteirões
+# com mais de 500 m do centro à ponta. Mesma regra de longeDoBloco em static/js/casa_a_casa_model.js.
 MOVER_ATE_M = 400
+BORDA_M = 40
 ACOES_IMOVEL_CAMPO = {"ADICIONADO": "Adicionado", "MOVIDO": "Local ajustado", "EXCLUIDO": "Excluído",
                       "RESTAURADO": "Restaurado"}
+
+
+def _longe_do_bloco(bloco: dict, lat, lng) -> bool:
+    if lat is None or lng is None:
+        return False
+    from services.entomologia_cnefe import inside
+
+    cx, cy = bloco["c"]
+    if math.hypot((lng - cx) * 111_320 * math.cos(math.radians(cy)), (lat - cy) * 110_540) <= MOVER_ATE_M:
+        return False
+    return (not inside((lng, lat), {"type": "MultiPolygon", "coordinates": bloco["g"]})
+            and min(_distancia_m(lng, lat, poligono[0]) for poligono in bloco["g"]) > BORDA_M)
 
 
 def _imovel_campo(imovel):
@@ -1112,11 +1131,8 @@ def mover_imovel_campo(imovel, lat, lng, usuario) -> dict:
     if lat is None or lng is None:
         raise ValueError("Local inválido.")
     bloco = indice()["blocos"].get(linha.bloco)
-    if bloco:
-        cx, cy = bloco["c"]
-        distancia = math.hypot((lng - cx) * 111_320 * math.cos(math.radians(cy)), (lat - cy) * 110_540)
-        if distancia > MOVER_ATE_M:
-            raise ValueError(f"O novo local fica longe demais do quarteirão {bloco['n']}. Arraste para perto dele.")
+    if bloco and _longe_do_bloco(bloco, lat, lng):
+        raise ValueError(f"O novo local fica longe demais do quarteirão {bloco['n']}. Arraste para perto dele.")
     de = [linha.latitude, linha.longitude]
     linha.latitude, linha.longitude = round(lat, 7), round(lng, 7)
     _evento_do_imovel(linha.imovel, "MOVIDO", usuario, {"de": de, "para": [linha.latitude, linha.longitude]})
