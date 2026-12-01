@@ -243,7 +243,7 @@ def test_plano_recupera_csrf_json_com_token_atualizado(client, base, app):
     dados = {'acao': 'planejar', 'blocos': [base['a']], 'responsavel_id': ana.id,
              'esperado': [{'b': base['a']}]}
     pagina = client.get(RAIZ, **HTTPS).get_data(as_text=True)
-    assert 'casa_a_casa.js?v=20261201-local' in pagina
+    assert 'casa_a_casa.js?v=20261201-agenda' in pagina
     rejeitada = client.post(RAIZ + '/plano', json=dados,
                            headers={'Accept': 'application/json', 'X-CSRFToken': 'vencido'}, **HTTPS)
     assert rejeitada.status_code == 400 and rejeitada.is_json
@@ -1160,3 +1160,185 @@ def test_mover_aceita_a_ponta_do_quarteirao_grande(client, base):
                            json={'imovel': 'novo-ponta000001', 'lat': ponta[1], 'lng': ponta[0]}, **HTTPS)
     assert resposta.status_code == 200
     assert Campo.query.one().latitude == pytest.approx(ponta[1], abs=1e-6)
+
+
+# ---------------------------------------------------------------------------
+# Agenda: criar e mudar agendamentos, atrasados e planos abertos por registro
+# ---------------------------------------------------------------------------
+
+def agendamento(bloco, dias, quem=None, **extra):
+    """Agendamento gravado direto no banco: os atrasados não se criam mais pela tela."""
+    dados = servico.indice()['blocos'][bloco]
+    linha = Plano(**{'bloco': bloco, 'setor': dados['s'], 'quarteirao': dados['n'], 'data': hoje_local() + timedelta(days=dias),
+                     'parte': '', 'responsavel_id': quem.id if quem else None, 'responsavel': quem.name if quem else None,
+                     'criado_por': 'Escritório', 'atividade': 'VI_ROTINA', **extra})
+    db.session.add(linha)
+    db.session.commit()
+    return linha
+
+
+def conferencia(client, *pares):
+    """O que a tela mostra de cada (quarteirão, dia), como ela envia ao salvar."""
+    planos = client.get(RAIZ + '/estado', **HTTPS).json['planos']
+    dias = {}
+    for bloco, dia in pares:
+        linhas = [{k: p[k] for k in ('b', 'id', 'ri', 'c', 'v', 'pt')} for p in planos if p['b'] == bloco and p['d'] == dia]
+        dias.setdefault(dia, []).extend(linhas or [{'b': bloco}])
+    return [{'dia': dia, 'linhas': linhas} for dia, linhas in dias.items()]
+
+
+def agendar(client, dia, *itens, conferido=None, **extra):
+    """``itens``: ``(quarteirão, data de onde sai ou None)``."""
+    if conferido is None:
+        conferido = conferencia(client, *{(b, d) for b, de in itens for d in (dia, de) if d})
+    return client.post(RAIZ + '/plano', json={'acao': 'agendar', 'data': dia, 'itens': [{'b': b, 'de': de} for b, de in itens],
+                                              'conferencia': conferido, **extra}, **HTTPS)
+
+
+def em(dias):
+    return (hoje_local() + timedelta(days=dias)).isoformat()
+
+
+def do_bloco(client, bloco):
+    return [p for p in client.get(RAIZ + '/estado', **HTTPS).json['planos'] if p['b'] == bloco]
+
+
+def test_agendar_cria_e_muda_o_atrasado_de_data_trabalhador_e_atividade(client, base):
+    ana, bia = agente(), agente('bia@example.test', 'Bia')
+    entrar(client, ana)
+    agendamento(base['a'], -33, bia)
+    # Um lote mistura o atrasado, que muda de data, e um novo.
+    salvo = agendar(client, em(2), (base['a'], em(-33)), (base['b'], None), responsavel_id=ana.id, atividade='ADL')
+    assert salvo.status_code == 200 and salvo.json['feitos'] == 2
+    assert {(p.bloco, p.data.isoformat(), p.responsavel, p.atividade) for p in Plano.query.all()} == {
+        (base['a'], em(2), ana.name, 'ADL'), (base['b'], em(2), ana.name, 'ADL')}
+    # Mudar só o dia mantém o trabalhador e a atividade de cada um.
+    Plano.query.filter_by(bloco=base['b']).one().responsavel_id = bia.id
+    Plano.query.filter_by(bloco=base['b']).one().responsavel = bia.name
+    db.session.commit()
+    assert agendar(client, em(5), (base['a'], em(2)), (base['b'], em(2)), manter_responsavel=True).status_code == 200
+    assert {(p.bloco, p.data.isoformat(), p.responsavel, p.atividade) for p in Plano.query.all()} == {
+        (base['a'], em(5), ana.name, 'ADL'), (base['b'], em(5), bia.name, 'ADL')}
+    registro = SfaAuditoria.query.filter_by(funcao='casa_a_casa_agendar').order_by(SfaAuditoria.id.desc()).first()
+    assert em(2) in registro.detalhes_json and em(5) in registro.detalhes_json
+
+
+def test_agendar_e_tudo_ou_nada(client, base):
+    ana = agente()
+    entrar(client, ana)
+    agendamento(base['a'], 1, ana)
+    agendamento(base['b'], 1, ana)
+    agendamento(base['b'], 4, ana)
+    antes = sorted((p.bloco, p.data) for p in Plano.query.all())
+    ocupado = agendar(client, em(4), (base['a'], em(1)), (base['b'], em(1)), responsavel_id=ana.id)
+    assert ocupado.status_code == 409 and 'já tem outro agendamento' in ocupado.json['erro']
+    for dia in (em(-1), em(61)):
+        assert agendar(client, dia, (base['a'], em(1)), responsavel_id=ana.id).status_code == 400
+        assert agendar(client, dia, (base['a'], None), responsavel_id=ana.id).status_code == 400
+    assert agendar(client, em(2), (base['a'], em(1)), responsavel_id=999999).status_code == 400
+    assert agendar(client, em(2), (base['a'], em(1)), (base['a'], None), responsavel_id=ana.id).status_code == 400
+    assert agendar(client, em(2), responsavel_id=ana.id).status_code == 400
+    assert sorted((p.bloco, p.data) for p in Plano.query.all()) == antes
+
+
+def test_agendar_confere_origem_e_destino_antes_de_gravar(client, base):
+    ana, bia = agente(), agente('bia@example.test', 'Bia')
+    entrar(client, ana)
+    agendamento(base['a'], 1, ana)
+    visto = conferencia(client, (base['a'], em(1)), (base['a'], em(3)))
+    # Sem conferir os dois dias, nada é gravado.
+    for falta in ([], visto[:1], visto[1:], 'x', [{'dia': em(1)}], [{'dia': em(1), 'linhas': ['x']}]):
+        assert agendar(client, em(3), (base['a'], em(1)), conferido=falta, responsavel_id=bia.id).status_code == 400
+    # Outra pessoa agenda o destino entre a tela e o salvar: o servidor recusa e mostra a agenda nova.
+    agendamento(base['a'], 3, bia)
+    conflito = agendar(client, em(3), (base['a'], em(1)), conferido=visto, responsavel_id=bia.id)
+    assert conflito.status_code == 409 and Plano.query.filter_by(responsavel_id=ana.id).one().data.isoformat() == em(1)
+
+
+def test_quem_ja_comecou_troca_de_trabalhador_mas_nao_de_data(client, base):
+    ana, bia = agente(), agente('bia@example.test', 'Bia')
+    entrar(client, ana)
+    agendamento(base['a'], -10, ana)
+    enviar(client, visita(base['a']))
+    assert do_bloco(client, base['a'])[0]['nv'] == 1
+    recusa = agendar(client, em(1), (base['a'], em(-10)), responsavel_id=bia.id)
+    assert recusa.status_code == 400 and 'já começou' in recusa.json['erro']
+    assert planejar(client, 'remover', [base['a']], data=em(-10)).json['feitos'] == 0
+    # Na mesma data, mesmo passada, a troca de trabalhador vale.
+    assert agendar(client, em(-10), (base['a'], em(-10)), responsavel_id=bia.id).status_code == 200
+    plano = Plano.query.one()
+    assert (plano.data.isoformat(), plano.responsavel) == (em(-10), 'Bia')
+
+
+def test_dividido_muda_de_data_com_as_duas_partes_e_as_mesmas_pessoas(client, base):
+    ana, bia = agente(), agente('bia@example.test', 'Bia')
+    entrar(client, ana)
+    planejar(client, 'dividir', [base['a']], data=em(1), atividade='ADL',
+             divisao=[{'parte': 'NE', 'responsavel_id': ana.id}, {'parte': 'SO', 'responsavel_id': bia.id}])
+    assert agendar(client, em(3), (base['a'], em(1)), responsavel_id=ana.id, atividade='VI_ROTINA').status_code == 200
+    assert {(p.parte, p.data.isoformat(), p.responsavel, p.atividade) for p in Plano.query.all()} == {
+        ('NE', em(3), ana.name, 'VI_ROTINA'), ('SO', em(3), 'Bia', 'VI_ROTINA')}
+    # "Novo" num dia em que ele já está dividido também não desfaz a divisão.
+    assert agendar(client, em(3), (base['a'], None), responsavel_id=bia.id).status_code == 200
+    assert {p.responsavel for p in Plano.query.all()} == {ana.name, 'Bia'}
+
+
+def test_registro_em_endereco_excluido_nao_prende_o_quarteirao_na_agenda(client, base):
+    """Caso do 321 (01/12): um teste abriu o plano, o endereço foi excluído e nada tirava o quarteirão da agenda."""
+    ana = agente()
+    entrar(client, ana)
+    enviar(client, visita(base['a'], 'novo-teste000001', 'FECHADO', 'visita-teste', numero='Teste'))
+    aberto, = do_bloco(client, base['a'])
+    assert (aberto['nv'], aberto['au'], aberto['d'], aberto['r']) == (1, 1, em(0), ana.name)   # aberto por registro
+    assert planejar(client, 'remover', [base['a']]).json['feitos'] == 0
+
+    assert client.post(RAIZ + '/imoveis-campo/excluir', json={'imovel': 'novo-teste000001'}, **HTTPS).status_code == 200
+    aberto, = do_bloco(client, base['a'])
+    assert (aberto['nv'], aberto['au']) == (0, 1)
+    assert agendar(client, em(1), (base['a'], em(0)), responsavel_id=ana.id, atividade='ADL').status_code == 200
+    assert do_bloco(client, base['a'])[0]['au'] == 0        # agora foi agendado de verdade
+    assert planejar(client, 'remover', [base['a']], data=em(1)).json['feitos'] == 1
+    assert Plano.query.count() == 0 and Visita.query.count() == 1   # a visita continua guardada
+
+
+def test_visita_conta_so_para_o_agendamento_da_epoca_dela(client, base):
+    ana = agente()
+    entrar(client, ana)
+    agendamento(base['a'], -10, ana)
+    agendamento(base['a'], -5, ana)
+    agendamento(base['a'], 5, ana)
+    enviar(client, visita(base['a'], uuid='visita-antiga-1', data=em(-7)))
+    assert {p['d']: p['nv'] for p in do_bloco(client, base['a'])} == {em(-10): 1, em(-5): 0, em(5): 0}
+    # O de -5 não começou: pode mudar ou sair. O de -10 começou e fica.
+    assert agendar(client, em(2), (base['a'], em(-5)), responsavel_id=ana.id).status_code == 200
+    assert planejar(client, 'remover', [base['a']], data=em(-10)).json['feitos'] == 0
+    assert {p.data.isoformat() for p in Plano.query.all()} == {em(-10), em(2), em(5)}
+
+
+def test_atrasado_concluido_aparece_reabre_e_nao_conta_duas_vezes(client, base):
+    ana = agente()
+    entrar(client, ana)
+    agendamento(base['a'], -33, ana)
+    feito = planejar(client, 'concluir', [base['a']])
+    assert feito.json['feitos'] == 1 and [p['d'] for p in feito.json['planos'] if p['c']] == [em(-33)]
+    # Concluir de novo não cria outra conclusão, e a visita que chega depois não abre plano novo.
+    assert planejar(client, 'concluir', [base['a']]).json['feitos'] == 0
+    enviar(client, visita(base['a']))
+    assert Plano.query.count() == 1
+    assert planejar(client, 'reabrir', [base['a']]).json['feitos'] == 1
+    assert Plano.query.one().concluido_em is None
+
+
+def test_data_antiga_esquecida_nao_reaparece_depois_de_concluir_a_mais_nova(client, base):
+    ana = agente()
+    entrar(client, ana)
+    agendamento(base['a'], -20, ana)
+    agendamento(base['a'], -10, ana)
+    agendamento(base['a'], 5, ana)
+    assert planejar(client, 'concluir', [base['a']]).json['feitos'] == 1
+    depois = {p['d']: bool(p['c']) for p in do_bloco(client, base['a'])}
+    assert depois == {em(-10): True, em(5): False}      # a de -20 foi superada; a futura continua
+    assert Plano.query.count() == 3                     # nada é apagado do histórico
+    # Reaberta a mais nova, a antiga volta a ser mostrada.
+    assert planejar(client, 'reabrir', [base['a']]).json['feitos'] == 1
+    assert {p['d'] for p in do_bloco(client, base['a'])} == {em(-20), em(-10), em(5)}

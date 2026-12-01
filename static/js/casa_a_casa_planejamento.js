@@ -1,18 +1,17 @@
-/* Planejamento de campo: selecionar, conferir e só então salvar. */
+/* Agenda do campo: o que já aconteceu, o que é de agora e o que está por vir. Criar e mudar usam a mesma
+   janela, que mostra como está e como vai ficar; nada muda antes de salvar. */
 (function (root) {
   'use strict';
   root.CasaACasaPlanejamento = function (ui) {
-    const { S, cfg, h, casasDe, dataBr, somarDias, corDoAgente, desenhar, desenharPainel,
-      selecionarBloco, aplicarSelecao, reagendarBloco, removerDoPlano, irParaBloco, imprimir,
+    const { S, cfg, h, casasDe, dataBr, somarDias, corDoAgente, emAberto, desenhar, desenharPainel,
+      selecionarBloco, comecarEscolha, terminarEscolha, mudarPlano, concluirBloco, removerDoPlano, irParaBloco, imprimir,
       dividirBloco, juntarBloco, incluirTrabalhador, nomeDaParte, nomeDaAtividade, fotografiaPlano } = ui;
     const M = root.CasaACasaModel;
     const nomeDia = dia => new Intl.DateTimeFormat('pt-BR', { weekday: 'short', timeZone: 'UTC' }).format(new Date(dia + 'T12:00:00Z'));
     const pessoas = () => (cfg.equipe || []).concat([{ id: null, nome: 'Sem responsável' }]);
-    const escolherDia = dia => { if (!S.salvandoPlano) { S.diaPlano = dia; desenhar(); } };
     const total = blocos => blocos.reduce((n, b) => n + casasDe(b).length, 0);
     const qtd = (n, um, varios) => `${n} ${n === 1 ? um : varios}`;
     const ver = bloco => { S.blocoAtivo = bloco; S.aba = 'quarteirao'; desenhar(); irParaBloco(bloco); };
-    const quemNoDia = (b, dia) => M.planosDoDia(b, dia).map(p => (p.r || 'Sem responsável') + (p.pt ? ' (' + p.pt + ')' : '')).join(' / ');
 
     // Uma única janela de conferência, independente das atualizações ao vivo do painel.
     function abrirDivisao(b, dia, plano, origem) {
@@ -146,113 +145,336 @@
           h('tbody', {}, pessoas().map(p => h('tr', {}, h('th', { scope: 'row' }, p.nome), dias.map((d, i) => {
             const grupo = agendas[i].find(g => g.id === p.id);
             return h('td', {}, h('button', { type: 'button', disabled: S.salvandoPlano, 'aria-label': `${p.nome}, ${dataBr(d)}: ${grupo ? grupo.blocos.length : 0} quarteirões, ${grupo ? grupo.imoveis : 0} imóveis`,
-              onclick: () => { S.responsavelPlano = p.id; escolherDia(d); } }, grupo ? grupo.blocos.length + ' q' : '—', h('small', {}, grupo ? grupo.imoveis + ' im.' : 'Livre')));
+              onclick: () => { S.agendaPessoa = String(p.id); S.agendaMomento = d === S.hoje ? 'hoje' : 'porvir'; desenharPainel(); } }, grupo ? grupo.blocos.length + ' q' : '—', h('small', {}, grupo ? grupo.imoveis + ' im.' : 'Livre')));
           })))))));
     }
 
-    function painel() {
-      const dia = S.diaPlano || S.hoje;
-      const grupos = M.agendaDoDia(S.blocos, dia);
-      const doDia = Array.from(new Set(grupos.flatMap(g => g.blocos)));
-      const selecionados = S.blocos.filter(b => S.selecionados.has(b.id));
-      const quem = pessoas().find(p => p.id === (S.responsavelPlano || null)) || pessoas().at(-1);
-      const campoData = h('input', { type: 'date', min: S.hoje, max: somarDias(S.hoje, 60), value: dia, disabled: S.salvandoPlano, 'aria-label': 'Data de trabalho' });
-      campoData.addEventListener('change', () => { if (campoData.value >= S.hoje && campoData.value <= somarDias(S.hoje, 60)) escolherDia(campoData.value); });
-      const dias = Array.from(new Set([S.hoje, somarDias(S.hoje, 1), ...M.diasDeTrabalho(S.hoje)])).sort();
-      const trabalhador = h('div', { class: 'cac-agentes', role: 'radiogroup', 'aria-label': 'Trabalhador responsável' }, pessoas().map(p => {
-        const grupo = grupos.find(g => g.id === p.id);
-        return h('button', { type: 'button', role: 'radio', 'aria-checked': String(quem.id === p.id), disabled: S.salvandoPlano, style: `--agente:${corDoAgente(p.id)}`, onclick: () => { S.responsavelPlano = p.id; desenharPainel(); } },
-          h('i', { 'aria-hidden': 'true' }), h('span', {}, p.nome, h('small', {}, `${qtd(grupo ? grupo.blocos.length : 0, 'quarteirão', 'quarteirões')} · ${qtd(grupo ? grupo.imoveis : 0, 'imóvel', 'imóveis')}`)));
-      }));
-      // O que será feito nos quarteirões salvos: ADL, visita a imóveis ou controle de criadouro (rotina ou pendência).
-      const atividade = h('div', { class: 'cac-atividades', role: 'radiogroup', 'aria-label': 'Atividade' },
-        Object.entries(cfg.atividades || {}).map(([id, nome]) => h('button', { type: 'button', role: 'radio', 'aria-checked': String(S.atividadePlano === id), disabled: S.salvandoPlano,
-          onclick: () => { S.atividadePlano = id; desenharPainel(); } }, nome)));
-      const listar = h('div', { class: 'cac-catalogo', 'aria-label': 'Quarteirões disponíveis' });
+    // ---------------------------------------------------------------- agenda
+    const MOMENTOS = [['feitos', '✓', 'Feitos'], ['atrasados', '⚠', 'Atrasados'], ['hoje', '●', 'Hoje'], ['porvir', '📅', 'Por vir']];
+    const COR_DO_MOMENTO = { feitos: 'concluido', atrasados: 'atrasado', hoje: 'planejado', porvir: 'agendado' };
+    const chave = item => item.bloco.id + '|' + item.dia;
+    const diaCurto = d => (d === S.hoje ? 'hoje' : d === somarDias(S.hoje, 1) ? 'amanhã' : `${nomeDia(d)} ${dataBr(d)}`);
+    const diaLongo = d => `${nomeDia(d)} ${dataBr(d)}${d.slice(0, 4) !== S.hoje.slice(0, 4) ? '/' + d.slice(0, 4) : ''}${d === S.hoje ? ' (hoje)' : d === somarDias(S.hoje, 1) ? ' (amanhã)' : ''}`;
+    const quemDe = item => item.planos.map(p => (p.r || 'Sem responsável') + (p.pt ? ` (${nomeDaParte(p.pt)})` : '')).join(' e ');
+    const atividadeDe = item => (item.planos[0].at ? nomeDaAtividade(item.planos[0].at) : '');
+    const daPessoa = item => S.agendaPessoa === 'todos' || item.planos.some(p => String(p.ri || null) === S.agendaPessoa);
+    const imoveisDe = item => {
+      const casas = casasDe(item.bloco);
+      if (!item.dividido || S.agendaPessoa === 'todos') return casas.length;
+      return item.planos.filter(p => String(p.ri || null) === S.agendaPessoa).reduce((n, p) => n + M.casasDoL(item.bloco, casas, p.pt).length, 0);
+    };
+    const todos = () => S.blocos.filter(b => b.planos.length).flatMap(b => M.agendamentos(b, S.hoje));
+
+    function situacaoEscrita(item) {
+      const dias = M.diasEntre(item.dia, S.hoje);
+      if (item.concluido) return `Concluído em ${dataBr(item.quando)}`;
+      if (item.parcial) return 'Uma parte concluída, falta a outra';
+      if (item.situacao === 'atrasado') return dias === 1 ? 'Atrasado desde ontem' : `Atrasado há ${dias} dias`;
+      if (item.situacao === 'andamento') return item.dia < S.hoje ? 'Começou e não terminou' : 'Em andamento';
+      if (item.situacao === 'planejado') return 'Para fazer hoje';
+      return dias === -1 ? 'É amanhã' : `Faltam ${-dias} dias`;
+    }
+
+    function imprimirDia(dia, opcoes) { S.diaPlano = dia; imprimir(opcoes); }
+
+    // Um agendamento, igual na agenda e no quarteirão: o que é, de quem, em que pé está e o que dá para fazer.
+    function cartao(item, noQuarteirao) {
+      const b = item.bloco, cores = M.BLOCOS[item.situacao], p = item.planos[0];
+      const fechado = item.concluido || item.parcial;
+      const ocupado = S.salvandoPlano || !navigator.onLine;
+      const acao = (rotulo, onclick, classe, extra) => h('button', { type: 'button', class: classe || null, disabled: ocupado, onclick, ...extra }, rotulo);
+      const atual = emAberto(b) && b.estado.plano && b.estado.plano.d === item.dia;
+      const texto = [
+        h('strong', {}, noQuarteirao ? diaLongo(item.dia) : `Quarteirão ${b.n}`, noQuarteirao ? null : h('small', {}, ` · SC ${b.s}`)),
+        h('span', { class: 'cac-ag-selo' }, situacaoEscrita(item)),
+        h('span', { class: 'cac-ag-quem' }, item.planos.map(x => h('i', { class: 'cac-agente-cor', style: `background:${corDoAgente(x.ri)}`, 'aria-hidden': 'true' })), quemDe(item)),
+        h('small', {}, [item.concluido && item.quando !== item.dia && !noQuarteirao ? 'estava para ' + dataBr(item.dia) : '',
+          qtd(imoveisDe(item), 'imóvel', 'imóveis'), atividadeDe(item)].filter(Boolean).join(' · ')),
+      ];
+      const marcavel = !noQuarteirao && cfg.registra && !fechado && !item.comecou;
+      const marca = marcavel ? h('input', { type: 'checkbox', checked: S.marcados.has(chave(item)), disabled: S.salvandoPlano, 'aria-label': `Marcar quarteirão ${b.n} de ${dataBr(item.dia)}` }) : null;
+      if (marca) marca.addEventListener('change', () => { if (marca.checked) S.marcados.add(chave(item)); else S.marcados.delete(chave(item)); desenharPainel(); });
+      return h('article', { class: 'cac-ag', dataset: { chave: chave(item), situacao: item.situacao }, style: `--cor:${cores.borda};--fundo:${cores.fundo}` },
+        h('div', { class: 'cac-ag-topo' }, marca ? h('label', { class: 'cac-ag-marca' }, marca) : null,
+          noQuarteirao ? h('div', { class: 'cac-ag-texto' }, texto)
+            : h('button', { type: 'button', class: 'cac-ag-texto', onclick: () => ver(b) }, texto)),
+        item.emCampo && !fechado ? h('p', { class: 'cac-alerta-texto' }, item.comecou ? 'Ninguém agendou: foi aberto por um registro em campo.'
+          : 'Ninguém agendou: foi aberto por um registro cujo endereço foi excluído depois. Se não há trabalho a fazer, toque em ⋯ e em Retirar.') : null,
+        h('div', { class: 'cac-item-acoes' },
+          cfg.registra && !fechado ? [
+            acao(item.comecou ? '✏️ Trocar trabalhador' : '✏️ Mudar', evento => abrirAgendamento([{ id: b.id, de: item.dia }], evento.currentTarget), 'cac-ag-mudar', { 'aria-haspopup': 'dialog' }),
+            item.dia >= S.hoje ? acao(item.dividido ? 'Ajustar divisão' : 'Dividir', evento => abrirDivisao(b, item.dia, p, evento.currentTarget), null, { 'aria-haspopup': 'dialog' }) : null,
+            item.dividido ? acao('Reunir', () => {
+              if (window.confirm(`Reunir as duas partes do quarteirão ${b.n} em ${dataBr(item.dia)}? Todos os imóveis ficarão com ${p.r || 'Sem responsável'}.`)) juntarBloco(b, item.dia, p.ri || null);
+            }) : null] : null,
+          cfg.registra && !item.concluido && item.comecou && atual && !noQuarteirao ? h('button', { type: 'button', onclick: () => concluirBloco(b) }, '🏁 Concluir') : null,
+          h('button', { type: 'button', onclick: () => imprimirDia(item.dia, { bloco: b }) }, 'Roteiro A4'),
+          cfg.registra && !fechado && !item.comecou ? acao('Retirar', () => removerDoPlano(b, item.dia), 'cac-ag-retirar') : null),
+        cfg.registra && item.comecou && !fechado ? h('p', { class: 'cac-nota' }, 'Já começou: a data não muda, para não perder o que foi feito. Conclua para encerrar.') : null);
+    }
+
+    // ---------------------------------------------------------------- agendar ou mudar (uma janela só)
+    const agendarEscolhidos = origem => abrirAgendamento(S.blocos.filter(b => S.selecionados.has(b.id)).map(b => ({ id: b.id })), origem);
+
+    function abrirAgendamento(alvos, origem) {
+      if (!alvos.length || S.salvandoPlano || document.getElementById('cac-agendar')) return;
+      const mudando = Boolean(alvos[0].de), varios = alvos.length > 1;
+      const primeiro = S.porId.get(alvos[0].id);
+      const unico = mudando && !varios && primeiro ? M.agendamentos(primeiro, S.hoje).find(i => i.dia === alvos[0].de) : null;
+      if (!primeiro || (mudando && !varios && !unico)) return;
+      const travada = Boolean(unico && unico.comecou), dividido = Boolean(unico && unico.dividido);
+      const p0 = unico && unico.planos[0];
+      let dia = unico ? (travada || unico.dia >= S.hoje ? unico.dia : S.hoje) : (S.diaAgenda && S.diaAgenda >= S.hoje ? S.diaAgenda : S.hoje);
+      // No novo, o trabalhador é sempre uma escolha: antes vinha marcado quem estava usando o aparelho.
+      let quem = unico ? (p0.ri || null) : mudando ? 'manter' : S.responsavelPlano;
+      let atividade = unico ? (p0.at || '') : mudando ? '' : S.atividadePlano;
+      let mover = true, enviando = false, erroSalvo = '', proposta = null;
+
+      const corpo = h('div', { class: 'cac-agendar-corpo' });
+      const resumo = h('div', { class: 'cac-agendar-resumo', 'aria-live': 'polite' });
+      const erro = h('p', { class: 'cac-alerta-texto', role: 'alert' });
+      const salvar = h('button', { type: 'button', class: 'cac-botao forte', onclick: enviar }, 'Salvar');
+      const fechar = () => { if (!enviando) dialogo.close(); };
+      const voltar = h('button', { type: 'button', class: 'cac-botao', onclick: fechar }, 'Voltar sem salvar');
+      const fecharTopo = h('button', { type: 'button', class: 'cac-icone', 'aria-label': 'Fechar sem salvar', onclick: fechar }, '×');
+      const titulo = varios ? (mudando ? `Mudar ${alvos.length} agendamentos` : `Agendar ${alvos.length} quarteirões`)
+        : `${mudando ? 'Mudar agendamento' : 'Agendar'} · Quarteirão ${primeiro.n}`;
+      const subtitulo = varios ? alvos.slice(0, 12).map(a => 'Q ' + ((S.porId.get(a.id) || {}).n || '?')).join(', ') + (alvos.length > 12 ? ` e mais ${alvos.length - 12}` : '')
+        : `SC ${primeiro.s} · ${qtd(casasDe(primeiro).length, 'imóvel', 'imóveis')}`;
+      const dialogo = h('dialog', { id: 'cac-agendar', class: 'cac-divisao-dialogo cac-agendar', 'aria-labelledby': 'cac-agendar-titulo' },
+        h('header', { class: 'cac-divisao-topo' }, h('div', {}, h('h2', { id: 'cac-agendar-titulo' }, titulo), h('p', {}, subtitulo)), fecharTopo),
+        corpo, h('footer', { class: 'cac-agendar-rodape' }, resumo, erro, h('div', {}, voltar, salvar)));
+
+      const opcao = (marcada, escolher, conteudo, foco, estilo) => h('button', { type: 'button', role: 'radio', 'aria-checked': String(marcada), disabled: enviando,
+        style: estilo || null, dataset: { foco }, onclick: () => { escolher(); erroSalvo = ''; atualizar(); } }, conteudo);
+      const quadro = (nome, ...filhos) => h('section', {}, h('h3', {}, nome), ...filhos);
+
+      function quadroDoDia() {
+        if (travada) {
+          return quadro('1. Dia', h('p', { class: 'cac-nota' }, `Continua em ${diaLongo(dia)}. Este quarteirão já começou, e mudar a data faria a contagem recomeçar. Para voltar outro dia, conclua e agende de novo.`));
+        }
+        const dias = Array.from(new Set([S.hoje, somarDias(S.hoje, 1), ...M.diasDeTrabalho(S.hoje, 6)])).sort();
+        const limite = somarDias(S.hoje, 60);
+        const campo = h('input', { type: 'date', min: S.hoje, max: limite, value: dia >= S.hoje ? dia : '', disabled: enviando, 'aria-label': 'Outra data', dataset: { foco: 'data' } });
+        campo.addEventListener('change', () => { if (campo.value >= S.hoje && campo.value <= limite) { dia = campo.value; erroSalvo = ''; atualizar(); } });
+        return quadro('1. Dia', h('div', { class: 'cac-dias', role: 'radiogroup', 'aria-label': 'Dia do trabalho' }, dias.map(d => {
+          const n = new Set(M.agendaDoDia(S.blocos, d).flatMap(g => g.blocos)).size;
+          return opcao(d === dia, () => { dia = d; }, [h('strong', {}, d === S.hoje ? 'Hoje' : d === somarDias(S.hoje, 1) ? 'Amanhã' : nomeDia(d)),
+            h('span', {}, dataBr(d)), h('small', {}, n ? qtd(n, 'quarteirão', 'quarteirões') : 'Livre')], 'dia' + d);
+        })), h('label', { class: 'cac-campo' }, 'Outra data (até 60 dias, inclui fim de semana)', campo));
+      }
+
+      function quadroDeQuem() {
+        if (dividido) return quadro('2. Trabalhador', h('p', { class: 'cac-nota' }, `Dividido: ${quemDe(unico)}. Para trocar quem faz cada parte, use “Ajustar divisão”.`));
+        const carga = M.agendaDoDia(S.blocos, dia);
+        const lista = (mudando && varios ? [{ id: 'manter', nome: 'Manter o de cada um' }] : []).concat(pessoas());
+        return quadro('2. Trabalhador', h('div', { class: 'cac-agentes', role: 'radiogroup', 'aria-label': 'Trabalhador' }, lista.map(p => {
+          const grupo = carga.find(g => g.id === p.id);
+          const legenda = p.id === 'manter' ? 'Não troca ninguém' : grupo ? `${qtd(grupo.imoveis, 'imóvel', 'imóveis')} ${diaCurto(dia)}` : `Livre ${diaCurto(dia)}`;
+          return opcao(quem === p.id, () => { quem = p.id; }, [h('i', { 'aria-hidden': 'true' }), h('span', {}, p.nome, h('small', {}, legenda))],
+            'quem' + p.id, `--agente:${p.id === 'manter' ? '#0b6568' : corDoAgente(p.id)}`);
+        })));
+      }
+
+      function quadroDaAtividade() {
+        const vazia = mudando && (varios || !p0.at) ? [['', varios ? 'Manter a de cada um' : 'Sem atividade definida']] : [];
+        return quadro('3. Atividade', h('div', { class: 'cac-atividades', role: 'radiogroup', 'aria-label': 'Atividade' },
+          vazia.concat(Object.entries(cfg.atividades || {})).map(([id, nome]) => opcao(atividade === id, () => { atividade = id; }, nome, 'at' + id))));
+      }
+
+      // Novo agendamento em quem já tem data: a pessoa decide se troca ou se acrescenta.
+      function quadroDeRepetidos(r) {
+        const repetidos = r.comData.filter(c => c.itens.length === 1);
+        if (!repetidos.length) return null;
+        return h('section', { class: 'cac-agendar-aviso' },
+          h('h3', {}, varios ? `${qtd(repetidos.length, 'quarteirão já tem', 'quarteirões já têm')} outra data` : 'Este quarteirão já tem outra data'),
+          h('p', {}, repetidos.slice(0, 8).map(c => `Q ${c.bloco.n}: ${diaLongo(c.itens[0].dia)}, ${quemDe(c.itens[0])}`).join(' · ') + (repetidos.length > 8 ? ` e mais ${repetidos.length - 8}` : '')),
+          h('div', { class: 'cac-atividades', role: 'radiogroup', 'aria-label': 'O que fazer com a data que já existe' },
+            opcao(mover, () => { mover = true; }, `Trocar por ${diaCurto(dia)}`, 'mover'),
+            opcao(!mover, () => { mover = false; }, 'Manter e acrescentar esta', 'somar')));
+      }
+
+      function atualizar() {
+        const ativo = document.activeElement;
+        const foco = ativo && corpo.contains(ativo) ? ativo.dataset.foco : '';
+        const rolagem = corpo.scrollTop;
+        const lista = alvos.map(a => ({ bloco: S.porId.get(a.id), de: a.de })).filter(a => a.bloco);
+        const r = M.prepararAgendamento(lista, dia, S.hoje, mover);
+        // A conferência leva o que está na tela agora: se a agenda mudar no meio, o servidor recusa e avisa.
+        const porDia = new Map();
+        const incluir = (d, b) => { if (!porDia.has(d)) porDia.set(d, new Set()); porDia.get(d).add(b); };
+        for (const { bloco, de } of r.prontos) { incluir(dia, bloco); if (de && de !== dia) incluir(de, bloco); }
+        proposta = { prontos: r.prontos, conferencia: Array.from(porDia, ([d, blocos]) => ({ dia: d, linhas: fotografiaPlano(Array.from(blocos), d) })) };
+
+        corpo.replaceChildren(...[quadroDeRepetidos(r), quadroDoDia(), quadroDeQuem(), quadroDaAtividade()].filter(Boolean));
+        corpo.scrollTop = rolagem;
+        if (foco) Array.from(corpo.querySelectorAll('[data-foco]')).find(no => no.dataset.foco === foco)?.focus({ preventScroll: true });
+
+        const pessoa = pessoas().find(p => p.id === quem);
+        const nome = quem === 'manter' ? 'mesmos trabalhadores' : quem === undefined ? 'falta escolher o trabalhador' : pessoa ? pessoa.nome : (p0 && p0.r) || 'Sem responsável';
+        const depois = [diaLongo(dia), dividido ? quemDe(unico) : nome, atividade ? nomeDaAtividade(atividade) : ''].filter(Boolean).join(' · ');
+        const igual = Boolean(unico) && dia === unico.dia && (dividido || quem === (p0.ri || null)) && atividade === (p0.at || '');
+        const numeros = blocos => blocos.map(b => 'Q ' + b.n).join(', ');
+        const avisos = [
+          r.jaNoDia.length ? `${numeros(r.jaNoDia)}: já ${r.jaNoDia.length === 1 ? 'está' : 'estão'} nesse dia. Muda só o trabalhador e a atividade.` : '',
+          r.emCurso.length ? `${numeros(r.emCurso)}: em andamento. Na nova data, a contagem recomeça.` : '',
+          r.variasDatas.length ? `${numeros(r.variasDatas)}: já tem mais de uma data, e elas continuam. Retire da agenda a que não valer mais.` : '',
+          r.divididos.length && !dividido ? `${numeros(r.divididos)}: dividido entre duas pessoas, que continuam as mesmas.` : '',
+          ...r.fora.map(x => `Q ${x.bloco.n} fica de fora: ${x.motivo}.`),
+        ].filter(Boolean);
+        resumo.replaceChildren(...[
+          unico ? h('p', { class: 'cac-agendar-antes' }, h('b', {}, 'Está: '), [diaLongo(unico.dia), quemDe(unico), atividadeDe(unico)].filter(Boolean).join(' · ')) : null,
+          h('p', { class: 'cac-agendar-depois' }, unico ? 'Vai ficar: ' : '',
+            varios ? `${qtd(r.prontos.length, 'quarteirão', 'quarteirões')}, ${qtd(total(r.prontos.map(x => x.bloco)), 'imóvel', 'imóveis')} → ` : '', depois),
+          ...avisos.map(texto => h('p', { class: 'cac-alerta-texto' }, texto)),
+        ].filter(Boolean));
+        erro.textContent = erroSalvo || (!navigator.onLine ? 'Conecte à internet para salvar.' : '');
+        salvar.disabled = enviando || S.salvandoPlano || !navigator.onLine || !r.prontos.length || quem === undefined || igual;
+        salvar.textContent = enviando ? 'Salvando…' : quem === undefined ? 'Escolha o trabalhador' : igual ? 'Nada mudou' : mudando ? 'Salvar mudança' : `Agendar para ${diaCurto(dia)}`;
+        voltar.disabled = fecharTopo.disabled = enviando;
+      }
+
+      async function enviar() {
+        if (enviando || salvar.disabled) return;
+        const { prontos, conferencia } = proposta;
+        enviando = true; erroSalvo = ''; atualizar();
+        const ok = await mudarPlano({ acao: 'agendar', data: dia, itens: prontos.map(x => ({ b: x.bloco.id, de: x.de })),
+          responsavel_id: quem === 'manter' ? null : quem, manter_responsavel: quem === 'manter', atividade, conferencia },
+        dados => (travada ? `Quarteirão ${prontos[0].bloco.n}: mudança salva ✔`
+          : `${varios ? qtd(dados.feitos, 'quarteirão', 'quarteirões') : 'Quarteirão ' + prontos[0].bloco.n}: ${mudando ? 'agora' : 'agendado'} para ${diaCurto(dia)} ✔`));
+        enviando = false;
+        if (!ok) { erroSalvo = S.erroPlano || 'Não deu para salvar. Confira a conexão e tente de novo.'; atualizar(); return; }
+        if (dia >= S.hoje) S.diaAgenda = dia;
+        if (!mudando) { S.responsavelPlano = quem; S.atividadePlano = atividade; }
+        // Mostra onde o agendamento ficou, mesmo que a lista estivesse filtrada por outra pessoa.
+        S.agendaMomento = dia < S.hoje ? 'atrasados' : dia === S.hoje ? 'hoje' : 'porvir';
+        if (S.agendaPessoa !== String(quem)) S.agendaPessoa = 'todos';
+        S.marcados.clear();
+        dialogo.close();
+        if (S.planejando) terminarEscolha(); else desenhar();
+      }
+
+      dialogo.addEventListener('cancel', evento => { if (enviando) evento.preventDefault(); });
+      dialogo.addEventListener('close', () => {
+        window.removeEventListener('online', atualizar); window.removeEventListener('offline', atualizar);
+        dialogo.remove(); if (origem && origem.isConnected) origem.focus();
+      });
+      window.addEventListener('online', atualizar); window.addEventListener('offline', atualizar);
+      atualizar(); document.body.append(dialogo); dialogo.showModal();
+      corpo.querySelector('[aria-checked="true"]')?.focus({ preventScroll: true });
+    }
+
+    // Dentro do quarteirão: a linha do tempo dele, do que já aconteceu ao que está por vir.
+    function doQuarteirao(b) {
+      const itens = M.agendamentos(b, S.hoje), ultimo = b.estado.ultimaData;
+      const feitos = itens.filter(i => i.concluido), abertos = itens.filter(i => !i.concluido);
+      const semConclusao = !feitos.length && ultimo ? h('p', { class: 'cac-nota' }, `Último trabalho registrado: ${dataBr(ultimo)}.`) : null;
+      const grupo = (nome, lista, nota) => (lista.length || nota ? [h('h4', { class: 'cac-ag-grupo' }, nome), nota || null, lista.map(i => cartao(i, true))] : null);
+      const conteudo = [
+        grupo('Já aconteceu', feitos, semConclusao),
+        grupo('Agora', abertos.filter(i => i.dia <= S.hoje)),
+        grupo('Por vir', abertos.filter(i => i.dia > S.hoje)),
+        !itens.length && !semConclusao ? h('p', { class: 'cac-vazio' }, 'Nenhum trabalho recente e nada agendado.') : null,
+        cfg.registra ? h('button', { type: 'button', class: 'cac-botao cac-mais', disabled: S.salvandoPlano || !navigator.onLine, 'aria-haspopup': 'dialog',
+          onclick: evento => abrirAgendamento([{ id: b.id }], evento.currentTarget) }, abertos.length ? '＋ Agendar outra data' : '＋ Agendar este quarteirão') : null,
+      ].flat(2);
+      // Na rua o foco são as casas: a linha do tempo fica recolhida, a um toque.
+      if (S.prefs.modo === 'rua') {
+        return h('details', { class: 'cac-cartao cac-ag-rua', open: S.agendaRua, ontoggle: evento => { S.agendaRua = evento.target.open; } },
+          h('summary', {}, `🗓️ Agendamentos${itens.length ? ` (${itens.length})` : ''}`), conteudo);
+      }
+      return h('section', { class: 'cac-cartao cac-ag-bloco' }, h('h3', {}, 'Agendamentos'), conteudo);
+    }
+
+    // Na missão de quem está na rua: o que vem nos próximos dias.
+    function meusProximos() {
+      const meu = cfg.usuario ? cfg.usuario.id : null;
+      const itens = meu ? todos().filter(i => i.momento === 'porvir' && i.planos.some(p => p.ri === meu)).sort((a, b) => a.dia.localeCompare(b.dia)).slice(0, 12) : [];
+      if (!itens.length) return null;
+      return h('section', { class: 'cac-cartao cac-ag-proximos' }, h('h3', {}, 'Por vir'), itens.map(i =>
+        h('button', { type: 'button', class: 'cac-selecionar', onclick: () => ver(i.bloco) }, h('span', {}, h('strong', {}, `${diaLongo(i.dia)} · Quarteirão ${i.bloco.n}`),
+          h('small', {}, [`SC ${i.bloco.s}`, qtd(casasDe(i.bloco).length, 'imóvel', 'imóveis'), atividadeDe(i)].filter(Boolean).join(' · '))))));
+    }
+
+    function painelDaEscolha() {
+      const escolhidos = S.blocos.filter(b => S.selecionados.has(b.id));
+      const listar = h('div', { class: 'cac-catalogo', 'aria-label': 'Quarteirões' });
       const busca = h('input', { type: 'search', value: S.buscaPlano, placeholder: 'Ex.: 216, Rua 12 ou Centro', 'aria-label': 'Buscar quarteirão, rua ou bairro' });
       const setor = h('select', { 'aria-label': 'Filtrar setor' }, h('option', { value: '' }, 'Todos os setores'),
         Array.from(new Set(S.blocos.map(b => b.s))).sort((a, b) => a.localeCompare(b, 'pt-BR', { numeric: true })).map(s => h('option', { value: s, selected: S.setorPlano === s }, 'SC ' + s)));
       function resultados() {
         const termo = S.buscaPlano.trim().toLocaleLowerCase('pt-BR');
-        const todos = S.blocos.filter(b => (!S.setorPlano || b.s === S.setorPlano) && (!termo || [b.n, b.s, b.d || '', ...b.casas.map(c => c.rua)].join(' ').toLocaleLowerCase('pt-BR').includes(termo)));
-        listar.replaceChildren(h('p', { class: 'cac-nota' }, `${todos.length} encontrados${todos.length > 60 ? ' · mostrando os primeiros 60; refine a busca' : ''}`), ...todos.slice(0, 60).map(b => {
-          const p = b.planos.find(p => p.d === dia);
-          const outros = b.planos.filter(p => !p.c && p.d !== dia);
-          return h('button', { type: 'button', class: 'cac-selecionar', disabled: S.salvandoPlano || Boolean(S.origemPlano), 'aria-pressed': String(S.selecionados.has(b.id)), onclick: () => selecionarBloco(b) },
+        const achados = S.blocos.filter(b => (!S.setorPlano || b.s === S.setorPlano) && (!termo || [b.n, b.s, b.d || '', ...b.casas.map(c => c.rua)].join(' ').toLocaleLowerCase('pt-BR').includes(termo)))
+          .sort((a, b) => (String(b.n) === termo) - (String(a.n) === termo));
+        listar.replaceChildren(h('p', { class: 'cac-nota' }, `${qtd(achados.length, 'encontrado', 'encontrados')}${achados.length > 60 ? ' · mostrando os primeiros 60; refine a busca' : ''}`), ...achados.slice(0, 60).map(b => {
+          const abertos = M.agendamentos(b, S.hoje).filter(i => !i.concluido);
+          return h('button', { type: 'button', class: 'cac-selecionar', disabled: S.salvandoPlano, 'aria-pressed': String(S.selecionados.has(b.id)), onclick: () => selecionarBloco(b) },
             h('span', { class: 'cac-selecao-marca', 'aria-hidden': 'true' }, S.selecionados.has(b.id) ? '✓' : '+'),
-            h('span', {}, h('strong', {}, `Q ${b.n} · SC ${b.s}`), h('small', {}, `${casasDe(b).length} imóveis · ${p ? (p.c ? 'Concluído' : quemNoDia(b, dia)) : 'Livre neste dia'}`),
-              outros.length ? h('small', { class: 'cac-alerta-texto' }, 'Também previsto em ' + outros.map(p => dataBr(p.d)).join(', ')) : null));
+            h('span', {}, h('strong', {}, `Q ${b.n} · SC ${b.s}`), h('small', {}, `${qtd(casasDe(b).length, 'imóvel', 'imóveis')}${abertos.length ? '' : ' · sem agendamento'}`),
+              abertos.map(i => h('small', { class: 'cac-alerta-texto' }, `${diaLongo(i.dia)} · ${situacaoEscrita(i)} · ${quemDe(i)}`))));
         }));
       }
       busca.addEventListener('input', () => { S.buscaPlano = busca.value; resultados(); });
       setor.addEventListener('change', () => { S.setorPlano = setor.value; resultados(); });
       resultados();
-      const trocas = selecionados.filter(b => b.planos.some(p => p.d === dia && !p.c && (p.ri || null) !== quem.id));
-      const concluidos = selecionados.filter(b => b.planos.some(p => p.d === dia && p.c));
-      const diasExtras = selecionados.filter(b => b.planos.some(p => p.d !== dia && !p.c));
-      const cargaAtual = grupos.find(g => g.id === quem.id)?.imoveis || 0;
-      const acrescidos = selecionados.filter(b => !b.planos.some(p => p.d === dia && (p.c || (p.ri || null) === quem.id)));
-      const selecao = h('section', { class: 'cac-cartao cac-revisao', 'aria-label': 'Conferir seleção' },
-        h('h3', {}, '4. Conferir e salvar'),
-        h('p', {}, selecionados.length ? `${qtd(selecionados.length, 'quarteirão', 'quarteirões')} · ${qtd(total(selecionados), 'imóvel', 'imóveis')}` : 'Selecione no mapa ou na lista. Nenhuma alteração é salva ao selecionar.'),
-        selecionados.length ? [
-          h('p', { class: 'cac-destino' }, `${dataBr(dia)}/${dia.slice(0, 4)} · ${quem.nome}${S.origemPlano ? '' : ' · ' + nomeDaAtividade(S.atividadePlano)}`),
-          h('p', {}, `Carga prevista: ${cargaAtual} atuais + ${total(acrescidos)} selecionados = ${cargaAtual + total(acrescidos)} imóveis.`),
-          h('p', { class: 'cac-nota' }, selecionados.map(b => `Q ${b.n} / SC ${b.s}`).join(' · ')),
-          selecionados.length === 1 && !concluidos.length && !S.origemPlano ? h('div', { class: 'cac-divisao-atalho' },
-            h('strong', {}, 'Mais de um trabalhador neste quarteirão?'),
-            h('p', { class: 'cac-nota' }, 'Divida os imóveis em duas partes e escolha quem faz cada uma.'),
-            h('button', { type: 'button', class: 'cac-botao', disabled: S.salvandoPlano, onclick: evento => {
-              const b = selecionados[0]; abrirDivisao(b, dia, M.planosDoDia(b, dia)[0] || { ri: quem.id, at: S.atividadePlano }, evento.currentTarget);
-            } }, 'Dividir entre trabalhadores')) : null,
-          S.origemPlano ? h('p', { class: 'cac-alerta-texto' }, `Reagendamento: sairá de ${dataBr(S.origemPlano)} ao salvar.`) : null,
-          trocas.length ? h('p', { class: 'cac-alerta-texto' }, `Ao salvar, ${trocas.length} quarteirão(ões) passarão de outro responsável para ${quem.nome}.`) : null,
-          concluidos.length ? h('p', { class: 'cac-alerta-texto' }, `${concluidos.length} concluído(s): serão preservados.`) : null,
-          diasExtras.length && !S.origemPlano ? h('p', { class: 'cac-alerta-texto' }, 'Há quarteirões previstos em outros dias. Este salvamento acrescenta uma data; use Reagendar na agenda para mudar o dia.') : null,
-          h('div', { class: 'cac-bloco-acoes' },
-            h('button', { type: 'button', class: 'cac-botao', disabled: S.salvandoPlano, onclick: () => { S.selecionados.clear(); S.origemPlano = null; desenhar(); } }, 'Cancelar seleção'),
-            h('button', { type: 'button', class: 'cac-botao forte', disabled: S.salvandoPlano || !navigator.onLine || Boolean(S.origemPlano && S.origemPlano === dia), onclick: aplicarSelecao }, S.salvandoPlano ? 'Salvando…' : S.origemPlano ? 'Salvar reagendamento' : 'Salvar planejamento')),
-        ] : null, !navigator.onLine ? h('p', { class: 'cac-alerta-texto' }, 'Conecte à internet para salvar o planejamento.') : null);
+      return [h('section', { class: 'cac-cartao cac-revisao', 'aria-label': 'Novo agendamento' }, h('h2', {}, 'Novo agendamento'),
+        h('p', {}, escolhidos.length ? `${qtd(escolhidos.length, 'quarteirão', 'quarteirões')} · ${qtd(total(escolhidos), 'imóvel', 'imóveis')}` : 'Toque nos quarteirões no mapa ou busque abaixo. Nada é salvo ainda.'),
+        escolhidos.length ? h('div', { class: 'cac-ag-escolhidos' }, escolhidos.slice(0, 40).map(b => h('button', { type: 'button', 'aria-label': `Tirar o quarteirão ${b.n} da escolha`, onclick: () => selecionarBloco(b) }, `Q ${b.n} ×`))) : null,
+        h('div', { class: 'cac-bloco-acoes' }, h('button', { type: 'button', class: 'cac-botao', onclick: terminarEscolha }, 'Cancelar'),
+          h('button', { type: 'button', class: 'cac-botao forte', disabled: !escolhidos.length, 'aria-haspopup': 'dialog', onclick: evento => agendarEscolhidos(evento.currentTarget) }, 'Continuar'))),
+      h('section', { class: 'cac-cartao' }, h('h3', {}, 'Buscar quarteirões'), h('div', { class: 'cac-filtros' }, busca, setor), listar)];
+    }
+
+    function painel() {
+      if (S.planejando && cfg.registra) return painelDaEscolha();
+      const itens = todos(), visiveis = itens.filter(daPessoa);
+      const conta = Object.fromEntries(MOMENTOS.map(([id]) => [id, visiveis.filter(i => i.momento === id).length]));
+      const momento = S.agendaMomento || ['hoje', 'atrasados', 'porvir'].find(id => conta[id]) || 'hoje';
+      // A marca some junto com o agendamento, quando outra pessoa o muda ou retira.
+      const existentes = new Map(itens.filter(i => !i.comecou).map(i => [chave(i), i]));
+      for (const c of Array.from(S.marcados)) if (!existentes.has(c)) S.marcados.delete(c);
+      const marcados = Array.from(S.marcados, c => existentes.get(c));
+      const doMomento = visiveis.filter(i => i.momento === momento);
+      const diaDe = i => (momento === 'feitos' ? i.quando : i.dia);
+      const dias = Array.from(new Set(doMomento.map(diaDe))).sort();
+      if (momento === 'feitos') dias.reverse();
+      const pessoa = h('select', { 'aria-label': 'Ver agenda de' }, h('option', { value: 'todos', selected: S.agendaPessoa === 'todos' }, 'Toda a equipe'),
+        pessoas().map(p => h('option', { value: String(p.id), selected: S.agendaPessoa === String(p.id) }, p.nome)));
+      pessoa.addEventListener('change', () => { S.agendaPessoa = pessoa.value; S.marcados.clear(); desenharPainel(); });
+      const marcaveis = doMomento.filter(i => existentes.has(chave(i)));
+      const vazio = { feitos: 'Nada concluído nos últimos 7 dias. Os dias anteriores ficam na aba Relatório.', atrasados: 'Nada atrasado. 👏',
+        hoje: 'Nada agendado para hoje.', porvir: 'Nada agendado para os próximos dias.' }[momento];
+      const dela = S.agendaPessoa === 'todos' ? {} : { responsavel: S.agendaPessoa === 'null' ? null : Number(S.agendaPessoa) };
       return [
-        h('section', { class: 'cac-cartao' }, h('h2', {}, 'Organizar os próximos dias'), h('p', {}, 'Escolha o dia, o trabalhador e os quarteirões.'),
-          h('h3', { class: 'cac-etapa' }, '1. Dia de trabalho'),
-          h('div', { class: 'cac-dias' }, dias.map(d => {
-            const grupos = M.agendaDoDia(S.blocos, d), n = new Set(grupos.flatMap(g => g.blocos)).size;
-            return h('button', { type: 'button', 'aria-pressed': String(dia === d), disabled: S.salvandoPlano, onclick: () => escolherDia(d) },
-              h('strong', {}, d === S.hoje ? 'Hoje' : d === somarDias(S.hoje, 1) ? 'Amanhã' : nomeDia(d)), h('span', {}, dataBr(d)), h('small', {}, qtd(n, 'quarteirão', 'quarteirões')));
-          })), h('label', { class: 'cac-campo' }, 'Outra data (inclui fins de semana)', campoData), semana(),
-          cfg.registra ? [h('h3', { class: 'cac-etapa' }, '2. Trabalhador responsável'), trabalhador,
-            cfg.admin ? h('button', { type: 'button', class: 'cac-botao cac-mais', onclick: incluirTrabalhador, 'aria-label': 'Incluir novo trabalhador' }, '＋ Novo trabalhador') : null,
-            h('h3', { class: 'cac-etapa' }, '3. Atividade'), atividade] : h('p', {}, 'Somente leitura: entre com uma conta da equipe para planejar.')),
-        cfg.registra ? selecao : null,
-        cfg.registra ? h('section', { class: 'cac-cartao' }, h('h3', {}, 'Selecionar quarteirões'),
-          h('label', { class: 'cac-interruptor' }, (() => { const marca = h('input', { type: 'checkbox' }); marca.checked = S.planejando; marca.addEventListener('change', () => { S.planejando = marca.checked; desenharPainel(); }); return marca; })(), 'Selecionar ao clicar no mapa'),
-          h('div', { class: 'cac-filtros' }, busca, setor), listar) : null,
-        h('section', { class: 'cac-cartao' }, h('h3', {}, `Agenda de ${dataBr(dia)} · ${qtd(doDia.length, 'quarteirão', 'quarteirões')} · ${qtd(total(doDia), 'imóvel', 'imóveis')}`),
-          h('div', { class: 'cac-bloco-acoes' }, h('button', { type: 'button', class: 'cac-botao forte', disabled: !doDia.length, onclick: () => imprimir() }, 'Prévia e impressão A4')),
-          !doDia.length ? h('p', { class: 'cac-vazio' }, 'O dia está livre. Selecione quarteirões e salve o planejamento.') : grupos.map(g => h('div', { class: 'cac-grupo' },
-            h('h4', {}, h('i', { class: 'cac-agente-cor', style: `background:${corDoAgente(g.id)}` }), `${g.nome} · ${g.imoveis} imóveis`),
-            h('button', { type: 'button', class: 'cac-link-botao', onclick: () => imprimir({ responsavel: g.id }) }, 'Imprimir roteiro deste trabalhador'),
-            g.blocos.map(b => {
-              const planos = M.planosDoDia(b, dia);
-              const p = planos.find(p => (p.ri || null) === g.id) || planos[0];
-              const dividido = planos.some(x => x.pt);
-              const imoveis = p.pt ? M.casasDoL(b, casasDe(b), p.pt).length : casasDe(b).length;
-              return h('div', { class: 'cac-agenda-item' },
-                h('button', { type: 'button', class: 'cac-selecionar', onclick: () => ver(b) }, h('strong', {}, `Q ${b.n} · SC ${b.s}${p.pt ? ' · ' + nomeDaParte(p.pt) : ''}`),
-                  h('small', {}, `${imoveis} imóveis${p.at ? ' · ' + nomeDaAtividade(p.at) : ''}${p.c ? ' · Concluído' : ''}`)),
-                h('div', { class: 'cac-item-acoes' }, h('button', { type: 'button', onclick: () => imprimir({ bloco: b, responsavel: g.id }) }, 'Ficha A4'),
-                  cfg.registra && !planos.some(x => x.c) ? [
-                    h('button', { type: 'button', class: 'cac-divisao-abrir', disabled: S.salvandoPlano, 'aria-haspopup': 'dialog', onclick: evento => abrirDivisao(b, dia, p, evento.currentTarget) }, dividido ? 'Ajustar divisão' : 'Dividir entre trabalhadores'),
-                    dividido ? h('button', { type: 'button', disabled: S.salvandoPlano, onclick: () => {
-                      if (window.confirm(`Reunir as duas partes de Q ${b.n} em ${dataBr(dia)}? Todos os imóveis ficarão com ${g.nome}.`)) juntarBloco(b, dia, p.ri || null);
-                    } }, 'Reunir quarteirão') : null,
-                    h('button', { type: 'button', disabled: S.salvandoPlano, onclick: () => reagendarBloco(b, dia) }, 'Reagendar'),
-                    h('button', { type: 'button', disabled: S.salvandoPlano, onclick: () => removerDoPlano(b, dia) }, 'Retirar')] : null),
-                dividido ? h('p', { class: 'cac-nota' }, 'Dividido entre ' + planos.map(x => `${x.r || 'Sem responsável'} (${nomeDaParte(x.pt)})`).join(' e ')) : null);
-            })))),
+        h('section', { class: 'cac-cartao' }, h('h2', {}, 'Agenda'),
+          cfg.registra ? h('button', { type: 'button', class: 'cac-botao forte cac-ag-novo', disabled: S.salvandoPlano, onclick: comecarEscolha }, '＋ Novo agendamento')
+            : h('p', {}, 'Somente leitura: entre com uma conta da equipe para agendar.'),
+          h('div', { class: 'cac-ag-momentos', role: 'group', 'aria-label': 'Quando' }, MOMENTOS.map(([id, icone, nome]) => {
+            const cores = M.BLOCOS[COR_DO_MOMENTO[id]];
+            return h('button', { type: 'button', 'aria-pressed': String(momento === id), dataset: { momento: id }, style: `--cor:${cores.borda};--fundo:${cores.fundo}`,
+              onclick: () => { S.agendaMomento = id; S.marcados.clear(); desenharPainel(); } },
+            h('strong', {}, String(conta[id])), h('span', {}, h('span', { 'aria-hidden': 'true' }, icone + ' '), nome));
+          })),
+          h('label', { class: 'cac-ag-filtro' }, 'De quem', pessoa)),
+        marcados.length ? h('section', { class: 'cac-cartao cac-revisao', 'aria-label': 'Agendamentos marcados' },
+          h('p', {}, h('strong', {}, qtd(marcados.length, 'agendamento marcado', 'agendamentos marcados')), ` · ${qtd(total(marcados.map(i => i.bloco)), 'imóvel', 'imóveis')}`),
+          h('div', { class: 'cac-bloco-acoes' }, h('button', { type: 'button', class: 'cac-botao', onclick: () => { S.marcados.clear(); desenharPainel(); } }, 'Desmarcar'),
+            h('button', { type: 'button', class: 'cac-botao forte', disabled: S.salvandoPlano || !navigator.onLine, 'aria-haspopup': 'dialog',
+              onclick: evento => abrirAgendamento(marcados.map(i => ({ id: i.bloco.id, de: i.dia })), evento.currentTarget) }, 'Mudar marcados'))) : null,
+        h('section', { class: 'cac-cartao cac-ag-lista' },
+          cfg.registra && marcaveis.length > 1 ? h('button', { type: 'button', class: 'cac-link-botao', onclick: () => { marcaveis.forEach(i => S.marcados.add(chave(i))); desenharPainel(); } }, `Marcar todos (${marcaveis.length}) para mudar juntos`) : null,
+          !dias.length ? h('p', { class: 'cac-vazio' }, vazio) : dias.map(d => {
+            const doDia = doMomento.filter(i => diaDe(i) === d)
+              .sort((a, b) => quemDe(a).localeCompare(quemDe(b), 'pt-BR') || String(a.bloco.n).localeCompare(String(b.bloco.n), 'pt-BR', { numeric: true }));
+            return h('div', { class: 'cac-ag-dia' },
+              h('h3', {}, diaLongo(d), h('small', {}, `${qtd(doDia.length, 'quarteirão', 'quarteirões')} · ${qtd(doDia.reduce((n, i) => n + imoveisDe(i), 0), 'imóvel', 'imóveis')}`)),
+              momento !== 'hoje' && momento !== 'porvir' ? null : h('button', { type: 'button', class: 'cac-link-botao', onclick: () => imprimirDia(d, dela) }, 'Imprimir roteiros deste dia'),
+              doDia.map(i => cartao(i, false)));
+          })),
+        h('section', { class: 'cac-cartao' }, semana(),
+          cfg.admin ? h('button', { type: 'button', class: 'cac-botao cac-mais', onclick: incluirTrabalhador, 'aria-label': 'Incluir novo trabalhador' }, '＋ Novo trabalhador') : null),
       ];
     }
-    return { painel };
+    return { painel, doQuarteirao, meusProximos, agendarEscolhidos };
   };
 })(window);

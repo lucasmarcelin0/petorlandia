@@ -26,15 +26,18 @@
   const NOME_PARTE = { NE: 'L Nordeste', NO: 'L Noroeste', SE: 'L Sudeste', SO: 'L Sudoeste' };
 
   // Cores leves do quarteirão, na ordem em que aparecem na legenda.
+  // Na ordem do tempo. Tracejado: ainda vai acontecer; verde: já aconteceu; vermelho, amarelo e azul: agora.
   const BLOCOS = {
-    planejado: { nome: 'No plano, a fazer', fundo: '#fff3bf', borda: '#f08c00' },
-    andamento: { nome: 'Em andamento', fundo: '#d0ebff', borda: '#1c7ed6' },
-    concluido: { nome: 'Concluído hoje', fundo: '#b2f2bb', borda: '#2f9e44' },
-    agendado: { nome: 'Planejado para outro dia', fundo: '#ffe8cc', borda: '#fd7e14' },
-    recente: { nome: 'Trabalhado nos últimos 7 dias', fundo: '#e5dbff', borda: '#7950f2' },
-    anterior: { nome: 'Trabalhado há mais tempo', fundo: '#f1f3f5', borda: '#adb5bd' },
-    livre: { nome: 'Sem trabalho recente', fundo: '#ffffff', borda: '#adb5bd' },
+    agendado: { nome: 'Agendado para outro dia', quando: 'Por vir', fundo: '#f3f0ff', borda: '#6741d9', tracejado: true },
+    planejado: { nome: 'Para fazer hoje', quando: 'Agora', fundo: '#fff3bf', borda: '#f08c00' },
+    andamento: { nome: 'Em andamento', quando: 'Agora', fundo: '#d0ebff', borda: '#1c7ed6' },
+    atrasado: { nome: 'Atrasado: a data passou', quando: 'Agora', fundo: '#ffe3e3', borda: '#e03131' },
+    concluido: { nome: 'Concluído hoje', quando: 'Já aconteceu', fundo: '#8ce99a', borda: '#2b8a3e' },
+    recente: { nome: 'Trabalhado nos últimos 7 dias', quando: 'Já aconteceu', fundo: '#ebfbee', borda: '#51cf66' },
+    anterior: { nome: 'Trabalhado há mais tempo', quando: 'Já aconteceu', fundo: '#f1f3f5', borda: '#adb5bd' },
+    livre: { nome: 'Sem trabalho nem agendamento', quando: 'Livre', fundo: '#ffffff', borda: '#adb5bd' },
   };
+  const EM_ABERTO = new Set(['planejado', 'andamento', 'atrasado']);
   const RECENTE_DIAS = 7;
 
   const XP = { visita: 10, recuperada: 15, quarteirao: 50 };
@@ -185,6 +188,64 @@
   }
 
   // Passe: começa no dia do plano em aberto; sem plano, hoje. O progresso conta as casas visitadas desde então.
+  /* Os agendamentos do quarteirão, do mais antigo ao mais novo: um por data (duas linhas quando dividido
+     em L). `situacao` usa os mesmos nomes e cores do mapa; `momento` é a aba da agenda em que ele fica. */
+  function agendamentos(bloco, hoje) {
+    const porDia = new Map();
+    for (const p of bloco.planos || []) { if (!porDia.has(p.d)) porDia.set(p.d, []); porDia.get(p.d).push(p); }
+    return Array.from(porDia.keys()).sort().map(d => {
+      const planos = porDia.get(d);
+      const concluido = planos.every(p => p.c), parcial = !concluido && planos.some(p => p.c);
+      const visitas = Math.max(0, ...planos.map(p => p.nv || 0));
+      const comecou = concluido || parcial || visitas > 0;
+      const situacao = concluido ? 'concluido' : comecou ? 'andamento' : d < hoje ? 'atrasado' : d === hoje ? 'planejado' : 'agendado';
+      const momento = concluido ? 'feitos' : d < hoje ? 'atrasados' : d === hoje ? 'hoje' : 'porvir';
+      const quando = concluido ? dia(planos.reduce((maior, p) => (p.c > maior ? p.c : maior), '')) : null;
+      return { bloco, dia: d, planos, situacao, momento, concluido, parcial, comecou, visitas, quando,
+        dividido: planos.some(p => p.pt), emCampo: planos.some(p => p.au) };
+    });
+  }
+
+  // Visitas guardadas no aparelho já contam no agendamento, antes de o servidor responder.
+  function contarFila(planos, fila) {
+    const somar = new Map();
+    for (const v of fila) {
+      const alvo = planos.reduce((maior, p) => (p.d <= v.data && p.d > maior ? p.d : maior), '');
+      if (alvo) somar.set(alvo, (somar.get(alvo) || 0) + 1);
+    }
+    return somar.size ? planos.map(p => (somar.has(p.d) ? Object.assign({}, p, { nv: (p.nv || 0) + somar.get(p.d) }) : p)) : planos;
+  }
+
+  /* Confere um lote antes de salvar. `alvos`: [{ bloco, de }] (sem `de`, é novo). Devolve o que entra,
+     com a data de onde cada um sai, o que fica de fora com o motivo, e o que a pessoa precisa saber. */
+  function prepararAgendamento(alvos, dia, hoje, mover) {
+    const r = { prontos: [], fora: [], jaNoDia: [], comData: [], variasDatas: [], emCurso: [], divididos: [] };
+    const vistos = new Set();
+    for (const { bloco, de } of alvos) {
+      const deixarFora = motivo => r.fora.push({ bloco, motivo });
+      if (vistos.has(bloco.id)) { deixarFora('está marcado em mais de uma data'); continue; }
+      vistos.add(bloco.id);
+      const itens = agendamentos(bloco, hoje), noDia = itens.find(i => i.dia === dia);
+      let sai = de || null, atual = sai ? itens.find(i => i.dia === sai) : null;
+      if (sai && !atual) { deixarFora('não está mais na agenda'); continue; }
+      if ((atual && (atual.concluido || atual.parcial)) || (noDia && (noDia.concluido || noDia.parcial))) { deixarFora('já foi concluído nessa data, no todo ou em parte'); continue; }
+      if (sai && sai !== dia && atual.comecou) { deixarFora('já começou: a data não muda'); continue; }
+      if (sai && sai !== dia && noDia) { deixarFora('já tem outro agendamento nessa data'); continue; }
+      if (!sai && noDia) { sai = dia; atual = noDia; r.jaNoDia.push(bloco); }
+      else if (!sai) {
+        const livres = itens.filter(i => !i.comecou);
+        if (livres.length) r.comData.push({ bloco, itens: livres });
+        // Com mais de uma data, não dá para adivinhar qual sai: acrescenta e avisa.
+        if (livres.length > 1) r.variasDatas.push(bloco);
+        if (livres.length === 1 && mover) { atual = livres[0]; sai = atual.dia; }
+        if (itens.some(i => i.comecou && !i.concluido)) r.emCurso.push(bloco);
+      }
+      if (atual && atual.dividido) r.divididos.push(bloco);
+      r.prontos.push({ bloco, de: sai, atual });
+    }
+    return r;
+  }
+
   function planoAberto(planos, hoje) {
     let aberto = null;
     for (const p of planos || []) if (!p.c && p.d <= hoje && (!aberto || p.d > aberto.d)) aberto = p;
@@ -221,13 +282,13 @@
     if (concluido && dia(concluido.c) > ultimaData) ultimaData = dia(concluido.c);
     const ha = ultimaData ? diasEntre(ultimaData, hoje) : null;
     let tipo = 'livre';
-    if (aberto) tipo = prog.feitas ? 'andamento' : 'planejado';
+    if (aberto) tipo = prog.feitas || aberto.nv ? 'andamento' : aberto.d < hoje ? 'atrasado' : 'planejado';
     else if (concluido && dia(concluido.c) === hoje) tipo = 'concluido';
     else if (futuro) tipo = 'agendado';
     else if (ha !== null && ha <= RECENTE_DIAS) tipo = 'recente';
     else if (ha !== null && ha <= (janela || 60)) tipo = 'anterior';
     if (tipo === 'concluido') { inicio = concluido.d; prog = progresso(casas, ultimas, inicio); }
-    return { tipo, plano: aberto || (tipo === 'concluido' ? concluido : futuro) || null, inicio, prog, ha, ultimaData };
+    return { tipo, plano: aberto || (tipo === 'concluido' ? concluido : futuro) || null, futuro, inicio, prog, ha, ultimaData };
   }
 
   // Cor do imóvel: o resultado da última visita; visita anterior ao passe aparece esmaecida.
@@ -490,6 +551,7 @@
 
   const api = {
     distanciaDoBloco, longeDoBloco, localDoImovelNovo,
+    EM_ABERTO, agendamentos, contarFila, prepararAgendamento,
     siglaDoComplemento, rotuloDaCasa, juntarExtras, casasParecidas, proximoComplemento,
     SITUACOES, OPCOES, OCULTAS, CONTROLES, PRODUTOS, PARTES, NOME_PARTE, POR_ID, INSPECIONADO, PENDENCIA, LARVA, BLOCOS, XP, NIVEIS, RECENTE_DIAS,
     dia, diasEntre, diasDeTrabalho, planosDoDia, agendaDoDia, geometriaDoBloco, noL, casasDoL, linhaDaDivisao, paginasDoRoteiro, uuid, maisRecente, juntarVisitas, historicoDoImovel, planoAberto, progresso, estadoDoBloco, corDaCasa,

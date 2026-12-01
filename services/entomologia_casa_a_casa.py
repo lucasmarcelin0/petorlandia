@@ -458,7 +458,8 @@ def _iso(momento) -> str | None:
 def plano_dict(plano) -> dict:
     return {"id": plano.id, "b": plano.bloco, "d": plano.data.isoformat(), "ri": plano.responsavel_id,
             "r": plano.responsavel or "", "c": _iso(plano.concluido_em), "cp": plano.concluido_por or "",
-            "v": _iso(plano.atualizado_em), "pt": plano.parte or "", "at": plano.atividade or ""}
+            "v": _iso(plano.atualizado_em), "pt": plano.parte or "", "at": plano.atividade or "",
+            "cr": plano.criado_por or "", "ce": _iso(plano.criado_em)}
 
 
 def visita_dict(visita) -> dict:
@@ -490,13 +491,18 @@ def estado(hoje: date, desde: int = 0) -> dict:
     Sem ``desde``, vai a visita mais recente de cada imóvel (o que colore o
     mapa). Com ``desde``, só o que chegou depois: é o que mantém as telas ao vivo.
     """
-    from sqlalchemy import case, func, or_
+    from sqlalchemy import and_, case, func, or_
     from extensions import db
     from models.entomologia import EntomologiaQuarteiraoTrabalho as Q, EntomologiaVisitaDomiciliar as V
 
     inicio = hoje - timedelta(days=JANELA_DIAS)
-    planos = (Q.query.filter(or_(Q.concluido_em.is_(None), Q.data >= hoje - timedelta(days=RECENTE_DIAS)))
+    recente = hoje - timedelta(days=RECENTE_DIAS)
+    # O atrasado concluído nesta semana também vai: vale quando foi concluído, não só a data em que estava.
+    planos = (Q.query.filter(or_(and_(Q.concluido_em.is_(None), _nao_superado()),
+                                 and_(Q.concluido_em.isnot(None),
+                                      or_(Q.data >= recente, Q.concluido_em >= _inicio_do_dia(recente)))))
               .order_by(Q.data, Q.id).all())
+    andamento = _andamento_dos_planos({p.bloco for p in planos if p.concluido_em is None})
     na_janela = V.query.filter(V.data_visita >= inicio)
     if desde:
         visitas = na_janela.filter(V.id > desde).order_by(V.id).limit(5000).all()
@@ -524,7 +530,7 @@ def estado(hoje: date, desde: int = 0) -> dict:
                                                "recuperadas": 0, "ultima": None})
         linha["quarteiroes"], linha["quarteiroes_hoje"] = int(total or 0), int(do_dia or 0)
     return {"hoje": hoje.isoformat(), "agora": _iso(datetime.now(FUSO)), "cursor": int(cursor),
-            "parcial": bool(desde), "planos": [plano_dict(p) for p in planos],
+            "parcial": bool(desde), "planos": [{**plano_dict(p), **_situacao_do_plano(p, andamento)} for p in planos],
             "visitas": [visita_dict(v) for v in visitas],
             "agentes": sorted(agentes.values(), key=lambda a: (-a["hoje"], -a["visitas"], a["nome"]))}
 
@@ -620,19 +626,159 @@ def conferir_plano(blocos, dia, esperado):
         raise ConflitoPlano('O plano mudou em outro aparelho. Confira a agenda atualizada e aplique novamente.')
 
 
+def _nao_superado():
+    """Filtro: em aberto que ninguém vai mais fazer, porque o quarteirão já foi concluído numa data posterior.
+
+    Sem isto, concluir a data mais nova fazia a antiga, esquecida, reaparecer como se faltasse trabalhar.
+    """
+    from sqlalchemy.orm import aliased
+    from extensions import db
+    from models.entomologia import EntomologiaQuarteiraoTrabalho as Q
+
+    posterior = aliased(Q)
+    return ~db.session.query(posterior.id).filter(
+        posterior.bloco == Q.bloco, posterior.concluido_em.isnot(None), posterior.data > Q.data).exists()
+
+
+def _andamento_dos_planos(blocos) -> dict:
+    """O que já foi feito em cada agendamento: ``{(bloco, data): {"visitas": n, "quem": {ids}}}``.
+
+    Cada visita conta para a data de plano mais recente até ela, sem vazar para a data seguinte. Visita
+    em endereço acrescentado e depois excluído não conta como trabalho começado (senão um teste apagado
+    prende o quarteirão na agenda), mas entra em ``quem``, que diz se foi o registro que abriu o plano.
+    """
+    from sqlalchemy import func
+    from extensions import db
+    from models.entomologia import (EntomologiaImovelCampo as C, EntomologiaQuarteiraoTrabalho as Q,
+                                    EntomologiaVisitaDomiciliar as V)
+
+    blocos = set(blocos)
+    if not blocos:
+        return {}
+    datas = defaultdict(list)
+    for bloco, data in db.session.query(Q.bloco, Q.data).filter(Q.bloco.in_(blocos)).distinct().order_by(Q.data):
+        datas[bloco].append(data)
+    excluidos = {imovel for (imovel,) in db.session.query(C.imovel).filter(C.bloco.in_(blocos),
+                                                                           C.removido_em.isnot(None))}
+    feito = {(bloco, data): {"visitas": 0, "quem": set()} for bloco, lista in datas.items() for data in lista}
+    primeira = min(lista[0] for lista in datas.values()) if datas else None
+    if primeira is None:
+        return feito
+    for bloco, dia, imovel, agente, total in (
+            db.session.query(V.bloco, V.data_visita, V.imovel, V.agente_id, func.count(V.id))
+            .filter(V.bloco.in_(blocos), V.data_visita >= primeira)
+            .group_by(V.bloco, V.data_visita, V.imovel, V.agente_id)):
+        plano = max((data for data in datas[bloco] if data <= dia), default=None)
+        if plano is None:
+            continue
+        conta = feito[(bloco, plano)]
+        if imovel not in excluidos:
+            conta["visitas"] += total
+        if dia == plano:
+            conta["quem"].add(agente)
+    return feito
+
+
+def _situacao_do_plano(plano, andamento: dict) -> dict:
+    """``nv``: visitas que valem; ``au``: ninguém agendou, foi um registro em campo que abriu o plano."""
+    feito = andamento.get((plano.bloco, plano.data), {"visitas": 0, "quem": set()})
+    em_campo = (not plano.atividade and plano.responsavel_id is not None and plano.criado_por == plano.responsavel
+                and plano.responsavel_id in feito["quem"])
+    return {"nv": feito["visitas"], "au": int(em_campo)}
+
+
+def _comecou(bloco_id: str, dia: date) -> bool:
+    return bool(_andamento_dos_planos({bloco_id}).get((bloco_id, dia), {}).get("visitas"))
+
+
+def conferir_agendamento(itens, dia: date, hoje: date, conferencia) -> None:
+    """Confere, dia a dia, tudo o que o lote vai ler ou mudar (a data de origem e a de destino de cada um)."""
+    if not isinstance(itens, list) or any(not isinstance(item, dict) for item in itens):
+        raise ValueError("Agendamento inválido.")
+    if not isinstance(conferencia, list) or any(
+            not isinstance(c, dict) or not c.get("dia") or not isinstance(c.get("linhas"), list)
+            or any(not isinstance(p, dict) or not isinstance(p.get("b"), str) for p in c["linhas"])
+            for c in conferencia):
+        raise ValueError("Conferência do plano inválida.")
+    conferidos = set()
+    for c in conferencia:
+        do_dia = _data(c["dia"], hoje)
+        conferir_plano([p["b"] for p in c["linhas"]], do_dia, c["linhas"])
+        conferidos.update((p["b"], do_dia) for p in c["linhas"])
+    for item in itens:
+        precisa = {(str(item.get("b")), dia)}
+        if item.get("de"):
+            precisa.add((str(item.get("b")), _data(item["de"], hoje)))
+        if not precisa <= conferidos:
+            raise ValueError("Conferência incompleta do plano.")
+
+
+def agendar(itens, dia: date, hoje: date, responsavel, por: str, atividade=None, manter_responsavel=False) -> int:
+    """Cria e muda agendamentos de uma vez: ou o lote inteiro vale, ou nada muda.
+
+    ``itens``: ``[{"b": quarteirão, "de": data atual}]``; sem ``de``, é um agendamento novo. Com ``de``
+    igual a ``dia``, muda só o trabalhador e a atividade, o que vale também para o atrasado e para o que
+    já começou. A data de quem já começou não muda, para não perder a contagem do que foi feito. O
+    quarteirão dividido em L muda de data e de atividade com as duas metades e os mesmos trabalhadores.
+    """
+    from extensions import db
+    from models.entomologia import EntomologiaQuarteiraoTrabalho as Q
+
+    if not isinstance(itens, list) or not itens or any(not isinstance(item, dict) for item in itens):
+        raise ValueError("Informe ao menos um quarteirão.")
+    ids = [str(item.get("b")) for item in itens]
+    if len(set(ids)) != len(ids):
+        raise ValueError("Cada quarteirão só pode aparecer uma vez por agendamento.")
+    blocos = {bloco["id"]: bloco for bloco in _blocos_validos(ids)}
+    if len(blocos) != len(ids):
+        raise ValueError("Quarteirão desconhecido.")
+    atividade = _atividade(atividade)
+    mudancas = []
+    for item, bloco_id in zip(itens, ids):
+        bloco = blocos[bloco_id]
+        nome = f"O quarteirão {bloco['n']}"
+        de = _data(item["de"], hoje) if item.get("de") else None
+        destino = _linhas_do_dia(bloco_id, dia, travar=True)
+        origem = destino if de == dia else (_linhas_do_dia(bloco_id, de, travar=True) if de else [])
+        if de and not origem:
+            raise ConflitoPlano("A agenda mudou em outro aparelho. Confira e salve de novo.")
+        if any(linha.concluido_em is not None for linha in origem + destino):
+            raise ValueError(f"{nome} já foi concluído nessa data, no todo ou em parte.")
+        if de != dia:
+            if not hoje <= dia <= hoje + timedelta(days=60):
+                raise ValueError("Escolha uma data entre hoje e 60 dias à frente.")
+            if de and _comecou(bloco_id, de):
+                raise ValueError(f"{nome} já começou: a data não muda, para não perder o que foi feito.")
+            if de and destino:
+                raise ConflitoPlano(f"{nome} já tem outro agendamento nessa data. Confira a agenda.")
+        mudancas.append((bloco, origem or destino))
+    for bloco, linhas in mudancas:
+        novo = not linhas
+        if novo:
+            linhas = [Q(bloco=bloco["id"], setor=bloco["s"], quarteirao=bloco["n"], data=dia, criado_por=por, parte="")]
+            db.session.add(linhas[0])
+        for linha in linhas:
+            linha.data = dia
+            if atividade:
+                linha.atividade = atividade
+        if len(linhas) == 1 and not linhas[0].parte and (novo or not manter_responsavel):
+            linhas[0].responsavel_id = getattr(responsavel, "id", None)
+            linhas[0].responsavel = nome_da_conta(responsavel) or None
+    return len(mudancas)
+
+
 def reagendar(blocos, origem, destino, hoje, responsavel):
     """Move o lote sem apagar serviço realizado nem sobrescrever o destino.
 
     Quarteirão dividido em L muda de dia com as duas metades e os mesmos responsáveis.
     """
-    from models.entomologia import EntomologiaVisitaDomiciliar as V
     if destino < hoje or destino > hoje + timedelta(days=60) or origem == destino:
         raise ValueError('Escolha uma nova data entre hoje e 60 dias à frente.')
     grupos = []
     for bloco in _blocos_validos(blocos):
         linhas = _linhas_do_dia(bloco['id'], origem, travar=True)
         if (not linhas or any(linha.concluido_em for linha in linhas)
-                or V.query.filter(V.bloco == bloco['id'], V.data_visita >= origem).first()):
+                or _comecou(bloco['id'], origem)):
             raise ValueError('Só é possível reagendar quarteirões que ainda não começaram.')
         if _linhas_do_dia(bloco['id'], destino):
             raise ConflitoPlano('Já existe um plano para esse quarteirão na data de destino. Confira a agenda.')
@@ -735,16 +881,15 @@ def unir(bloco_id, dia: date, responsavel) -> int:
 
 
 def desplanejar(blocos, dia: date) -> int:
-    """Tira do plano o que ainda não começou; quarteirão com visita registrada fica."""
+    """Tira do plano o que ainda não começou; quarteirão com visita que vale fica."""
     from extensions import db
-    from models.entomologia import EntomologiaVisitaDomiciliar as V
 
     feitos = 0
     for bloco in _blocos_validos(blocos):
         linhas = _linhas_do_dia(bloco["id"], dia)
         if not linhas or any(linha.concluido_em is not None for linha in linhas):
             continue
-        if V.query.filter(V.bloco == bloco["id"], V.data_visita >= dia).first() is not None:
+        if _comecou(bloco["id"], dia):
             continue
         for linha in linhas:
             db.session.delete(linha)
@@ -752,10 +897,16 @@ def desplanejar(blocos, dia: date) -> int:
     return feitos
 
 
+def _concluido_desde(bloco_id: str, dia: date) -> bool:
+    """Se alguma linha do quarteirão foi concluída nesse dia ou depois, seja qual for a data planejada."""
+    from models.entomologia import EntomologiaQuarteiraoTrabalho as Q
+    return Q.query.filter(Q.bloco == bloco_id, Q.concluido_em >= _inicio_do_dia(dia)).first() is not None
+
+
 def _abertos(bloco_id: str, ate: date) -> list:
     """Linhas em aberto do plano mais recente do quarteirão (duas quando dividido em L)."""
     from models.entomologia import EntomologiaQuarteiraoTrabalho as Q
-    linhas = (Q.query.filter(Q.bloco == bloco_id, Q.concluido_em.is_(None), Q.data <= ate)
+    linhas = (Q.query.filter(Q.bloco == bloco_id, Q.concluido_em.is_(None), Q.data <= ate, _nao_superado())
               .order_by(Q.data.desc(), Q.id).all())
     return [linha for linha in linhas if linha.data == linhas[0].data] if linhas else []
 
@@ -776,7 +927,7 @@ def concluir(blocos, hoje: date, usuario) -> int:
     for bloco in _blocos_validos(blocos):
         abertos = _abertos(bloco["id"], hoje)
         if not abertos:
-            if _linhas_do_dia(bloco["id"], hoje):
+            if _linhas_do_dia(bloco["id"], hoje) or _concluido_desde(bloco["id"], hoje):
                 continue            # já concluído hoje
             linha = Q(bloco=bloco["id"], setor=bloco["s"], quarteirao=bloco["n"], data=hoje, criado_por=nome,
                       responsavel_id=usuario.id, responsavel=nome, parte="")
@@ -790,12 +941,13 @@ def concluir(blocos, hoje: date, usuario) -> int:
 
 
 def reabrir(blocos, hoje: date) -> int:
+    from sqlalchemy import or_
     from models.entomologia import EntomologiaQuarteiraoTrabalho as Q
 
-    feitos = 0
+    feitos, recente = 0, hoje - timedelta(days=RECENTE_DIAS)
     for bloco in _blocos_validos(blocos):
         ultima = (Q.query.filter(Q.bloco == bloco["id"], Q.concluido_em.isnot(None),
-                                 Q.data >= hoje - timedelta(days=RECENTE_DIAS))
+                                 or_(Q.data >= recente, Q.concluido_em >= _inicio_do_dia(recente)))
                   .order_by(Q.data.desc(), Q.id.desc()).first())
         if ultima is None or _abertos(bloco["id"], hoje):
             continue
@@ -1070,8 +1222,10 @@ def registrar_visitas(itens, usuario, hoje: date) -> dict:
                              criado_por_id=usuario.id, criado_por=nome))
             imoveis_novos += 1
         # Todo quarteirão trabalhado tem a sua linha no plano, mesmo quando não foi planejado.
+        # A que chega depois de concluído o atrasado é dele: não abre outro plano sozinha.
         if (_plano_aberto(dados["bloco"], dados["data_visita"]) is None
-                and Q.query.filter_by(bloco=dados["bloco"], data=dados["data_visita"]).first() is None):
+                and Q.query.filter_by(bloco=dados["bloco"], data=dados["data_visita"]).first() is None
+                and not _concluido_desde(dados["bloco"], dados["data_visita"])):
             db.session.add(Q(bloco=dados["bloco"], setor=dados["setor"], quarteirao=dados["quarteirao"],
                              data=dados["data_visita"], responsavel_id=usuario.id, responsavel=nome,
                              criado_por=nome))

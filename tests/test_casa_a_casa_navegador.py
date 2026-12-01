@@ -662,3 +662,262 @@ def test_endereco_gravado_longe_volta_para_o_quarteirao_ao_ajustar(navegador, cl
         assert not erros, erros
     finally:
         contexto.close()
+
+
+# ---------------------------------------------------------------------------
+# Agenda: o que aconteceu, o que é de agora e o que está por vir
+# ---------------------------------------------------------------------------
+# Regra protegida (01/12): nove planos vencidos não apareciam em lista nenhuma e não havia como mudá-los.
+# A agenda separa Feitos, Atrasados, Hoje e Por vir; criar e mudar usam a mesma janela, que mostra como
+# está e como vai ficar; e nada é salvo sem escolher o trabalhador e tocar em salvar.
+
+def _abrir_agenda(navegador, client, celular=False):
+    cy, cx = _centro_do_quarteirao()
+    opcoes = {"viewport": {"width": 390, "height": 844}, "is_mobile": True, "has_touch": True} if celular else COMPUTADOR
+    contexto = navegador.new_context(service_workers="block", **opcoes)
+    contexto.add_init_script(
+        "localStorage.getItem('cac:prefs:v1') || localStorage.setItem('cac:prefs:v1', "
+        "JSON.stringify({modo: 'escritorio', painel: true, vista: [%r, %r, 17]}))" % (cy, cx))
+    contexto.route("**/*", _tratar(client))
+    aba = contexto.new_page()
+    erros: list[str] = []
+    aba.on("pageerror", lambda e: erros.append(str(e)))
+    aba.goto(ORIGEM + TELA)
+    aba.locator(".cac-ag-momentos").wait_for()
+    return contexto, aba, erros
+
+
+def _momento(aba, nome):
+    botao = aba.locator(f".cac-ag-momentos button[data-momento='{nome}']")
+    botao.click()
+    return int(botao.locator("strong").inner_text())
+
+
+def _quantos(aba):
+    return {nome: int(aba.locator(f".cac-ag-momentos button[data-momento='{nome}'] strong").inner_text())
+            for nome in ("feitos", "atrasados", "hoje", "porvir")}
+
+
+def _escolher(aba, texto):
+    aba.locator("#cac-agendar").get_by_role("radio").filter(has_text=texto).first.click()
+
+
+def _salvar_agenda(aba):
+    aba.locator("#cac-agendar footer .cac-botao.forte").click()
+    aba.locator("#cac-agendar").wait_for(state="detached", timeout=6000)
+
+
+def test_agenda_separa_os_momentos_e_o_atrasado_muda_para_outro_dia(navegador, client, base):
+    from extensions import db
+    from time_utils import utcnow
+
+    ana, bia = _casa.agente(), _casa.agente("bia@example.test", "Bia Souza")
+    _casa.entrar(client, ana)
+    _casa.agendamento(base["a"], -33, bia)
+    _casa.agendamento(base["b"], -20, ana, concluido_em=utcnow(), concluido_por=ana.name, concluido_por_id=ana.id)
+    contexto, aba, erros = _abrir_agenda(navegador, client)
+    try:
+        assert _quantos(aba) == {"feitos": 1, "atrasados": 1, "hoje": 0, "porvir": 0}
+        # Sem nada para hoje, abre no que precisa de decisão; no mapa, a situação vai escrita no quarteirão.
+        atrasado = aba.locator(".cac-ag[data-situacao='atrasado']")
+        assert "Atrasado há 33 dias" in atrasado.inner_text() and "Bia Souza" in atrasado.inner_text()
+        assert aba.locator(".cac-rotulo-atrasado i").first.inner_text().startswith("⚠")
+
+        atrasado.locator(".cac-ag-mudar").click()
+        janela = aba.locator("#cac-agendar")
+        janela.wait_for()
+        assert "Está:" in janela.inner_text() and "Vai ficar:" in janela.inner_text()
+        _escolher(aba, "Amanhã")
+        _escolher(aba, ana.name)
+        assert "(amanhã) · " + ana.name in janela.locator(".cac-agendar-depois").inner_text()
+        _salvar_agenda(aba)
+
+        # A agenda vai sozinha para onde o agendamento ficou.
+        assert _quantos(aba) == {"feitos": 1, "atrasados": 0, "hoje": 0, "porvir": 1}
+        assert aba.locator(".cac-ag-momentos button[data-momento='porvir']").get_attribute("aria-pressed") == "true"
+        assert "É amanhã" in aba.locator(".cac-ag").inner_text()
+        assert aba.locator(".cac-rotulo-agendado i").first.inner_text().startswith("📅")
+        db.session.expire_all()
+        plano = _casa.Plano.query.filter_by(bloco=base["a"]).one()
+        assert (plano.data.isoformat(), plano.responsavel) == (_casa.em(1), ana.name)
+
+        _momento(aba, "feitos")
+        assert "Concluído em" in aba.locator(".cac-ag").inner_text() and aba.locator(".cac-ag-mudar").count() == 0
+        assert not erros, erros
+    finally:
+        contexto.close()
+
+
+@pytest.mark.parametrize("celular", [True, False], ids=["celular", "computador"])
+def test_novo_agendamento_pelo_mapa(navegador, client, base, celular):
+    ana = _casa.agente()
+    _casa.entrar(client, ana)
+    contexto, aba, erros = _abrir_agenda(navegador, client, celular)
+    try:
+        aba.locator(".cac-ag-novo").click()
+        barra = aba.locator("#cac-escolha")
+        barra.wait_for()
+        aba.wait_for_timeout(700)  # no celular, o painel recolhe para o mapa aparecer
+        assert barra.locator("button", has_text="Continuar").is_disabled()
+        mapa = aba.locator("#cac-mapa").bounding_box()
+        meio = (mapa["x"] + mapa["width"] / 2, mapa["y"] + mapa["height"] / 2)
+        tocar = aba.touchscreen.tap if celular else aba.mouse.click
+        tocar(*meio)
+        aba.wait_for_function("() => document.getElementById('cac-escolha').textContent.includes('1 quarteirão escolhido')")
+        assert _casa.Plano.query.count() == 0  # escolher não salva nada
+        barra.locator("button", has_text="Continuar").click()
+
+        # O trabalhador é sempre uma escolha: antes vinha marcado quem estava usando o aparelho.
+        salvar = aba.locator("#cac-agendar footer .cac-botao.forte")
+        assert salvar.is_disabled() and salvar.inner_text() == "Escolha o trabalhador"
+        _escolher(aba, "Amanhã")
+        _escolher(aba, ana.name)
+        assert salvar.inner_text() == "Agendar para amanhã"
+        caixa, janela = salvar.bounding_box(), aba.viewport_size
+        assert caixa["x"] >= 0 and caixa["y"] + caixa["height"] <= janela["height"]  # sempre à vista
+        _salvar_agenda(aba)
+        assert barra.count() == 0 and _quantos(aba)["porvir"] == 1
+        plano = _casa.Plano.query.one()
+        assert (plano.bloco, plano.data.isoformat(), plano.responsavel_id, plano.atividade) == (base["a"], _casa.em(1), ana.id, "VI_ROTINA")
+
+        # Cancelar a escolha volta para a agenda sem mudar nada.
+        aba.locator(".cac-ag-novo").click()
+        aba.locator("#cac-escolha button", has_text="Cancelar").click()
+        assert aba.locator(".cac-ag-momentos").is_visible() and _casa.Plano.query.count() == 1
+        assert not erros, erros
+    finally:
+        contexto.close()
+
+
+def test_no_quarteirao_agendar_de_novo_pergunta_se_troca_ou_acrescenta(navegador, client, base):
+    ana = _casa.agente()
+    _casa.entrar(client, ana)
+    _casa.agendamento(base["a"], 2, ana)
+    contexto, aba, erros = _abrir_agenda(navegador, client)
+    try:
+        # Na agenda, tocar no quarteirão (mesmo em cima das casas) abre a linha do tempo dele, não um imóvel.
+        mapa = aba.locator("#cac-mapa").bounding_box()
+        aba.locator(".cac-rotulo-agendado").first.wait_for(state="attached")
+        aba.mouse.click(mapa["x"] + mapa["width"] / 2, mapa["y"] + mapa["height"] / 2)
+        bloco = aba.locator(".cac-ag-bloco")
+        bloco.wait_for()
+        assert aba.locator("#cac-ficha").is_hidden() and "Faltam 2 dias" in bloco.inner_text()
+
+        def agendar_para_amanha(opcao):
+            aba.locator(".cac-ag-bloco button", has_text="Agendar outra data").click()
+            aba.locator(".cac-agendar-aviso").wait_for()
+            _escolher(aba, "Amanhã")
+            _escolher(aba, opcao)
+            _escolher(aba, ana.name)
+            _salvar_agenda(aba)
+
+        agendar_para_amanha("Trocar por")
+        assert {p.data.isoformat() for p in _casa.Plano.query.all()} == {_casa.em(1)}
+        aba.locator(".cac-ag-bloco button", has_text="Agendar outra data").click()
+        aba.locator("#cac-agendar input[type=date]").fill(_casa.em(9))
+        _escolher(aba, "Manter e acrescentar")
+        _escolher(aba, ana.name)
+        _salvar_agenda(aba)
+        assert {p.data.isoformat() for p in _casa.Plano.query.all()} == {_casa.em(1), _casa.em(9)}
+        assert aba.locator(".cac-ag-bloco .cac-ag").count() == 2
+        assert not erros, erros
+    finally:
+        contexto.close()
+
+
+def test_mudar_varios_atrasados_juntos_mantem_o_trabalhador_de_cada_um(navegador, client, base):
+    ana, bia = _casa.agente(), _casa.agente("bia@example.test", "Bia Souza")
+    _casa.entrar(client, ana)
+    _casa.agendamento(base["a"], -33, ana)
+    _casa.agendamento(base["b"], -12, bia)
+    contexto, aba, erros = _abrir_agenda(navegador, client)
+    try:
+        aba.locator("button", has_text="Marcar todos (2)").click()
+        aba.locator("button", has_text="Mudar marcados").click()
+        assert "Mudar 2 agendamentos" in aba.locator("#cac-agendar-titulo").inner_text()
+        _escolher(aba, "Amanhã")
+        _salvar_agenda(aba)
+        assert {(p.bloco, p.data.isoformat(), p.responsavel) for p in _casa.Plano.query.all()} == {
+            (base["a"], _casa.em(1), ana.name), (base["b"], _casa.em(1), bia.name)}
+        assert aba.locator("button", has_text="Mudar marcados").count() == 0
+        assert not erros, erros
+    finally:
+        contexto.close()
+
+
+def test_quem_comecou_so_troca_de_trabalhador_e_conflito_aparece_na_janela(navegador, client, base):
+    from extensions import db
+
+    ana, bia = _casa.agente(), _casa.agente("bia@example.test", "Bia Souza")
+    _casa.entrar(client, ana)
+    _casa.agendamento(base["a"], -10, ana)
+    _casa.enviar(client, _casa.visita(base["a"]))
+    contexto, aba, erros = _abrir_agenda(navegador, client)
+    try:
+        cartao = aba.locator(".cac-ag[data-situacao='andamento']")
+        assert "Começou e não terminou" in cartao.inner_text()
+        assert cartao.locator("input[type=checkbox]").count() == 0 and cartao.locator("button", has_text="Retirar").count() == 0
+        cartao.locator(".cac-ag-mudar", has_text="Trocar trabalhador").click()
+        janela = aba.locator("#cac-agendar")
+        assert janela.locator(".cac-dias").count() == 0 and "Continua em" in janela.inner_text()
+        assert janela.locator("footer .cac-botao.forte").inner_text() == "Nada mudou"
+        _escolher(aba, bia.name)
+        # Outro aparelho mexe antes de salvar: o erro aparece na janela e nada se perde.
+        plano = _casa.Plano.query.one()
+        plano.responsavel_id, plano.responsavel = None, None
+        db.session.commit()
+        janela.locator("footer .cac-botao.forte").click()
+        aba.wait_for_function("() => document.querySelector('#cac-agendar [role=alert]').textContent.includes('mudou em outro aparelho')")
+        db.session.expire_all()
+        assert _casa.Plano.query.one().responsavel_id is None
+        # Conferido de novo com a agenda atualizada, salva.
+        _salvar_agenda(aba)
+        db.session.expire_all()
+        plano = _casa.Plano.query.one()
+        assert (plano.responsavel, plano.data.isoformat()) == (bia.name, _casa.em(-10))
+        assert not erros, erros
+    finally:
+        contexto.close()
+
+
+def test_plano_aberto_por_teste_excluido_avisa_e_pode_ser_retirado(navegador, client, base):
+    """O caso do 321: aparecia salvo para quem testou, sem dizer por quê e sem dar para tirar."""
+    _casa.entrar(client, _casa.agente())
+    _casa.enviar(client, _casa.visita(base["a"], "novo-teste000001", "FECHADO", "visita-teste", numero="Teste"))
+    client.post(_casa.RAIZ + "/imoveis-campo/excluir", json={"imovel": "novo-teste000001"}, **_casa.HTTPS)
+    contexto, aba, erros = _abrir_agenda(navegador, client)
+    aba.on("dialog", lambda dialogo: dialogo.accept())
+    try:
+        cartao = aba.locator(".cac-ag")
+        assert "Ninguém agendou" in cartao.inner_text()
+        cartao.locator(".destructive-actions summary").click()
+        cartao.locator("button", has_text="Retirar").click()
+        aba.wait_for_function("() => !document.querySelector('.cac-ag')")
+        assert _quantos(aba)["hoje"] == 0
+        assert _casa.Plano.query.count() == 0 and _casa.Visita.query.count() == 1
+        assert not erros, erros
+    finally:
+        contexto.close()
+
+
+def test_na_rua_a_missao_separa_hoje_atrasados_e_por_vir(navegador, client, base):
+    ana = _casa.agente()
+    _casa.entrar(client, ana)
+    _casa.agendamento(base["a"], -3, ana)
+    _casa.agendamento(base["b"], 2, ana)
+    contexto, aba, erros = _abrir_agenda(navegador, client, celular=True)
+    try:
+        aba.locator("button[data-modo='rua']").click()
+        painel = aba.locator("#cac-conteudo")
+        aba.locator(".cac-ag-proximos").wait_for()
+        titulos = painel.locator("h3").all_inner_texts()
+        assert "Atrasados" in titulos and "Por vir" in titulos and "Para hoje" not in titulos
+        # No quarteirão, a linha do tempo fica recolhida para as casas virem primeiro.
+        aba.locator(".cac-linha-bloco").first.click()
+        resumo = aba.locator(".cac-ag-rua summary").first
+        assert resumo.inner_text().endswith("Agendamentos (1)") and not aba.locator(".cac-ag-rua .cac-ag").is_visible()
+        resumo.click()
+        assert "Atrasado há 3 dias" in aba.locator(".cac-ag-rua .cac-ag").inner_text()
+        assert not erros, erros
+    finally:
+        contexto.close()

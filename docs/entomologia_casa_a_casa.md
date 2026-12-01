@@ -14,21 +14,31 @@ barra lateral do SFA. Tela própria, leve, pensada primeiro para o celular.
   mesmo formato da lista de casas: "Rua 26"). Vai junto na base guardada no
   aparelho, então aparece também sem internet.
   Não depende de imagem de fundo; "ruas ao fundo" é opcional e precisa de internet.
-- **Escritório**: escolhe dia e trabalhador, seleciona vários quarteirões no
-  mapa ou pela busca (número, rua, bairro e setor), confere a carga e salva o
-  lote. Clicar apenas seleciona; não altera o plano. Os atalhos mostram os próximos
-  cinco dias de segunda a sexta; o calendário permite outras datas até 60 dias à frente.
-  A tabela de carga compara trabalhadores por dia. O mapa colore o plano da data escolhida
-  por responsável. A revisão avisa quando o lote troca responsáveis ou acrescenta datas
-  a quarteirões já previstos. Reagendar move a data de um quarteirão que ainda não começou;
-  se há visitas ou destino ocupado, o servidor preserva o lote. Cada alteração leva a
-  versão mostrada na tela; estado divergente responde 409 e pede nova conferência.
-  Ao planejar escolhe também a **atividade**: avaliação de densidade larvária (ADL),
+- **Cores do mapa**: dizem a situação, nos dois modos, na ordem do tempo. Por vir: roxo
+  tracejado (📅 data). Agora: amarelo (hoje), azul (em andamento) e vermelho (⚠, a data
+  passou e não começou). Já aconteceu: verde (✓) e cinza. Quem vai fazer aparece no nome
+  dentro do quarteirão. O em andamento de uma data passada leva ⚠ na contagem.
+- **Agenda** (escritório): separa Feitos (7 dias), Atrasados, Hoje e Por vir, com filtro por
+  pessoa. "Novo agendamento" escolhe quarteirões no mapa ou pela busca; tocar em um
+  quarteirão mostra a linha do tempo dele. Criar e mudar usam a **mesma janela** (dia,
+  trabalhador e atividade), que mostra "Está" e "Vai ficar". Nada muda antes de salvar, e o
+  trabalhador do novo precisa ser escolhido. Quem já tem outra data: a pessoa decide se
+  troca ou acrescenta. Vários agendamentos podem ser marcados e mudados juntos, mantendo
+  o trabalhador de cada um. As datas vão de hoje até 60 dias à frente.
+  O servidor grava o lote inteiro ou nada (ação `agendar`), depois de conferir a versão
+  mostrada do dia de origem e do de destino; se a agenda mudou, responde 409.
+  **Quem já começou** troca de trabalhador, mas não de data nem sai da agenda: a contagem
+  recomeçaria. Cada visita conta só para o agendamento da época dela, e a visita em
+  endereço acrescentado e depois excluído não conta como começo (`nv` no estado).
+  O plano aberto por um registro em campo, sem ninguém agendar, é identificado (`au`).
+  O atrasado concluído aparece em Feitos pelo dia em que foi concluído. Uma data em aberto
+  anterior a outra já concluída deixa de aparecer, mas continua no banco e nos relatórios.
+  Ao agendar escolhe também a **atividade**: avaliação de densidade larvária (ADL),
   visita a imóveis ou controle de criadouro, estas duas de rotina ou pendência. A
   atividade vai para o roteiro A4, para cada visita registrada no quarteirão e para o relatório.
   O administrador vê **＋ Novo trabalhador**: informa o e-mail de uma conta do site e
   ela entra na equipe "Combate à dengue" (revogável no painel da equipe).
-- **Quarteirão dividido em L**: na agenda, "Dividir em L" reparte o quarteirão do dia
+- **Quarteirão dividido em L**: na agenda, "Dividir" reparte o quarteirão do dia
   entre duas pessoas. Cada uma fica com um L, os dois lados em torno de um canto
   (L Nordeste + L Sudoeste, ou L Noroeste + L Sudeste). O quarteirão é girado para
   ficar alinhado ao seu lado mais comprido; a diagonal entre os outros dois cantos
@@ -36,7 +46,7 @@ barra lateral do SFA. Tela própria, leve, pensada primeiro para o celular.
   linha tracejada e o nome de cada pessoa no seu canto; na rua, a lista abre em
   "Meu L", a missão e "Salvar e próxima" contam só o seu L, e "Concluir meu L" fecha só
   a sua parte (o quarteirão conclui quando as duas metades concluem). Cada pessoa
-  imprime o roteiro do seu L. "Juntar Ls" desfaz a divisão enquanto nenhuma parte foi concluída.
+  imprime o roteiro do seu L. "Reunir" desfaz a divisão enquanto nenhuma parte foi concluída.
 - **Relatório** (aba do escritório): abre no histórico, com uma linha por dia que tem
   quarteirão planejado ou visitado (hoje sempre aparece), separado por mês e com o resumo
   de cada dia (`…/relatorio-dias.json`). Tocar no dia abre o relatório; "← Todos os dias"

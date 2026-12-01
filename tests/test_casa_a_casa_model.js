@@ -269,3 +269,49 @@ assert.deepEqual([concluidoReal.inicio, concluidoReal.prog.feitas], ['2026-10-10
   assert.equal(M.longeDoBloco(quadra(570), norte(600), x), false);
   assert.equal(M.longeDoBloco(quadra(570), norte(640), x), true);
 }
+
+// --- agenda: situação e momento de cada agendamento, e a conferência do lote antes de salvar
+{
+  const plano = (d, extra) => Object.assign({ b: 'q', d, c: null, ri: 1, r: 'Ana', pt: '', nv: 0 }, extra);
+  const quadra = (id, ...planos) => ({ id, n: id, planos });
+  const ver = bloco => M.agendamentos(bloco, HOJE).map(i => [i.dia, i.situacao, i.momento]);
+  assert.deepEqual(ver(quadra('a', plano('2026-10-20'), plano('2026-10-01'), plano(HOJE), plano('2026-10-05', { nv: 2 }), plano('2026-09-30', { c: '2026-10-12T15:00:00Z' }))), [
+    ['2026-09-30', 'concluido', 'feitos'], ['2026-10-01', 'atrasado', 'atrasados'], ['2026-10-05', 'andamento', 'atrasados'],
+    [HOJE, 'planejado', 'hoje'], ['2026-10-20', 'agendado', 'porvir']]);
+  const metades = M.agendamentos(quadra('a', plano(HOJE, { pt: 'NE', c: HOJE + 'T12:00:00Z' }), plano(HOJE, { pt: 'SO' })), HOJE);
+  assert.deepEqual([metades.length, metades[0].parcial, metades[0].dividido, metades[0].concluido, metades[0].momento], [1, true, true, false, 'hoje']);
+  assert.equal(M.agendamentos(quadra('a', plano('2026-09-30', { c: '2026-10-12T15:00:00Z' })), HOJE)[0].quando, '2026-10-12');
+
+  // O mapa usa as mesmas situações da agenda.
+  const noMapa = (...planos) => M.estadoDoBloco(planos, casas, mapa(), HOJE, 60).tipo;
+  assert.deepEqual([noMapa(plano('2026-10-01')), noMapa(plano(HOJE)), noMapa(plano('2026-10-20')), noMapa(plano('2026-10-01', { nv: 1 }))],
+    ['atrasado', 'planejado', 'agendado', 'andamento']);
+  assert.equal(M.estadoDoBloco([plano('2026-10-01'), plano('2026-10-20')], casas, mapa(), HOJE, 60).futuro.d, '2026-10-20');
+  assert.deepEqual(Array.from(new Set(Object.values(M.BLOCOS).map(c => c.quando))), ['Por vir', 'Agora', 'Já aconteceu', 'Livre']);
+
+  // Visita guardada no aparelho conta para o agendamento da época dela, sem mexer no original.
+  const originais = [plano('2026-10-01'), plano('2026-10-20')];
+  assert.deepEqual(M.contarFila(originais, [{ data: HOJE }, { data: '2026-09-01' }]).map(p => p.nv), [1, 0]);
+  assert.deepEqual(originais.map(p => p.nv), [0, 0]);
+
+  const preparar = (alvos, dia, mover = true) => {
+    const r = M.prepararAgendamento(alvos, dia, HOJE, mover);
+    return { prontos: r.prontos.map(x => [x.bloco.id, x.de]), fora: r.fora.map(x => x.bloco.id + ': ' + x.motivo), r };
+  };
+  const livre = quadra('livre'), atrasado = quadra('atrasado', plano('2026-10-01')), comecou = quadra('comecou', plano('2026-10-05', { nv: 3 }));
+  const duas = quadra('duas', plano('2026-10-01'), plano('2026-10-20')), feito = quadra('feito', plano(HOJE, { c: HOJE + 'T12:00:00Z' }));
+  // Novo: troca a data que já existe, ou acrescenta, conforme a escolha; com duas datas nunca adivinha.
+  const novos = [livre, atrasado, comecou, duas, feito].map(bloco => ({ bloco }));
+  assert.deepEqual(preparar(novos, '2026-10-15').prontos, [['livre', null], ['atrasado', '2026-10-01'], ['comecou', null], ['duas', null], ['feito', null]]);
+  assert.deepEqual(preparar(novos, '2026-10-15', false).prontos, [['livre', null], ['atrasado', null], ['comecou', null], ['duas', null], ['feito', null]]);
+  const hojeMesmo = preparar(novos, HOJE);
+  assert.deepEqual(hojeMesmo.fora, ['feito: já foi concluído nessa data, no todo ou em parte']);
+  assert.deepEqual([hojeMesmo.r.emCurso.map(b => b.id), hojeMesmo.r.variasDatas.map(b => b.id)], [['comecou'], ['duas']]);
+  assert.deepEqual(preparar([{ bloco: duas }], '2026-10-20').prontos, [['duas', '2026-10-20']], 'já está no dia: só atualiza');
+  // Mudar: quem começou não muda de data (mas troca de trabalhador), e destino ocupado fica de fora.
+  assert.deepEqual(preparar([{ bloco: comecou, de: '2026-10-05' }], HOJE).fora, ['comecou: já começou: a data não muda']);
+  assert.deepEqual(preparar([{ bloco: comecou, de: '2026-10-05' }], '2026-10-05').prontos, [['comecou', '2026-10-05']]);
+  assert.deepEqual(preparar([{ bloco: duas, de: '2026-10-01' }], '2026-10-20').fora, ['duas: já tem outro agendamento nessa data']);
+  assert.deepEqual(preparar([{ bloco: duas, de: '2026-10-01' }, { bloco: duas, de: '2026-10-20' }], HOJE).fora, ['duas: está marcado em mais de uma data']);
+  assert.deepEqual(preparar([{ bloco: livre, de: '2026-10-01' }], HOJE).fora, ['livre: não está mais na agenda']);
+}
