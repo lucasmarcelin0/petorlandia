@@ -5,7 +5,7 @@
   root.CasaACasaPlanejamento = function (ui) {
     const { S, cfg, h, casasDe, dataBr, somarDias, corDoAgente, emAberto, desenhar, desenharPainel,
       selecionarBloco, comecarEscolha, terminarEscolha, mudarPlano, concluirBloco, removerDoPlano, irParaBloco, imprimir,
-      dividirBloco, juntarBloco, incluirTrabalhador, nomeDaParte, nomeDaAtividade, fotografiaPlano } = ui;
+      dividirBloco, juntarBloco, incluirTrabalhador, nomeDaParte, nomeDaAtividade, fotografiaPlano, abrirExclusaoDeTeste } = ui;
     const M = root.CasaACasaModel;
     const nomeDia = dia => new Intl.DateTimeFormat('pt-BR', { weekday: 'short', timeZone: 'UTC' }).format(new Date(dia + 'T12:00:00Z'));
     const pessoas = () => (cfg.equipe || []).concat([{ id: null, nome: 'Sem responsável' }]);
@@ -209,6 +209,9 @@
             }) : null] : null,
           cfg.registra && !item.concluido && item.comecou && atual && !noQuarteirao ? h('button', { type: 'button', onclick: () => concluirBloco(b) }, '🏁 Concluir') : null,
           h('button', { type: 'button', onclick: () => imprimirDia(item.dia, { bloco: b }) }, 'Roteiro A4'),
+          cfg.urls.excluir_testes ? acao('Excluir dados de teste',
+            evento => abrirExclusaoDeTeste(b, item.dia, evento.currentTarget), 'cac-ag-retirar',
+            { 'aria-haspopup': 'dialog', 'data-destructive-confirmation': true }) : null,
           cfg.registra && !fechado && !item.comecou ? acao('Retirar', () => removerDoPlano(b, item.dia), 'cac-ag-retirar') : null),
         cfg.registra && item.comecou && !item.concluido ? h('p', { class: 'cac-nota' }, 'Já começou: a data não muda, para não perder o que foi feito. Conclua para encerrar.') : null);
     }

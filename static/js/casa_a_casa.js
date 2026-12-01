@@ -63,7 +63,7 @@
   const S = {
     base: null, blocos: [], porId: new Map(), casaPorId: new Map(),
     planos: [], visitas: new Map(), doDia: new Map(), ultimas: new Map(), agentes: [],
-    hoje: hojeNoAparelho(), cursor: 0, completo: false, csrf: cfg.csrf,
+    hoje: hojeNoAparelho(), cursor: 0, revisao: 0, completo: false, csrf: cfg.csrf,
     fila: lerLocal(FILA, []), acoes: lerLocal(ACOES, []), recusadas: lerLocal(RECUSADAS, []),
     solicitacoes: lerLocal(SOLICITACOES, []), fotosNaMemoria: new Map(), moradores: new Map(), solicitacoesDoImovel: new Map(),
     movendo: null, removidosLocais: new Set(), posicoesAjustadas: new Map(),
@@ -207,6 +207,12 @@
 
   function aplicarEstado(dados) {
     if (dados.csrf) S.csrf = dados.csrf;
+    if (dados.revisao < S.revisao) return false;
+    if (dados.revisao > S.revisao) {
+      S.revisao = dados.revisao;
+      S.historicos.clear();
+      S.novas.clear();
+    }
     const mudouDia = dados.hoje && dados.hoje !== S.hoje;
     if (dados.hoje) S.hoje = dados.hoje;
     const assinatura = JSON.stringify(dados.planos);
@@ -229,7 +235,7 @@
     S.cursor = Math.max(S.cursor, dados.cursor || 0);
     S.completo = !mudouDia;
     if (!dados.parcial || (dados.visitas || []).length || mudou) {
-      guardarCache('estado', { hoje: S.hoje, cursor: S.cursor, planos: S.planos, agentes: S.agentes, visitas: Array.from(S.visitas.values()) });
+      guardarCache('estado', { hoje: S.hoje, cursor: S.cursor, revisao: S.revisao, planos: S.planos, agentes: S.agentes, visitas: Array.from(S.visitas.values()) });
     }
     if (S.base && dados.versao_base && dados.versao_base !== S.base.versao && !S.recarregandoBase) {
       S.recarregandoBase = true;
@@ -329,7 +335,8 @@
 
   async function atualizar() {
     try {
-      const sufixo = S.completo && S.cursor ? (cfg.urls.estado.includes('?') ? '&' : '?') + 'desde=' + S.cursor : '';
+      const sufixo = S.completo && S.cursor
+        ? (cfg.urls.estado.includes('?') ? '&' : '?') + 'desde=' + S.cursor + '&revisao=' + S.revisao : '';
       const mudou = aplicarEstado(await pedir(cfg.urls.estado + sufixo));
       S.aoVivo = true; S.precisaEntrar = false;
       if (mudou) { recalcular(); desenhar(); }
@@ -571,33 +578,43 @@
     // Em qualquer zoom e mesmo longe do lugar de origem, o número que está sendo ajustado continua no mapa.
     if (S.movendo) desenharCasaMovendo();
     const visiveis = S.blocos.filter(bloco => naVista(bloco.caixa, limites));
-    // Número do quarteirão: sempre que couber; afastado, só os que têm trabalho.
-    let rotulos = 0;
-    // Com a cidade toda na tela não cabe o número de todos, e o limite deixava de fora justamente os agendados.
-    const soComTrabalho = zoom < ZOOM_ROTULOS || visiveis.length > 450;
-    for (const bloco of visiveis) {
+    const prioritario = bloco => S.blocoAtivo === bloco || !['livre', 'anterior'].includes(bloco.estado.tipo);
+    const prioritarios = visiveis.filter(prioritario);
+    const comNumeroDeQuadra = zoom >= ZOOM_ROTULOS
+      ? prioritarios.concat(visiveis.filter(bloco => !prioritario(bloco))) : prioritarios;
+    const compacto = zoom < ZOOM_CASAS;
+    const ocupados = [];
+    for (const bloco of comNumeroDeQuadra) {
       const tipo = bloco.estado.tipo;
-      if (soComTrabalho && (tipo === 'livre' || tipo === 'anterior') && S.blocoAtivo !== bloco) continue;
-      if (rotulos > 450) continue;
-      // De longe o quarteirão só comporta o número; a situação já está na cor.
+      const local = [bloco.c[1], bloco.c[0]];
       const situacao = zoom >= ZOOM_RUAS ? situacaoNoRotulo(bloco) : [];
       const plano = zoom >= 16 ? planoDoRotulo(bloco) : null;
+      const pessoas = plano ? planosDoRotulo(bloco) : [];
+      const nomes = pessoas.map(p => primeiroNome(p.r)).join(' / ');
+      if (compacto) {
+        const ponto = S.mapa.latLngToContainerPoint(local);
+        const meiaLargura = Math.ceil(Math.max(String(bloco.n).length * 3.5,
+          nomes.length * 2.8 + (nomes ? 4 : 0), ...situacao.map(linha => linha.length * 2.8)) + 4);
+        const meiaAltura = 8 + situacao.length * 6 + (nomes ? 7 : 0);
+        const caixa = L.bounds([ponto.x - meiaLargura, ponto.y - meiaAltura], [ponto.x + meiaLargura, ponto.y + meiaAltura]);
+        if (!prioritario(bloco) && ocupados.some(outra => caixa.overlaps(outra))) continue;
+        ocupados.push(caixa);
+      }
       const icone = L.divIcon({
-        className: 'cac-rotulo cac-rotulo-' + tipo + (S.blocoAtivo === bloco ? ' ativo' : ''),
+        className: 'cac-rotulo cac-rotulo-' + tipo + (compacto ? ' compacto' : '') + (S.blocoAtivo === bloco ? ' ativo' : ''),
         html: '<div><b></b>' + situacao.map(() => '<i></i>').join('') + (plano ? '<u></u>' : '') + '</div>', iconSize: [0, 0],
       });
-      const marcador = L.marker([bloco.c[1], bloco.c[0]], { icon: icone, interactive: false, keyboard: false }).addTo(S.camadaRotulos);
+      const marcador = L.marker(local, { icon: icone, interactive: false, keyboard: false }).addTo(S.camadaRotulos);
       const no = marcador.getElement();
       if (no) {
         no.querySelector('b').textContent = bloco.n;
         no.querySelectorAll('i').forEach((linha, i) => { linha.textContent = situacao[i]; });
         if (plano) {
-          const quem = no.querySelector('u'), todos = planosDoRotulo(bloco);
-          quem.textContent = todos.map(p => primeiroNome(p.r)).join(' / ');
-          quem.style.background = todos.length > 1 ? '#12343b' : corDoAgente(plano.ri);
+          const quem = no.querySelector('u');
+          quem.textContent = nomes;
+          quem.style.background = pessoas.length > 1 ? '#12343b' : corDoAgente(plano.ri);
         }
       }
-      rotulos += 1;
     }
     const casas = [];
     if (zoom >= ZOOM_CASAS) for (const bloco of visiveis) for (const casa of casasDe(bloco)) if (limites.contains([casa.y, casa.x]) && !(S.movendo && S.movendo.casa.id === casa.id)) casas.push(casa);
@@ -1039,6 +1056,78 @@
     const local = S.acoes.findIndex(a => a.acao === 'concluir' && a.blocos.includes(bloco.id));
     if (local >= 0) { S.acoes.splice(local, 1); salvarLocal(ACOES, S.acoes); recalcular(); desenhar(); return; }
     mudarPlano({ acao: 'reabrir', blocos: [bloco.id] }, () => nomeDoBloco(bloco) + ' reaberto');
+  }
+
+  async function abrirExclusaoDeTeste(bloco, dataInicial, origem) {
+    if (!cfg.urls.excluir_testes || $('cac-excluir-testes')) return;
+    const campo = h('select', { disabled: true }, h('option', { value: '' }, 'Escolha a data'));
+    const detalhe = h('p', { role: 'status' }, 'Buscando registros…');
+    const erro = h('p', { class: 'cac-alerta-texto', role: 'alert' });
+    const excluir = h('button', { type: 'button', class: 'cac-botao perigo', disabled: true }, 'Confirmar exclusão');
+    const cancelar = h('button', { type: 'button', class: 'cac-botao', autofocus: true, onclick: () => dialogo.close() }, 'Cancelar');
+    const dialogo = h('dialog', { id: 'cac-excluir-testes', class: 'cac-divisao-dialogo cac-agendar', 'aria-labelledby': 'cac-excluir-titulo' },
+      h('header', { class: 'cac-divisao-topo' }, h('div', {},
+        h('h2', { id: 'cac-excluir-titulo' }, 'Excluir dados de teste'),
+        h('p', {}, `${nomeDoBloco(bloco)} · SC ${bloco.s}`))),
+      h('div', { class: 'cac-agendar-corpo' },
+        h('label', { class: 'cac-campo' }, h('span', {}, 'Data dos registros'), campo),
+        detalhe, h('p', {}, 'A confirmação retira todas as visitas e agendamentos deste quarteirão na data escolhida. Confira se todos são de teste.'), erro),
+      h('footer', { class: 'cac-agendar-rodape' }, h('div', {}, cancelar, excluir)));
+    const dias = new Map();
+    let enviando = false;
+    const resumo = () => dias.get(campo.value);
+    const atualizarDetalhe = () => {
+      const dia = resumo();
+      excluir.disabled = !dia;
+      detalhe.textContent = dia
+        ? [plural(dia.visitas, 'visita', 'visitas'), plural(dia.planos, 'registro de agenda', 'registros de agenda'), ...dia.equipe].join(' · ')
+        : (dias.size ? 'Selecione a data que deseja excluir.' : 'Nenhum registro de visita ou agenda neste quarteirão.');
+    };
+    campo.addEventListener('change', atualizarDetalhe);
+    dialogo.addEventListener('cancel', evento => { if (enviando) evento.preventDefault(); });
+    dialogo.addEventListener('close', () => { dialogo.remove(); origem?.focus(); });
+    excluir.addEventListener('click', async () => {
+      const dia = resumo();
+      if (!dia || enviando) return;
+      if (!navigator.onLine) { erro.textContent = 'Conecte à internet para excluir os registros.'; return; }
+      enviando = campo.disabled = excluir.disabled = cancelar.disabled = true;
+      erro.textContent = '';
+      try {
+        const dados = await pedir(cfg.urls.excluir_testes, { bloco: bloco.id, data: dia.data, conferencia: dia.conferencia });
+        dialogo.close();
+        aplicarEstado(dados);
+        recalcular(); desenhar();
+        avisar('Dados de teste excluídos.', 'bom');
+      } catch (falha) {
+        erro.textContent = falha.message;
+        // Uma nova prévia é necessária se os registros tiverem mudado.
+        if (falha.conflito) {
+          dias.delete(dia.data);
+          campo.selectedOptions[0].remove();
+          atualizarDetalhe();
+        }
+      } finally {
+        enviando = cancelar.disabled = false;
+        campo.disabled = !dias.size;
+        excluir.disabled = !resumo();
+      }
+    });
+    document.body.append(dialogo);
+    dialogo.showModal();
+    try {
+      const dados = await pedir(cfg.urls.excluir_testes + '?bloco=' + encodeURIComponent(bloco.id));
+      if (!dialogo.open) return;
+      for (const dia of dados.dias) {
+        dias.set(dia.data, dia);
+        campo.append(h('option', { value: dia.data }, dia.data.split('-').reverse().join('/')));
+      }
+      if (dias.has(dataInicial)) campo.value = dataInicial;
+      campo.disabled = !dias.size;
+      atualizarDetalhe();
+    } catch (falha) {
+      detalhe.textContent = '';
+      erro.textContent = falha.message;
+    }
   }
 
   function registrar(casa, dados, seguir, escolherLocal) {
@@ -1926,7 +2015,9 @@
             ? h('button', { type: 'button', class: 'cac-botao', onclick: () => reabrirBloco(bloco) }, 'Reabrir quarteirão')
             : (emAberto(bloco) || prog.feitas
               ? h('button', { type: 'button', class: 'cac-botao forte', onclick: () => concluirBloco(bloco) }, temMeuL ? `Concluir meu ${nomeDaParte(meu.pt)} 🏁` : 'Concluir quarteirão 🏁') : null),
-          rua ? h('button', { type: 'button', class: 'cac-botao', onclick: () => abrirCasa({ id: '', rua: '', n: '', cp: '', bloco }, true) }, '＋ Imóvel que não está na lista') : null) : null,
+          rua ? h('button', { type: 'button', class: 'cac-botao', onclick: () => abrirCasa({ id: '', rua: '', n: '', cp: '', bloco }, true) }, '＋ Imóvel que não está na lista') : null,
+          cfg.urls.excluir_testes ? h('button', { type: 'button', class: 'cac-botao perigo', 'aria-haspopup': 'dialog', 'data-destructive-confirmation': true,
+            onclick: evento => abrirExclusaoDeTeste(bloco, null, evento.currentTarget) }, 'Excluir dados de teste') : null) : null,
         abertos.length > 1 || (abertos[0] && abertos[0].pt)
           ? h('div', { class: 'cac-divisao' }, h('strong', {}, 'Quarteirão dividido em L'),
             abertos.map(p => h('p', {}, h('i', { class: 'cac-agente-cor', style: `background:${corDoAgente(p.ri)}` }),
@@ -2251,7 +2342,7 @@
 
   const planejamento = window.CasaACasaPlanejamento({ S, cfg, h, casasDe, dataBr, somarDias, corDoAgente,
     emAberto, desenhar, desenharPainel, selecionarBloco, comecarEscolha, terminarEscolha, mudarPlano, concluirBloco, removerDoPlano, irParaBloco, imprimir,
-    dividirBloco, juntarBloco, incluirTrabalhador, nomeDaParte, nomeDaAtividade, fotografiaPlano });
+    dividirBloco, juntarBloco, incluirTrabalhador, nomeDaParte, nomeDaAtividade, fotografiaPlano, abrirExclusaoDeTeste });
   const impressao = window.CasaACasaImpressao({ S, h, casasDe, dataBr, nomeDaParte, nomeDaAtividade });
   const relatorio = window.CasaACasaRelatorio({ S, cfg, h, dataBr, somarDias, pedir, avisar, desenharPainel, nomeDaParte, nomeDaAtividade,
     abrirBloco: id => { const bloco = S.porId.get(id); if (bloco) { S.blocoAtivo = bloco; S.aba = 'quarteirao'; desenhar(); irParaBloco(bloco); } } });

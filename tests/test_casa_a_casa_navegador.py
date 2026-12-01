@@ -961,8 +961,52 @@ def test_com_a_cidade_na_tela_o_numero_dos_agendados_aparece(navegador, client, 
     try:
         aba.set_viewport_size({"width": 1900, "height": 1200})
         aba.locator("#cac-cidade").click()
-        aba.wait_for_function("() => document.querySelectorAll('.cac-rotulo').length === 4")
-        assert aba.locator(".cac-rotulo-atrasado").count() == 4 and aba.locator(".cac-rotulo-livre").count() == 0
+        aba.wait_for_function("() => document.querySelectorAll('.cac-rotulo-atrasado').length === 4")
+        assert not erros, erros
+    finally:
+        contexto.close()
+
+
+def test_numeros_dos_quarteiroes_permanecem_visiveis_sem_os_pontos_das_casas(navegador, client, base):
+    _casa.entrar(client, _casa.agente())
+    contexto, aba, erros = _abrir_agenda(navegador, client)
+    try:
+        aba.set_viewport_size({"width": 1900, "height": 1200})
+        aba.wait_for_function("() => CasaACasa.estado.alvosCasas.length > 0")
+        aba.evaluate("""() => {
+            const mapa = CasaACasa.estado.mapa;
+            mapa.setZoom(15.5, {animate: false});
+        }""")
+        aba.wait_for_function("() => CasaACasa.estado.alvosCasas.length === 0")
+        assert aba.locator(".cac-rotulo-livre.compacto b").count() > 100
+        assert not erros, erros
+    finally:
+        contexto.close()
+
+
+def test_admin_exclui_dados_de_teste_pelo_cartao_da_agenda(navegador, client, base):
+    _casa.entrar(client, _casa.agente())
+    assert _casa.enviar(client, _casa.visita(base["a"], data=_casa.em(-1))).json["novas"] == 1
+    _casa.entrar(client, _casa.conta("admin-exclusao-ui@example.test", role="admin"))
+    contexto, aba, erros = _abrir_agenda(navegador, client, celular=True)
+    try:
+        cartao = aba.locator(".cac-ag")
+        aba.wait_for_function("() => CasaACasa.estado.planos.length === 1", timeout=5000)
+        assert _momento(aba, "atrasados") == 1
+        assert not erros, erros
+        botao = cartao.get_by_role("button", name="Excluir dados de teste")
+        botao.click(timeout=5000)
+        janela = aba.get_by_role("dialog", name="Excluir dados de teste")
+        janela.get_by_text("1 visita · 1 registro de agenda", exact=False).wait_for()
+        assert janela.get_by_label("Data dos registros").input_value() == _casa.em(-1)
+        janela.get_by_role("button", name="Cancelar").click()
+        assert _casa.Plano.query.count() == 1
+
+        botao.click(timeout=5000)
+        janela.get_by_role("button", name="Confirmar exclusão").click()
+        aba.get_by_text("Dados de teste excluídos.", exact=True).wait_for()
+        assert janela.count() == cartao.count() == _casa.Plano.query.count() == 0
+        assert _casa.Visita.query.one().excluido_em is not None
         assert not erros, erros
     finally:
         contexto.close()
