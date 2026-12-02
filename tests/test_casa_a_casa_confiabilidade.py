@@ -259,3 +259,49 @@ def test_visita_de_outro_agente_com_a_ficha_aberta_nao_obriga_a_refazer(navegado
         assert not erros, erros
     finally:
         contexto.close()
+
+
+def test_telefone_incompleto_nao_derruba_a_visita_e_fica_marcado_para_corrigir(navegador, client, base):
+    """Telefone do morador anotado pela metade: antes o botão Incluir recusava e, se chegasse assim ao servidor,
+    a visita inteira era recusada. Agora tudo é guardado como foi anotado e fica marcado para corrigir."""
+    from models.entomologia import EntomologiaImovelMorador as Morador, EntomologiaVisitaDomiciliar as V
+
+    contexto = _abrir(navegador, client)
+    try:
+        aba, erros = _pagina(contexto)
+        _abrir_casa(aba, "10")
+        aba.locator(".cac-moradores summary").click()
+        aba.locator("input[aria-label='Nome do morador']").fill("Maria")
+        aba.locator("input[aria-label='Telefone do morador']").fill("9999")
+        aba.locator(".cac-morador-novo button").click()
+        assert "Maria" in aba.locator(".cac-moradores-lista").inner_text()
+        aba.locator(".cac-situacoes button[data-id='FECHADO']").click()
+        aba.locator(".cac-ficha-acoes").get_by_role("button", name="Salvar", exact=True).click()
+        _tela._fila_vazia(aba)
+        assert V.query.count() == 1
+        morador = Morador.query.one()
+        assert (morador.nome, morador.telefone) == ("Maria", "9999")
+        assert "Para conferir" in aba.locator("#cac-faixa").inner_text()
+
+        # Na ficha, o telefone aparece para conferir; corrigir mantém o mesmo morador.
+        _abrir_casa(aba, "10")
+        aba.locator(".cac-moradores summary").click()
+        item = aba.locator(".cac-moradores-lista li.conferir")
+        item.wait_for()
+        assert "telefone incompleto" in item.inner_text()
+        item.get_by_role("button", name="Corrigir").click()
+        aba.locator("input[aria-label='Telefone do morador']").fill("(16) 99999-1234")
+        aba.locator(".cac-morador-novo button", has_text="Salvar correção").click()
+        assert aba.locator(".cac-moradores-lista li.conferir").count() == 0
+        aba.locator(".cac-situacoes button[data-id='TRABALHADO']").click()
+        aba.locator(".cac-ficha-acoes").get_by_role("button", name="Salvar", exact=True).click()
+        _tela._fila_vazia(aba)
+        from extensions import db
+        db.session.expire_all()
+        assert [(m.uuid_local, m.telefone) for m in Morador.query.all()] == [(morador.uuid_local, "16999991234")]
+
+        aba.locator("#cac-faixa").get_by_role("button", name="Entendi").click()
+        assert aba.locator("#cac-faixa").is_hidden()
+        assert not erros, erros
+    finally:
+        contexto.close()
