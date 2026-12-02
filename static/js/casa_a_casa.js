@@ -7,7 +7,7 @@
   // Os mesmos nomes que o service worker preserva ao trocar de versão.
   const CACHE_APP = 'petorlandia-casa-a-casa-v1';
   const CACHE_DADOS = 'petorlandia-casa-a-casa-dados-v1';
-  const FILA = 'cac:fila:v1', ACOES = 'cac:acoes:v1', RECUSADAS = 'cac:recusadas:v1', PREFS = 'cac:prefs:v1';
+  const FILA = 'cac:fila:v1', ACOES = 'cac:acoes:v1', RECUSADAS = 'cac:recusadas:v1', PREFS = 'cac:prefs:v1', RASCUNHO = 'cac:rascunho:v1';
   const SOLICITACOES = 'cac:solicitacoes:v1', CATEGORIAS = 'cac:categorias:v1';
   const ZOOM_CASAS = 16.5, ZOOM_NUMEROS = 17.5, ZOOM_ROTULOS = 14.5, ZOOM_RUAS = 15.5;
   const $ = id => document.getElementById(id);
@@ -31,6 +31,14 @@
   }
   const lerLocal = (chave, padrao) => { try { return JSON.parse(localStorage.getItem(chave)) ?? padrao; } catch (e) { return padrao; } };
   const salvarLocal = (chave, valor) => { try { localStorage.setItem(chave, JSON.stringify(valor)); return true; } catch (e) { return false; } };
+  /* Filas guardadas no aparelho (visitas, conclusões, solicitações, recusadas). O localStorage é o mesmo para
+     todas as abas abertas: cada mudança relê o que está gravado, para uma aba não apagar o que a outra acabou de
+     guardar. Devolve a lista gravada, ou null se o aparelho não deixou gravar (nada muda nesse caso). */
+  function mudarGuardado(chave, mudar) {
+    const atual = lerLocal(chave, []);
+    const nova = mudar(Array.isArray(atual) ? atual : []);
+    return salvarLocal(chave, nova) ? nova : null;
+  }
   // Dia de hoje em Orlândia (aaaa-mm-dd), qualquer que seja o fuso ou o idioma do aparelho.
   const hojeNoAparelho = () => {
     const partes = Object.fromEntries(new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' })
@@ -173,6 +181,22 @@
     return guardada;
   }
 
+  /* Na rua o sinal vai e volta: uma conexão que fica pendurada seguraria o envio (e o "Enviando…") por
+     minutos. Passado o prazo, desiste; o que estava guardado continua guardado e vai na próxima volta. */
+  async function buscarComPrazo(url, opcoes, prazo, ler) {
+    const controle = typeof AbortController === 'function' ? new AbortController() : null;
+    const relogio = controle ? setTimeout(() => controle.abort(), prazo) : null;
+    try {
+      const resposta = await fetch(url, controle ? Object.assign({}, opcoes, { signal: controle.signal }) : opcoes);
+      return await ler(resposta);
+    } catch (erro) {
+      if (erro && erro.name === 'AbortError') throw new Error('A internet está lenta demais agora. O que foi anotado continua guardado neste aparelho.');
+      throw erro;
+    } finally {
+      clearTimeout(relogio);
+    }
+  }
+
   async function pedir(url, corpo, repetir = true) {
     const opcoes = { credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' } };
     if (corpo) {
@@ -184,10 +208,12 @@
       opcoes.headers['X-CSRFToken'] = S.csrf;
       opcoes.body = JSON.stringify(corpo);
     }
-    const resposta = await fetch(url, opcoes);
-    const json = (resposta.headers.get('Content-Type') || '').includes('json');
+    const [resposta, json, dados] = await buscarComPrazo(url, opcoes, corpo ? 45000 : 25000, async resposta => {
+      const json = (resposta.headers.get('Content-Type') || '').includes('json');
+      if (resposta.redirected || [401, 403, 404].includes(resposta.status)) return [resposta, json, null];
+      return [resposta, json, json ? await resposta.json() : null];
+    });
     if (resposta.redirected || [401, 403, 404].includes(resposta.status)) { const erro = new Error('Entre de novo para continuar.'); erro.sessao = true; throw erro; }
-    const dados = json ? await resposta.json() : null;
     const csrfRecusado = resposta.status === 400 && (!json || (dados &&
       (dados.error === 'CSRF token missing or invalid' || (dados.errors && dados.errors.csrf_token))));
     if (corpo && csrfRecusado && repetir) {
@@ -200,6 +226,9 @@
       const erro = new Error(csrfRecusado ? 'Não foi possível renovar a sessão. Sua seleção e as visitas foram preservadas. Tente salvar novamente.'
         : (dados && (dados.erro || dados.message)) || 'O servidor não respondeu como esperado.');
       erro.conflito = resposta.status === 409;
+      erro.status = resposta.status;
+      // O servidor leu e recusou o pedido (dado inválido): repetir igual não adianta.
+      erro.recusado = !csrfRecusado && [400, 422].includes(resposta.status);
       throw erro;
     }
     return dados;
@@ -277,53 +306,132 @@
   }
 
   // ---------------------------------------------------------------- envio e atualização
+  /* Registro recusado pelo servidor: como uma ficha de papel devolvida, continua guardado no aparelho até a
+     pessoa decidir (tentar de novo ou descartar, com confirmação). */
+  function guardarRecusadas(itens) {
+    const lista = mudarGuardado(RECUSADAS, atuais => atuais.concat(itens.map(item => Object.assign({ em: new Date().toISOString() }, item))));
+    if (lista) S.recusadas = lista;
+    return Boolean(lista);
+  }
+
+  function descreverRecusada(r) {
+    const endereco = (rua, n, cp) => `${rua || 'imóvel'}, ${n || 's/n'}${cp ? ' ' + cp : ''}`;
+    if (r.visita) {
+      const v = r.visita, s = M.POR_ID[v.situacao];
+      return `Visita em ${endereco(v.logradouro, v.numero, v.complemento)} (${dataBr(v.data)}${s ? ' · ' + s.nome : ''})`;
+    }
+    if (r.solicitacao) return `Solicitação “${r.solicitacao.categoria_nome || 'sem tipo'}” em ${endereco(r.solicitacao.logradouro, r.solicitacao.numero, r.solicitacao.complemento)}`;
+    if (r.acao) return `Conclusão do ${(r.acao.blocos || []).map(id => (S.porId.get(id) ? nomeDoBloco(S.porId.get(id)).toLowerCase() : 'quarteirão ' + id)).join(', ')}`;
+    if (r.categoria) return `Tipo de problema “${r.categoria.nome}”`;
+    return 'Registro';
+  }
+
+  // Tira das recusadas exatamente os itens informados (outra aba pode ter acrescentado outros).
+  function tirarRecusadas(itens) {
+    const chaves = new Set(itens.map(item => JSON.stringify(item)));
+    const lista = mudarGuardado(RECUSADAS, atuais => atuais.filter(item => !chaves.has(JSON.stringify(item))));
+    if (lista) S.recusadas = lista;
+    return Boolean(lista);
+  }
+
+  function reenviarRecusadas() {
+    const lista = lerLocal(RECUSADAS, []);
+    if (!lista.length) return;
+    const juntar = (chave, novos) => !novos.length || mudarGuardado(chave, atuais => atuais.concat(novos.filter(n => !atuais.some(a => (a.uuid && a.uuid === n.uuid) || JSON.stringify(a) === JSON.stringify(n)))));
+    // Volta para a fila antes de sair das recusadas: faltando espaço no meio, fica repetido, nunca perdido.
+    const voltou = juntar(FILA, lista.filter(r => r.visita).map(r => r.visita))
+      && juntar(ACOES, lista.filter(r => r.acao).map(r => r.acao))
+      && juntar(SOLICITACOES, lista.filter(r => r.solicitacao).map(r => r.solicitacao));
+    if (!voltou) { avisar('Não foi possível devolver para a fila: o aparelho está sem espaço.', 'ruim'); return; }
+    for (const r of lista) if (r.categoria) guardarCategoria(Object.assign({}, r.categoria, { pendente: true }));
+    tirarRecusadas(lista);
+    S.fila = lerLocal(FILA, []); S.acoes = lerLocal(ACOES, []); S.solicitacoes = lerLocal(SOLICITACOES, []);
+    recalcular(); desenhar();
+    ciclo();
+  }
+
+  function descartarRecusadas() {
+    const lista = lerLocal(RECUSADAS, []);
+    if (!lista.length) { S.recusadas = []; desenharConexao(); return; }
+    const nomes = lista.slice(0, 8).map(r => '• ' + descreverRecusada(r)).join('\n') + (lista.length > 8 ? `\n… e mais ${lista.length - 8}` : '');
+    if (!window.confirm(`Descartar ${plural(lista.length, 'registro recusado', 'registros recusados')}? Eles saem deste aparelho e não vão para o servidor.\n\n${nomes}\n\nIsso não pode ser desfeito.`)) return;
+    if (!tirarRecusadas(lista)) return;
+    for (const r of lista) if (r.solicitacao && r.solicitacao.foto) apagarFoto(r.solicitacao.uuid);
+    desenharConexao();
+  }
+
   async function enviarPendentes() {
     if (!cfg.registra || S.enviando || !pendentesTotal()) return;
     S.enviando = true;
     desenharConexao();
     try {
       for (;;) {
+        S.fila = lerLocal(FILA, []);  // o que outra aba aberta guardou também sobe
         // O imóvel novo espera a pessoa escolher o lugar dele no mapa: a visita já sobe com o local certo.
-        const lote = S.fila.filter(visita => !esperandoLocal(visita)).slice(0, 100);
+        const lote = S.fila.filter(visita => !esperandoLocal(visita)).slice(0, S.tamanhoLote || 100);
         if (!lote.length) break;
         S.lote = new Set(lote.map(visita => visita.uuid));
-        const resposta = await pedir(cfg.urls.visitas, { visitas: lote });
+        let resposta;
+        try {
+          resposta = await pedir(cfg.urls.visitas, { visitas: lote });
+        } catch (erro) {
+          // Lote grande demais para o servidor (muitas observações longas): manda em partes menores.
+          if (erro.status === 413 && lote.length > 1) { S.tamanhoLote = Math.ceil(lote.length / 2); continue; }
+          throw erro;
+        }
         const aceitas = new Set(resposta.aceitas || []);
         const recusadas = new Map((resposta.recusadas || []).map(r => [r.uuid, r.motivo]));
-        for (const visita of lote) {
-          if (recusadas.has(visita.uuid)) S.recusadas.push({ visita, motivo: recusadas.get(visita.uuid) });
-        }
         // Moradores das visitas aceitas passam para a lista guardada do imóvel (vale sem internet depois).
         for (const visita of lote) {
           if (!aceitas.has(visita.uuid) || !(visita.moradores || visita.moradores_removidos) || !S.moradores.has(visita.imovel)) continue;
           S.moradores.set(visita.imovel, M.moradoresDoImovel(S.moradores.get(visita.imovel), [visita], visita.imovel).map(({ pendente, ...m }) => m));
         }
-        const antes = S.fila.length;
-        S.fila = S.fila.filter(visita => !aceitas.has(visita.uuid) && !recusadas.has(visita.uuid));
+        // A recusada só sai da fila depois de guardada entre as recusadas: nunca fica sem estar em lugar nenhum.
+        const tirar = new Set(aceitas);
+        const novasRecusadas = lote.filter(visita => recusadas.has(visita.uuid)).map(visita => ({ visita, motivo: recusadas.get(visita.uuid) }));
+        if (novasRecusadas.length && guardarRecusadas(novasRecusadas)) for (const uuid of recusadas.keys()) tirar.add(uuid);
+        S.fila = mudarGuardado(FILA, fila => fila.filter(visita => !tirar.has(visita.uuid))) || S.fila.filter(visita => !tirar.has(visita.uuid));
         S.lote = null;
-        salvarLocal(FILA, S.fila); salvarLocal(RECUSADAS, S.recusadas);
-        if (S.fila.length === antes) break;
+        if (!tirar.size) break;
       }
       // Concluir só depois da visita que espera o local: no servidor, ela chegaria com o quarteirão fechado.
-      while (S.acoes.length && !S.fila.some(esperandoLocal)) {
-        await pedir(cfg.urls.plano, S.acoes[0]);
-        S.acoes.shift();
-        salvarLocal(ACOES, S.acoes);
+      while (!S.fila.some(esperandoLocal)) {
+        S.acoes = lerLocal(ACOES, []);
+        const acao = S.acoes[0];
+        if (!acao) break;
+        try {
+          await pedir(cfg.urls.plano, acao);
+        } catch (erro) {
+          // Recusada (quarteirão que saiu da malha, por exemplo): fica guardada à parte, para a pessoa ver, e
+          // não segura as outras conclusões nem as solicitações que vêm depois.
+          if (!erro.recusado || !guardarRecusadas([{ acao, motivo: erro.message }])) throw erro;
+        }
+        const chave = JSON.stringify(acao);
+        S.acoes = mudarGuardado(ACOES, lista => { const i = lista.findIndex(a => JSON.stringify(a) === chave); return i < 0 ? lista : lista.filter((_, j) => j !== i); }) || S.acoes.slice(1);
       }
       // Tipos de problema criados sem internet sobem antes das solicitações que os usam.
       for (const tipo of lerLocal(CATEGORIAS, []).filter(c => c.pendente)) {
         if (!cfg.urls.categorias) break;
-        const resposta = await pedir(cfg.urls.categorias, { nome: tipo.nome, chave: tipo.chave });
+        let resposta;
+        try {
+          resposta = await pedir(cfg.urls.categorias, { nome: tipo.nome, chave: tipo.chave });
+        } catch (erro) {
+          if (!erro.recusado || !guardarRecusadas([{ categoria: tipo, motivo: erro.message }])) throw erro;
+          guardarCategoria({ chave: tipo.chave, manter: false });
+          continue;
+        }
         confirmarCategoria(tipo, resposta.categoria);
       }
-      while (S.solicitacoes.length && cfg.urls.solicitacao) {
+      while (cfg.urls.solicitacao) {
+        S.solicitacoes = lerLocal(SOLICITACOES, []);
         const registro = S.solicitacoes[0];
+        if (!registro) break;
         const resultado = await enviarSolicitacao(registro);
         if (resultado.repetir) break;
-        if (resultado.motivo) { S.recusadas.push({ solicitacao: registro, motivo: resultado.motivo }); salvarLocal(RECUSADAS, S.recusadas); }
-        S.solicitacoes.shift();
-        salvarLocal(SOLICITACOES, S.solicitacoes);
-        apagarFoto(registro.uuid);
+        // Recusada: fica guardada com a foto, para tentar de novo ou a pessoa decidir.
+        if (resultado.motivo && !guardarRecusadas([{ solicitacao: registro, motivo: resultado.motivo }])) break;
+        S.solicitacoes = mudarGuardado(SOLICITACOES, lista => lista.filter(r => r.uuid !== registro.uuid)) || S.solicitacoes.filter(r => r.uuid !== registro.uuid);
+        if (!resultado.motivo) apagarFoto(registro.uuid);
       }
       S.precisaEntrar = false;
     } catch (erro) {
@@ -746,8 +854,8 @@
     // A visita deste imóvel está subindo agora: mudar só a cópia do aparelho perderia o ajuste.
     while (S.lote && S.fila.some(v => v.imovel === casa.id && S.lote.has(v.uuid))) await new Promise(pronto => setTimeout(pronto, 150));
     if (soNoAparelho(casa)) {
-      for (const visita of S.fila) if (visita.imovel === casa.id) { visita.lat = ponto[0]; visita.lng = ponto[1]; }
-      salvarLocal(FILA, S.fila);
+      const ajustar = fila => fila.map(visita => (visita.imovel === casa.id ? Object.assign({}, visita, { lat: ponto[0], lng: ponto[1] }) : visita));
+      S.fila = mudarGuardado(FILA, ajustar) || ajustar(S.fila);
     } else {
       try {
         await pedir(cfg.urls.mover_imovel, { imovel: casa.id, lat: ponto[0], lng: ponto[1] });
@@ -768,8 +876,7 @@
     if (motivo === null) return;
     if (soNoAparelho(casa)) {
       if (!window.confirm('Este endereço ainda não foi enviado. As visitas guardadas dele neste aparelho também serão descartadas. Continuar?')) return;
-      S.fila = S.fila.filter(v => v.imovel !== casa.id);
-      salvarLocal(FILA, S.fila);
+      S.fila = mudarGuardado(FILA, fila => fila.filter(v => v.imovel !== casa.id)) || S.fila.filter(v => v.imovel !== casa.id);
     } else {
       try {
         await pedir(cfg.urls.excluir_imovel, { imovel: casa.id, motivo });
@@ -1043,8 +1150,8 @@
         return;
       }
     }
-    const acoes = S.acoes.concat({ acao: 'concluir', blocos: [bloco.id] });
-    if (!salvarLocal(ACOES, acoes)) { avisar('Não foi possível guardar a conclusão. Libere espaço no aparelho e tente de novo.', 'ruim'); return; }
+    const acoes = mudarGuardado(ACOES, lista => lista.concat({ acao: 'concluir', blocos: [bloco.id] }));
+    if (!acoes) { avisar('Não foi possível guardar a conclusão. Libere espaço no aparelho e tente de novo.', 'ruim'); return; }
     S.acoes = acoes;
     recalcular(); desenhar();
     festa();
@@ -1053,8 +1160,11 @@
   }
 
   function reabrirBloco(bloco) {
-    const local = S.acoes.findIndex(a => a.acao === 'concluir' && a.blocos.includes(bloco.id));
-    if (local >= 0) { S.acoes.splice(local, 1); salvarLocal(ACOES, S.acoes); recalcular(); desenhar(); return; }
+    const daqui = a => a.acao === 'concluir' && a.blocos.includes(bloco.id);
+    if (lerLocal(ACOES, []).some(daqui)) {
+      S.acoes = mudarGuardado(ACOES, lista => { const i = lista.findIndex(daqui); return lista.filter((_, j) => j !== i); }) || S.acoes;
+      recalcular(); desenhar(); return;
+    }
     mudarPlano({ acao: 'reabrir', blocos: [bloco.id] }, () => nomeDoBloco(bloco) + ' reaberto');
   }
 
@@ -1139,8 +1249,8 @@
     const visita = M.novaVisita(Object.assign({}, dados, {
       atividade: plano && plano.at ? plano.at : '', bloco: bloco.id, imovel: casa.id, data: S.hoje, logradouro: casa.rua, numero: casa.n, complemento: casa.cp, lat: casa.y, lng: casa.x,
     }));
-    const fila = S.fila.concat(visita);
-    if (!salvarLocal(FILA, fila)) { avisar('Não foi possível guardar a visita: o aparelho está sem espaço. Mantenha a ficha aberta e libere espaço para tentar de novo.', 'ruim'); return; }
+    const fila = mudarGuardado(FILA, atual => atual.concat(visita));
+    if (!fila) { avisar('Não foi possível guardar a visita: o aparelho está sem espaço. Mantenha a ficha aberta e libere espaço para tentar de novo.', 'ruim'); return; }
     S.fila = fila;
     recalcular();
     const recuperou = anterior && M.PENDENCIA.has(anterior.s) && M.INSPECIONADO.has(visita.situacao);
@@ -1166,9 +1276,38 @@
   }
 
   // ---------------------------------------------------------------- ficha do imóvel
+  /* Rascunho da ficha aberta. No celular, trocar de aplicativo (WhatsApp, câmera, ligação) pode fazer o
+     navegador descartar a aba; a ficha meio preenchida volta como estava quando a página abre de novo.
+     Vale só no mesmo dia e para a mesma pessoa, e some ao salvar ou fechar a ficha. */
+  function guardarRascunho() {
+    const casa = S.fichaCasa;
+    if (!casa || !S.fichaSuja || !S.fichaDados || !casa.bloco) return;
+    const valor = id => ($(id) ? $(id).value : undefined);
+    salvarLocal(RASCUNHO, {
+      em: Date.now(), dia: S.hoje, usuario: eu() ? eu().id : null, imovel: casa.id, bloco: casa.bloco.id,
+      nova: Boolean(S.fichaNova), pai: casa.pai || '', rua: casa.rua || '', n: casa.n || '', x: casa.x, y: casa.y, d: S.fichaDados,
+      campos: S.fichaNova ? { rua: valor('cac-nova-rua'), numero: valor('cac-nova-numero'), complemento: valor('cac-nova-complemento') } : null,
+    });
+  }
+  function esquecerRascunho() { try { localStorage.removeItem(RASCUNHO); } catch (e) { /* sem localStorage */ } }
+
+  function recuperarRascunho() {
+    const r = lerLocal(RASCUNHO, null);
+    if (!r || !cfg.registra) return;
+    const valido = r.dia === S.hoje && (!eu() || r.usuario === eu().id) && Date.now() - (r.em || 0) < 14 * 3600 * 1000;
+    const bloco = valido && S.porId.get(r.bloco);
+    const casa = !bloco ? null : r.nova
+      ? { id: '', rua: r.rua, n: r.n, cp: '', bloco, x: r.x, y: r.y, pai: r.pai || undefined }
+      : casasDe(bloco).find(c => c.id === r.imovel);
+    if (!casa) { esquecerRascunho(); return; }
+    abrirCasa(casa, r.nova, r);
+    avisar('Ficha recuperada como estava antes de a página fechar. Confira e salve.', 'bom');
+  }
+
   function fecharFicha(forcar = false) {
     if (forcar !== true && S.fichaSuja && !window.confirm('Sair sem salvar as alterações desta visita?')) return;
-    $('cac-ficha').hidden = true; S.fichaCasa = null; S.fichaSuja = false;
+    $('cac-ficha').hidden = true; S.fichaCasa = null; S.fichaSuja = false; S.fichaDados = null;
+    esquecerRascunho();
     document.querySelector('.cac-corpo').inert = false;
     document.querySelector('.cac-topo').inert = false;
     if (S.focoAnterior && S.focoAnterior.isConnected) S.focoAnterior.focus();
@@ -1182,10 +1321,13 @@
       h('div', {}, h('button', { type: 'button', 'aria-label': 'Menos em ' + rotulo, onclick: () => mudar(-1) }, '−'), campo, h('button', { type: 'button', 'aria-label': 'Mais em ' + rotulo, onclick: () => mudar(1) }, '+')));
   }
 
-  function abrirCasa(casa, nova) {
+  // Com `rascunho`, reabre a ficha que estava sendo preenchida quando a página fechou (veja guardarRascunho).
+  function abrirCasa(casa, nova, rascunho) {
     if (!cfg.registra) { mostrarVisita(casa); return; }
+    if (!rascunho) esquecerRascunho();
     S.fichaCasa = casa;
-    S.fichaSuja = false;
+    S.fichaSuja = Boolean(rascunho);
+    S.fichaNova = Boolean(nova);
     S.focoAnterior = document.activeElement;
     S.blocoAtivo = casa.bloco;
     const anterior = S.ultimas.get(casa.id);
@@ -1200,6 +1342,9 @@
       focal_produto: deHoje && deHoje.fp ? deHoje.fp.split(',').filter(Boolean) : [],
       moradores: [], moradores_removidos: [],
     };
+    if (rascunho && rascunho.d) Object.assign(d, rascunho.d);
+    S.fichaDados = d;
+    const campos = (rascunho && rascunho.campos) || {};
     if (!nova) S.ultimaCasaAberta = casa;
     $('cac-ficha-titulo').textContent = nova ? (casa.pai ? `Outra casa no nº ${casa.n} · ${casa.rua}` : 'Imóvel que não está na lista') : `${casa.rua}, ${casa.n}`;
     const posicaoCasa = casasDe(casa.bloco).findIndex(c => c.id === casa.id) + 1;
@@ -1214,10 +1359,10 @@
       const ruas = Array.from(new Set(doBloco.map(c => c.rua)));
       const ultima = S.ultimaCasaAberta && S.ultimaCasaAberta.bloco === casa.bloco ? S.ultimaCasaAberta.rua : '';
       const lista = h('datalist', { id: 'cac-ruas-do-bloco' }, ruas.map(rua => h('option', { value: rua })));
-      const campoRua = h('input', { type: 'text', id: 'cac-nova-rua', list: 'cac-ruas-do-bloco', maxlength: '200', value: casa.rua || ultima || ruas[0] || '', autocomplete: 'off' });
-      const campoNumero = h('input', { type: 'text', id: 'cac-nova-numero', maxlength: '20', inputmode: 'text', autocomplete: 'off', value: casa.n || '' });
+      const campoRua = h('input', { type: 'text', id: 'cac-nova-rua', list: 'cac-ruas-do-bloco', maxlength: '200', value: campos.rua ?? (casa.rua || ultima || ruas[0] || ''), autocomplete: 'off' });
+      const campoNumero = h('input', { type: 'text', id: 'cac-nova-numero', maxlength: '20', inputmode: 'text', autocomplete: 'off', value: campos.numero ?? (casa.n || '') });
       const campoComplemento = h('input', { type: 'text', id: 'cac-nova-complemento', maxlength: '60', placeholder: 'fundos, casa 2…', autocomplete: 'off',
-        value: casa.pai ? M.proximoComplemento(doBloco, casa.rua, casa.n) : '' });
+        value: campos.complemento ?? (casa.pai ? M.proximoComplemento(doBloco, casa.rua, casa.n) : '') });
       // Um toque preenche o complemento, como o "F2" ou ".1" escrito no papel.
       const atalhos = h('div', { class: 'cac-chips cac-atalhos', role: 'group', 'aria-label': 'Complementos comuns' },
         ['Fundos', 'Fundos 2', 'Fundos 3', 'Frente', 'Casa 2', 'Salão', 'Lado'].map(texto => h('button', { type: 'button', class: 'cac-chip',
@@ -1369,7 +1514,15 @@
         if (d.tratamento_focal && !d.focal_produto.length && !d.recipientes.some(r => r.c === 'F')) { avisar('Escolha o larvicida do tratamento focal: Natular ou Vectobac.', 'ruim'); return; }
       }
       const atual = S.ultimas.get(casa.id);
-      if ((atual ? atual.u : null) !== versaoAoAbrir) { avisar('Este imóvel recebeu outra visita enquanto a ficha estava aberta. Reabra a ficha para conferir.', 'ruim'); return; }
+      if ((atual ? atual.u : null) !== versaoAoAbrir) {
+        // Outro agente (ou outra aba) registrou a casa com a ficha aberta: mostra o que chegou e deixa salvar
+        // a anotação desta ficha também, em vez de obrigar a refazer tudo. As duas ficam no histórico.
+        const s = atual && M.POR_ID[atual.s];
+        const quem = atual ? ` (${s ? s.nome : atual.s}${atual.a ? ' por ' + primeiroNome(atual.a) : ''}${atual.h ? ' às ' + horaBr(atual.h) : ''})` : '';
+        if (!window.confirm(`Chegou outro registro deste imóvel enquanto a ficha estava aberta${quem}.
+
+Salvar a sua visita também? As duas ficam no histórico.`)) return;
+      }
       let alvo = casa;
       if (nova) {
         const numero = $('cac-nova-numero').value.trim(), rua = $('cac-nova-rua').value.trim(), complemento = $('cac-nova-complemento').value.trim();
@@ -1558,10 +1711,11 @@
     const corpo = new FormData();
     corpo.append('dados', JSON.stringify(dados));
     if (blob) corpo.append('foto', blob, 'solicitacao.jpg');
-    const resposta = await fetch(url, { method: 'POST', credentials: 'same-origin', cache: 'no-store', referrerPolicy: 'same-origin',
-      headers: { Accept: 'application/json', 'X-CSRFToken': S.csrf }, body: corpo });
+    // Foto com sinal fraco demora: prazo maior que o dos outros pedidos.
+    const [resposta, json] = await buscarComPrazo(url, { method: 'POST', credentials: 'same-origin', cache: 'no-store', referrerPolicy: 'same-origin',
+      headers: { Accept: 'application/json', 'X-CSRFToken': S.csrf }, body: corpo }, 90000, async resposta => [resposta,
+      !resposta.redirected && (resposta.headers.get('Content-Type') || '').includes('json') ? await resposta.json().catch(() => null) : null]);
     if (resposta.redirected || [401, 403, 404].includes(resposta.status)) { const erro = new Error('Entre de novo para continuar.'); erro.sessao = true; throw erro; }
-    const json = (resposta.headers.get('Content-Type') || '').includes('json') ? await resposta.json() : null;
     if (resposta.ok && json && json.ok) return { ok: true, json };
     const csrf = resposta.status === 400 && (!json || json.error === 'CSRF token missing or invalid' || Boolean(json.errors && json.errors.csrf_token));
     if (csrf && repetirCsrf) {
@@ -1642,8 +1796,8 @@
   function confirmarCategoria(local, doServidor) {
     guardarCategoria({ chave: local.chave, manter: false });
     if (doServidor.chave !== local.chave) {
-      for (const registro of S.solicitacoes) if (registro.categoria === local.chave) { registro.categoria = doServidor.chave; registro.categoria_nome = doServidor.nome; }
-      salvarLocal(SOLICITACOES, S.solicitacoes);
+      const trocar = lista => lista.map(r => (r.categoria === local.chave ? Object.assign({}, r, { categoria: doServidor.chave, categoria_nome: doServidor.nome }) : r));
+      S.solicitacoes = mudarGuardado(SOLICITACOES, trocar) || trocar(S.solicitacoes);
     }
     if (String(doServidor.chave).startsWith('U-')) {
       guardarCategoria({ chave: doServidor.chave, nome: doServidor.nome, propria: true, pode_editar: Boolean(doServidor.nova) || doServidor.chave === local.chave });
@@ -1802,8 +1956,7 @@
     const excluir = async s => {
       if (!window.confirm(`Excluir a solicitação “${s.categoria_nome}”?${s.pendente ? '' : ' Ela sai da lista, mas fica guardada no escritório e pode ser restaurada.'}`)) return;
       if (s.pendente) {
-        S.solicitacoes = S.solicitacoes.filter(r => r.uuid !== s.uuid);
-        salvarLocal(SOLICITACOES, S.solicitacoes);
+        S.solicitacoes = mudarGuardado(SOLICITACOES, lista => lista.filter(r => r.uuid !== s.uuid)) || S.solicitacoes.filter(r => r.uuid !== s.uuid);
         apagarFoto(s.uuid);
       } else {
         try { await pedir(`${cfg.urls.solicitacao}/${s.id}/excluir`, {}); }
@@ -1835,12 +1988,13 @@
       }
       if (editando) {
         // Ainda no aparelho: corrige o que vai ser enviado.
+        S.solicitacoes = lerLocal(SOLICITACOES, []);
         const registro = S.solicitacoes.find(r => r.uuid === editando.item.uuid);
         if (!registro) { avisar('Esta solicitação já foi enviada. Abra a ficha de novo para corrigi-la.', 'ruim'); limpar(); return; }
         Object.assign(registro, campos);
         if (foto) { await guardarFoto(registro.uuid, foto); registro.foto = true; }
         else if (fotoRemovida) { apagarFoto(registro.uuid); registro.foto = false; }
-        salvarLocal(SOLICITACOES, S.solicitacoes);
+        S.solicitacoes = mudarGuardado(SOLICITACOES, lista => lista.map(r => (r.uuid === registro.uuid ? registro : r))) || S.solicitacoes;
         avisar('Correção guardada ✔', 'bom');
         limpar();
         return;
@@ -1851,8 +2005,8 @@
         lat: ponto.lat, lng: ponto.lng, precisao: ponto.precisao || null, horario: new Date().toISOString(), foto: Boolean(foto),
       }, campos);
       if (foto) await guardarFoto(registro.uuid, foto);
-      const fila = S.solicitacoes.concat(registro);
-      if (!salvarLocal(SOLICITACOES, fila)) { apagarFoto(registro.uuid); avisar('Não foi possível guardar a solicitação: o aparelho está sem espaço.', 'ruim'); return; }
+      const fila = mudarGuardado(SOLICITACOES, lista => lista.concat(registro));
+      if (!fila) { apagarFoto(registro.uuid); avisar('Não foi possível guardar a solicitação: o aparelho está sem espaço.', 'ruim'); return; }
       S.solicitacoes = fila;
       avisar(foto ? 'Solicitação guardada com a foto. Vai para o escritório e para o mapa da Prefeitura integrada assim que houver internet ✔'
         : 'Solicitação guardada. Vai para o escritório assim que houver internet; com foto, vai também para o mapa da Prefeitura integrada ✔', 'bom');
@@ -2117,7 +2271,16 @@
     const faixa = $('cac-faixa');
     const avisos = [];
     if (S.precisaEntrar) avisos.push(h('p', {}, `Sua sessão terminou. ${pendentes ? plural(pendentes, 'registro continua guardado', 'registros continuam guardados') + ' neste aparelho. ' : ''}`, cfg.urls.entrar ? h('a', { href: cfg.urls.entrar }, 'Entrar de novo') : null));
-    if (S.recusadas.length) avisos.push(h('p', {}, `${plural(S.recusadas.length, 'registro não foi aceito', 'registros não foram aceitos')} pelo servidor (${S.recusadas[0].motivo}). `, h('button', { type: 'button', onclick: () => { S.recusadas = []; salvarLocal(RECUSADAS, []); desenharConexao(); } }, 'Entendi')));
+    if (S.recusadas.length) {
+      avisos.push(h('div', { class: 'cac-recusadas' },
+        h('p', {}, h('strong', {}, `${plural(S.recusadas.length, 'registro não foi aceito', 'registros não foram aceitos')} pelo servidor. `),
+          S.recusadas.length === 1 ? 'Ele continua guardado neste aparelho:' : 'Eles continuam guardados neste aparelho:'),
+        h('ul', {}, S.recusadas.slice(0, 4).map(r => h('li', {}, `${descreverRecusada(r)}: ${r.motivo || 'recusado'}`)),
+          S.recusadas.length > 4 ? h('li', {}, `… e mais ${S.recusadas.length - 4}`) : null),
+        h('p', { class: 'cac-recusadas-botoes' },
+          h('button', { type: 'button', onclick: reenviarRecusadas }, 'Tentar de novo'),
+          h('button', { type: 'button', onclick: descartarRecusadas }, 'Descartar'))));
+    }
     faixa.replaceChildren(...avisos);
     faixa.hidden = !avisos.length;
   }
@@ -2201,7 +2364,7 @@
       cfg.urls.relatorio_csv ? item('📄 Relatório por quarteirão, últimos 30 dias (CSV)', baixar(cfg.urls.relatorio_csv, somarDias(S.hoje, -30))) : null,
       cfg.urls.relatorio_casas_csv ? item('📄 Relatório casa por casa, últimos 30 dias (CSV)', baixar(cfg.urls.relatorio_casas_csv, somarDias(S.hoje, -30))) : null,
       item('↩ Painel do território', () => { location.href = cfg.urls.painel; }),
-      cfg.registra ? item('🧹 Limpar o que está guardado neste aparelho', limparAparelho, pendentes > 0) : null);
+      cfg.registra ? item('🧹 Limpar o que está guardado neste aparelho', limparAparelho, pendentes > 0 || S.recusadas.length > 0) : null);
     menu.hidden = false;
     $('cac-menu-abrir').setAttribute('aria-expanded', 'true');
   }
@@ -2282,9 +2445,9 @@
     document.addEventListener('click', evento => { if (!$('cac-menu').hidden && !$('cac-menu').contains(evento.target)) fecharMenu(); });
     $('cac-ficha-fechar').addEventListener('click', fecharFicha);
     // A solicitação é guardada à parte: mexer nela não deixa a visita "por salvar".
-    $('cac-ficha-corpo').addEventListener('input', evento => { if (!evento.target.closest('.cac-solicitacao')) S.fichaSuja = true; });
-    $('cac-ficha-corpo').addEventListener('change', evento => { if (!evento.target.closest('.cac-solicitacao')) S.fichaSuja = true; });
-    $('cac-ficha-corpo').addEventListener('click', evento => { if (evento.target.closest('.cac-situacoes button, .cac-contador button, .cac-tipo-tirar')) S.fichaSuja = true; });
+    $('cac-ficha-corpo').addEventListener('input', evento => { if (!evento.target.closest('.cac-solicitacao')) S.fichaSuja = true; guardarRascunho(); });
+    $('cac-ficha-corpo').addEventListener('change', evento => { if (!evento.target.closest('.cac-solicitacao')) S.fichaSuja = true; guardarRascunho(); });
+    $('cac-ficha-corpo').addEventListener('click', evento => { if (evento.target.closest('.cac-situacoes button, .cac-contador button, .cac-tipo-tirar')) S.fichaSuja = true; guardarRascunho(); });
     $('cac-ficha').addEventListener('click', evento => { if (evento.target === $('cac-ficha')) fecharFicha(); });
     document.addEventListener('keydown', evento => {
       if (evento.key === 'Escape' && !$('cac-ficha').hidden) { evento.preventDefault(); fecharFicha(); }
@@ -2300,9 +2463,17 @@
     $('cac-ruas').addEventListener('click', alternarRuas);
     $('cac-cidade').addEventListener('click', verCidade);
     window.addEventListener('online', ciclo);
+    // Outra aba aberta guardou ou enviou algo: esta passa a mostrar o mesmo (e não regrava por cima).
+    window.addEventListener('storage', evento => {
+      if (evento.key !== null && ![FILA, ACOES, SOLICITACOES, RECUSADAS, CATEGORIAS].includes(evento.key)) return;
+      S.fila = lerLocal(FILA, []); S.acoes = lerLocal(ACOES, []); S.solicitacoes = lerLocal(SOLICITACOES, []); S.recusadas = lerLocal(RECUSADAS, []);
+      if (S.base) { recalcular(); desenhar(); }
+    });
+    // O celular pode descartar a aba quando a pessoa troca de aplicativo: a ficha aberta fica guardada.
+    window.addEventListener('pagehide', guardarRascunho);
     window.addEventListener('offline', () => { S.aoVivo = false; desenharConexao(); });
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden) { pausarGps(); return; }
+      if (document.hidden) { guardarRascunho(); pausarGps(); return; }
       ciclo();
       if (S.seguindoGps) ligarGps();
     });
@@ -2332,6 +2503,9 @@
     if (S.prefs.vista) S.mapa.setView([S.prefs.vista[0], S.prefs.vista[1]], S.prefs.vista[2]); else verCidade();
     aplicarRuas();
     desenhar();
+    recuperarRascunho();
+    // Pede ao navegador para não apagar sozinho o que está guardado (fila, fotos) quando faltar espaço.
+    if (cfg.registra && navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
     await ciclo();
     if (navigator.serviceWorker && cfg.urls.sw) {
       try { await navigator.serviceWorker.register(cfg.urls.sw); } catch (e) { /* sem service worker: funciona, mas só com internet */ }

@@ -5,16 +5,20 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../static/js/casa_a_casa.js'), 'utf8');
-const requestSource = source.slice(source.indexOf('  async function pedir('), source.indexOf('  function aplicarEstado('));
+const requestSource = source.slice(source.indexOf('  async function buscarComPrazo('), source.indexOf('  function aplicarEstado('));
 const resposta = (status, dados, json = true) => ({ status, ok: status >= 200 && status < 300, redirected: false,
   headers: { get: () => json ? 'application/json' : 'text/html' }, json: async () => dados });
 const csrf = () => resposta(400, { error: 'CSRF token missing or invalid', message: 'Falha de validação. Recarregue a página e tente novamente.', errors: { csrf_token: ['Falha de validação.'] } });
-function ambiente(respostas) {
+function ambiente(respostas, relogio = { setTimeout, clearTimeout }) {
   const calls = [];
   const S = { csrf: 'vencido', cursor: 8 };
-  const context = vm.createContext({ S, cfg: { urls: { estado: '/estado' } }, fetch: async (url, init) => {
-    calls.push({ url, init: JSON.parse(JSON.stringify(init)) });
-    return respostas.shift();
+  const context = vm.createContext({ S, cfg: { urls: { estado: '/estado' } }, AbortController, ...relogio, fetch: async (url, init) => {
+    const { signal, ...resto } = init;
+    calls.push({ url, init: JSON.parse(JSON.stringify(resto)) });
+    const proxima = respostas.shift();
+    if (proxima) return proxima;
+    // Conexão pendurada: só termina quando o prazo da página aborta o pedido.
+    return new Promise((_, falhar) => signal.addEventListener('abort', () => falhar(Object.assign(new Error('abortado'), { name: 'AbortError' }))));
   } });
   vm.runInContext(requestSource, context);
   return { pedir: context.pedir, calls, S };
@@ -38,6 +42,12 @@ function ambiente(respostas) {
   const d = ambiente([resposta(400, null, false), resposta(200, { csrf: 'renovado' }), resposta(200, { ok: true })]);
   assert.equal((await d.pedir('/plano', corpo)).ok, true);
   const e = ambiente([resposta(409, { erro: 'O plano mudou.' })]);
-  await assert.rejects(e.pedir('/plano', corpo), erro => erro.conflito === true);
+  await assert.rejects(e.pedir('/plano', corpo), erro => erro.conflito === true && erro.recusado === false);
+  // Recusa de negócio (400 com JSON) fica marcada: a fila guarda à parte em vez de reenviar para sempre.
+  const f = ambiente([resposta(400, { erro: 'Quarteirão desconhecido.' })]);
+  await assert.rejects(f.pedir('/plano', corpo), erro => erro.recusado === true && erro.status === 400);
+  // Conexão que não responde: desiste no prazo com mensagem clara (o relógio aqui dispara na hora).
+  const g = ambiente([], { setTimeout: fn => { Promise.resolve().then(fn); return 1; }, clearTimeout: () => {} });
+  await assert.rejects(g.pedir('/visitas', corpo), /lenta demais/);
   console.log('casa_a_casa_requests: recuperação JSON/HTML, preservação do corpo e retry limitado verificados.');
 })().catch(error => { console.error(error); process.exitCode = 1; });
