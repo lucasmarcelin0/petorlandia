@@ -135,11 +135,11 @@ def test_tipos_aparecem_em_ordem_alfabetica_com_outro_no_fim(client):
     import unicodedata
     def chave(t):
         return unicodedata.normalize('NFKD', t).encode('ascii', 'ignore').decode().casefold()
-    assert rotulos[:-1] == sorted(rotulos[:-1], key=chave) and rotulos[0] == 'Animal morto'
+    assert rotulos[:-1] == sorted(rotulos[:-1], key=chave) and rotulos[0].startswith('Água parada') and 'Animal morto' in rotulos
     # O filtro do mapa: "Todos" primeiro, depois A-Z, "Outro" no fim.
     limpar_g()
     mapa = client.get('/limpeza-urbana/mapa').get_data(as_text=True)
     opcoes = re.findall(r'<option value="([^"]*)"', mapa[mapa.index('name="categoria"'):])
-    assert opcoes[0] == '' and opcoes[1] == 'animal-morto' and opcoes[-1] == 'outro'
+    assert opcoes[0] == '' and opcoes[1] == 'AGUA_PARADA' and opcoes[2] == 'animal-morto' and opcoes[-1] == 'outro'
     # Gravação continua na ordem do catálogo (dados e relatórios não mudam).
     assert servico.normalizar_categorias(['galhos', 'moveis']) == 'moveis,galhos'

@@ -295,7 +295,7 @@ def test_plano_recupera_csrf_json_com_token_atualizado(client, base, app):
     dados = {'acao': 'planejar', 'blocos': [base['a']], 'responsavel_id': ana.id,
              'esperado': [{'b': base['a']}]}
     pagina = client.get(RAIZ, **HTTPS).get_data(as_text=True)
-    assert 'casa_a_casa.js?v=20261202-animais' in pagina
+    assert 'casa_a_casa.js?v=20261202-tipos-unicos' in pagina
     rejeitada = client.post(RAIZ + '/plano', json=dados,
                            headers={'Accept': 'application/json', 'X-CSRFToken': 'vencido'}, **HTTPS)
     assert rejeitada.status_code == 400 and rejeitada.is_json
@@ -943,7 +943,8 @@ def test_solicitacao_com_foto_e_coordenadas_vira_oficio(client, restrito, base, 
     ana = agente()
     entrar(client, ana)
     pagina = client.get(RAIZ, **HTTPS).get_data(as_text=True)
-    assert 'LIXO_ENTULHO' in pagina and '/solicitacoes' in pagina
+    # A lista de tipos é a da Prefeitura integrada; o tipo antigo (LIXO_ENTULHO) segue aceito de aparelhos desatualizados.
+    assert 'PISCINA' in pagina and 'Lixo acumulado' in pagina and 'LIXO_ENTULHO' not in pagina and '/solicitacoes' in pagina
 
     resposta = enviar_solicitacao(client, solicitacao(base['a']))
     assert resposta.status_code == 200 and resposta.json['nova'] is True
@@ -993,7 +994,8 @@ def test_foto_da_solicitacao_que_nao_sobe_fica_no_aparelho(client, base, monkeyp
 def test_tipos_de_problema_criados_pela_equipe(client, restrito, base, monkeypatch):
     import json as json_mod
     from models import User as Conta
-    from models.entomologia import EntomologiaSolicitacao as Solicitacao, EntomologiaSolicitacaoCategoria as Tipo
+    from models.entomologia import EntomologiaSolicitacao as Solicitacao
+    from models.limpeza import LimpezaTipo as Tipo
     monkeypatch.setattr('app.upload_to_s3', lambda arquivo, nome, folder='uploads', **_: f'https://bucket.example/{folder}/{nome}')
     ana, bia = agente(), agente('bia@example.test', 'Bia Agente')
     entrar(client, ana)
@@ -1004,16 +1006,22 @@ def test_tipos_de_problema_criados_pela_equipe(client, restrito, base, monkeypat
     assert client.post(RAIZ + '/categorias', json={'nome': 'imóvel abandonado'}, **HTTPS).json['categoria']['chave'] == 'IMOVEL_ABANDONADO'
     assert client.post(RAIZ + '/categorias', json={'nome': 'ab'}, **HTTPS).status_code == 400
 
-    # Na tela: prontos, os da equipe e "Outro problema" por último; quem criou pode editar.
+    # Na tela: a lista única (a mesma da Prefeitura) em ordem alfabética e "Outro" por último;
+    # quem criou pode editar o seu tipo.
     config = json_mod.loads(client.get(RAIZ, **HTTPS).get_data(as_text=True).split('id="cac-config">')[1].split('</script>')[0])
-    chaves = [c['chave'] for c in config['categorias_solicitacao']]
-    assert chaves[-1] == 'OUTRO' and chaves[-2] == criado['chave'] and chaves[0] == 'LIXO_ENTULHO'
-    assert config['categorias_solicitacao'][-2]['pode_editar'] is True
+    escolhas = config['categorias_solicitacao']
+    chaves = [c['chave'] for c in escolhas]
+    assert chaves[-1] == 'outro' and chaves[0] == 'AGUA_PARADA' and 'lixo' in chaves and criado['chave'] in chaves
+    nomes = [c['nome'] for c in escolhas[:-1]]
+    assert nomes == sorted(nomes, key=lambda n: n.replace('Á', 'A').replace('Ó', 'O').casefold())
+    assert [c['chave'] for c in escolhas if c['pode_editar']] == [criado['chave']]
+    assert Tipo.query.filter_by(chave=criado['chave']).one().rotulo == 'Calha entupida'
 
     # Tipo criado no aparelho sem internet chega junto com a solicitação.
     offline = solicitacao(base['a'], 'solic-tipo-1', categoria='u-offline0001', categoria_nome='bueiro sem tampa')
     assert enviar_solicitacao(client, offline, foto=False).json['solicitacao']['categoria_nome'] == 'Bueiro sem tampa'
     assert Tipo.query.filter_by(chave='U-OFFLINE0001').one().criado_por_id == ana.id
+    assert Solicitacao.query.filter_by(uuid_local='solic-tipo-1').one().categoria == 'U-OFFLINE0001'
     assert 'tipo de problema' in enviar_solicitacao(client, solicitacao(base['a'], 'solic-tipo-2', categoria='U-SEMNOME0001'), foto=False).json['erro'].lower()
 
     # Bia não muda o tipo da Ana; a Ana renomeia e tira da lista; o nome segue nas solicitações antigas.
@@ -1045,7 +1053,7 @@ def test_tipos_de_problema_criados_pela_equipe(client, restrito, base, monkeypat
     assert client.post(RAIZ + '/categorias', json={'nome': 'Qualquer'}, **HTTPS).status_code in (403, 404)
     sair(client)
     assert client.post(RAIZ + '/categorias', json={'nome': 'Qualquer'}, **HTTPS).status_code in (302, 401)
-    assert Tipo.query.count() == 2 and Solicitacao.query.count() == 1 and Conta.query.count() == 4
+    assert Tipo.query.filter(Tipo.chave.like('U-%')).count() == 2 and Solicitacao.query.count() == 1 and Conta.query.count() == 4
 
 
 def test_solicitacao_corrigida_excluida_e_restaurada_fica_no_historico(client, restrito, base, monkeypatch):

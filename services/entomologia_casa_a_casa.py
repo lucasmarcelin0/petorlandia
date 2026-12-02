@@ -1609,32 +1609,69 @@ def _categorias_proprias(so_ativas: bool = False) -> list:
 
 
 def nomes_das_categorias() -> dict:
-    """Nome de cada tipo, inclusive dos tirados da lista: continuam valendo nas solicitações antigas."""
+    """Nome de cada tipo, inclusive dos tirados da lista: continuam valendo nas solicitações antigas.
+
+    A lista vale para o Casa a Casa e a Prefeitura integrada (``limpeza_tipo``); os nomes antigos
+    do Casa a Casa ficam só para nomear o que já foi registrado com eles.
+    """
+    from services import limpeza_urbana as limpeza
+
     nomes = dict(CATEGORIAS_SOLICITACAO)
     nomes.update({c.chave: c.nome for c in _categorias_proprias()})
+    nomes.update(limpeza.catalogo(incluir_inativos=True))
     return nomes
 
 
-def categorias_para_escolher(usuario=None, admin: bool = False) -> list[dict]:
-    """Na ordem da tela: os tipos prontos, os criados pela equipe (por nome) e "Outro problema" por último."""
+def _tipos_da_lista(so_ativos: bool) -> list:
+    """Tipos da lista única (a mesma da Prefeitura integrada), na ordem da tela: A-Z e "Outro" por último."""
+    from models.limpeza import LimpezaTipo
+    from services import limpeza_urbana as limpeza
+
+    limpeza._semear_tipos()
+    tipos = LimpezaTipo.query.all()
+    if so_ativos:
+        tipos = [t for t in tipos if t.ativo]
+    ordem = list(limpeza.em_ordem_alfabetica({t.chave: t.rotulo for t in tipos}))
+    return sorted(tipos, key=lambda t: ordem.index(t.chave))
+
+
+_NOMES_SINANTROPICOS = frozenset({"escorpiao", "carrapato", "morcego", "rato"})
+
+
+def _sem_acento_simples(texto) -> str:
+    import unicodedata
+    texto = unicodedata.normalize("NFKD", str(texto or "")).encode("ascii", "ignore").decode()
+    return " ".join(texto.casefold().split())
+
+
+def _pode_editar_tipo(tipo, usuario, admin: bool) -> bool:
+    from services import limpeza_urbana as limpeza
+
+    if tipo.chave == limpeza.CHAVE_OUTRO:
+        return False
     eu = getattr(usuario, "id", None)
-    lista = [{"chave": chave, "nome": nome, "propria": False, "pode_editar": False}
-             for chave, nome in CATEGORIAS_SOLICITACAO.items() if chave != "OUTRO"]
-    lista += [{"chave": c.chave, "nome": c.nome, "propria": True, "por": c.criado_por or "",
-               "pode_editar": bool(admin or (eu is not None and c.criado_por_id == eu))}
-              for c in _categorias_proprias(so_ativas=True)]
-    lista.append({"chave": "OUTRO", "nome": CATEGORIAS_SOLICITACAO["OUTRO"], "propria": False, "pode_editar": False})
-    for item in lista:
-        item["sinantropico"] = item["chave"] in SINANTROPICOS
+    return bool(admin or (eu is not None and tipo.criado_por_id == eu))
+
+
+def categorias_para_escolher(usuario=None, admin: bool = False) -> list[dict]:
+    """Tipos ativos da lista única, em ordem alfabética, com "Outro" por último."""
+    from services import limpeza_urbana as limpeza
+
+    lista = []
+    for t in _tipos_da_lista(so_ativos=True):
+        lista.append({"chave": t.chave, "nome": t.rotulo,
+                      "propria": t.chave not in limpeza.CATEGORIAS, "por": t.criado_por or "",
+                      "pode_editar": _pode_editar_tipo(t, usuario, admin),
+                      "outro": t.chave == limpeza.CHAVE_OUTRO,
+                      "sinantropico": t.chave in SINANTROPICOS or _sem_acento_simples(t.rotulo) in _NOMES_SINANTROPICOS})
     return lista
 
 
 def categorias_da_equipe(usuario=None, admin: bool = False) -> list[dict]:
-    """Todos os tipos criados pela equipe, inclusive os tirados da lista (para o escritório)."""
-    eu = getattr(usuario, "id", None)
-    return [{"chave": c.chave, "nome": c.nome, "ativo": c.ativo, "por": c.criado_por or "",
-             "pode_editar": bool(admin or (eu is not None and c.criado_por_id == eu))}
-            for c in _categorias_proprias()]
+    """Todos os tipos da lista única, inclusive os tirados da lista (para o escritório)."""
+    return [{"chave": t.chave, "nome": t.rotulo, "ativo": bool(t.ativo), "por": t.criado_por or "",
+             "pode_editar": _pode_editar_tipo(t, usuario, admin)}
+            for t in _tipos_da_lista(so_ativos=False)]
 
 
 def _nome_de_categoria(valor) -> str:
@@ -1645,67 +1682,78 @@ def _nome_de_categoria(valor) -> str:
 
 
 def _mesmo_nome(nome: str, ignorar: str | None = None):
-    """Tipo ativo (pronto ou da equipe) com o mesmo nome, sem diferenciar maiúsculas."""
-    alvo = nome.casefold()
-    for chave, existente in CATEGORIAS_SOLICITACAO.items():
-        if existente.casefold() == alvo:
-            return chave, existente
-    for c in _categorias_proprias(so_ativas=True):
-        if c.chave != ignorar and c.nome.casefold() == alvo:
-            return c.chave, c.nome
+    """Tipo ativo da lista única com o mesmo nome, sem diferenciar maiúsculas nem acentos."""
+    from services import limpeza_urbana as limpeza
+
+    tipo = limpeza.tipo_com_mesmo_nome(nome, ignorar=ignorar)
+    if tipo is not None and tipo.ativo:
+        return tipo.chave, tipo.rotulo
     return None
 
 
 def criar_categoria(nome, usuario, chave: str | None = None) -> dict:
-    """Novo tipo de problema. Nome repetido devolve o tipo que já existe; a mesma chave não duplica."""
+    """Novo tipo de problema na lista única (aparece também na Prefeitura integrada).
+
+    Nome repetido devolve o tipo que já existe (reativando-o, se estava fora da lista); a mesma
+    chave não duplica.
+    """
     import uuid as uuid_mod
-    from extensions import db
-    from models.entomologia import EntomologiaSolicitacaoCategoria as Ca
+    from models.limpeza import LimpezaTipo
+    from services import limpeza_urbana as limpeza
 
     nome = _nome_de_categoria(nome)
     chave = str(chave or "").upper() or "U-" + uuid_mod.uuid4().hex[:12].upper()
     if not _CHAVE_PROPRIA.fullmatch(chave):
         raise ValueError("Tipo de problema inválido.")
-    existente = Ca.query.filter_by(chave=chave).first()
+    existente = LimpezaTipo.query.filter_by(chave=chave).first()
     if existente is not None:
-        return {"chave": existente.chave, "nome": existente.nome, "nova": False}
-    repetido = _mesmo_nome(nome)
-    if repetido:
-        return {"chave": repetido[0], "nome": repetido[1], "nova": False}
-    db.session.add(Ca(chave=chave, nome=nome, criado_por_id=getattr(usuario, "id", None),
-                      criado_por=nome_da_conta(usuario)))
-    db.session.flush()
-    return {"chave": chave, "nome": nome, "nova": True}
+        return {"chave": existente.chave, "nome": existente.rotulo, "nova": False}
+    repetido = limpeza.tipo_com_mesmo_nome(nome)
+    if repetido is not None:
+        if not repetido.ativo:
+            limpeza.ativar_tipo(repetido.id, True, nome_da_conta(usuario))
+        return {"chave": repetido.chave, "nome": repetido.rotulo, "nova": False}
+    tipo = limpeza.criar_tipo(nome, f"{nome_da_conta(usuario)} (Casa a Casa)", chave=chave,
+                              criado_por_id=getattr(usuario, "id", None))
+    return {"chave": tipo.chave, "nome": tipo.rotulo, "nova": True}
 
 
 def editar_categoria(chave, dados, usuario, admin: bool = False) -> dict:
-    """Renomeia ou tira da lista um tipo criado pela equipe. Só quem criou ou um administrador."""
-    from models.entomologia import EntomologiaSolicitacaoCategoria as Ca
+    """Renomeia ou tira da lista um tipo. Só quem criou ou um administrador; vale também na Prefeitura."""
+    from models.limpeza import LimpezaTipo
+    from services import limpeza_urbana as limpeza
 
-    categoria = Ca.query.filter_by(chave=str(chave or "").upper()).first()
-    if categoria is None:
-        raise LookupError("Tipo de problema não encontrado (os tipos prontos não mudam).")
-    if not admin and categoria.criado_por_id != getattr(usuario, "id", None):
+    chave = str(chave or "")
+    tipo = (LimpezaTipo.query.filter_by(chave=chave).first()
+            or LimpezaTipo.query.filter_by(chave=chave.upper()).first())
+    if tipo is None:
+        raise LookupError("Tipo de problema não encontrado.")
+    if not _pode_editar_tipo(tipo, usuario, admin):
         raise PermissionError("Só quem criou este tipo, ou um administrador, pode mudá-lo.")
+    por = nome_da_conta(usuario)
     if dados.get("nome") not in (None, ""):
         nome = _nome_de_categoria(dados.get("nome"))
-        if _mesmo_nome(nome, ignorar=categoria.chave):
+        if _mesmo_nome(nome, ignorar=tipo.chave):
             raise ValueError("Já existe um tipo de problema com esse nome.")
-        categoria.nome = nome
+        limpeza.renomear_tipo(tipo.id, nome, por)
     if "ativo" in dados:
-        categoria.ativo = str(dados.get("ativo")).strip().lower() not in ("0", "false", "nao", "não", "")
-    categoria.atualizado_por = nome_da_conta(usuario)
-    return {"chave": categoria.chave, "nome": categoria.nome, "ativo": categoria.ativo}
+        ativo = str(dados.get("ativo")).strip().lower() not in ("0", "false", "nao", "não", "")
+        limpeza.ativar_tipo(tipo.id, ativo, por)
+    return {"chave": tipo.chave, "nome": tipo.rotulo, "ativo": bool(tipo.ativo)}
 
 
 def _categoria_da_solicitacao(item) -> tuple[str, str | None]:
     """Chave do tipo escolhido e, se for um tipo criado no aparelho sem internet, o nome para criá-lo."""
-    categoria = str(item.get("categoria") or "").upper()
+    bruta = str(item.get("categoria") or "").strip()
+    nomes = nomes_das_categorias()
+    if bruta and bruta in nomes:  # tipo da lista única ("lixo", "MORCEGO"…) ou antigo do Casa a Casa
+        return bruta, None
+    categoria = bruta.upper()
     if categoria in CATEGORIAS_SOLICITACAO:
         return categoria, None
     if not _CHAVE_PROPRIA.fullmatch(categoria):
         raise ValueError("Escolha o tipo do problema.")
-    if categoria in nomes_das_categorias():
+    if categoria in nomes:
         return categoria, None
     return categoria, _nome_de_categoria(item.get("categoria_nome"))
 
@@ -1935,8 +1983,9 @@ def atualizar_solicitacao(solicitacao_id: int, dados, usuario, foto_url: str | N
             setattr(solicitacao, campo, depois)
         conteudo = set(mudou) & {"categoria", "descricao", "destino", "foto_url"}
         _anotar(solicitacao, usuario, "corrigida" if conteudo else "andamento", mudou)
-        if "foto_url" in mudou:
-            # Ganhou foto depois: agora pode ir para o mapa da Prefeitura integrada.
+        if conteudo:
+            # A comunicação na Prefeitura integrada acompanha a correção (tipo, texto, setor e foto);
+            # se ainda não existia (sem local na época, por exemplo), é aberta agora.
             _integrar_com_prefeitura(lambda integracao: integracao.enviar(solicitacao, usuario))
     return solicitacao_dict(solicitacao)
 

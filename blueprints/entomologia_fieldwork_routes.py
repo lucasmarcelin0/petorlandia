@@ -420,7 +420,7 @@ def register(bp, require_access):
         edita = usuario_pode_alterar()
         return _sem_cache(render_template(
             'sfa/casa_a_casa_solicitacoes.html', solicitacoes=servico.solicitacoes(status or None),
-            prontas=servico.CATEGORIAS_SOLICITACAO,
+            url_tipos_prefeitura=url_for('limpeza_urbana.acessos') + '#tipos',
             proprias=servico.categorias_da_equipe(current_user if edita else None, edita and eh_admin(current_user)),
             aviso=request.args.get('aviso') or '',
             status=status, nomes_status=servico.STATUS_SOLICITACAO, destinos=servico.DESTINOS_SOLICITACAO,

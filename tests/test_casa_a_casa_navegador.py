@@ -880,7 +880,7 @@ def test_segurar_com_o_dedo_sem_menu_do_navegador_tambem_arrasta(navegador, clie
 
 def test_solicitacao_de_animal_sinantropico_tem_grupo_proprio_e_foto_opcional(navegador, client, base):
     """Escorpião, carrapato, morcego e rato aparecem num grupo próprio; escolhido um deles, a ficha avisa que
-    a foto é opcional e já sugere o próprio setor em "Encaminhar para"."""
+    é do nosso setor e já sugere o próprio setor em "Encaminhar para". A foto é opcional para qualquer tipo."""
     contexto, aba, erros = _abrir_no_quarteirao(navegador, client, 19.5, **COMPUTADOR)
     try:
         x, y = _meio(aba.locator(".cac-casa span", has_text="10").first)
@@ -889,13 +889,14 @@ def test_solicitacao_de_animal_sinantropico_tem_grupo_proprio_e_foto_opcional(na
         aba.locator("summary", has_text="Solicitação para outro setor").click()
         tipo = aba.get_by_label("Tipo do problema")
         grupo = tipo.locator("optgroup[label^='Animais sinantrópicos']")
-        assert grupo.locator("option").all_inner_texts() == ["Escorpião", "Carrapato", "Morcego", "Rato"]
+        assert grupo.locator("option").all_inner_texts() == ["Carrapato", "Escorpião", "Morcego", "Rato"]
         nota = aba.locator(".cac-nota-animal")
         assert nota.is_hidden()
         tipo.select_option("RATO")
-        assert nota.is_visible() and "foto é opcional" in nota.inner_text()
+        assert nota.is_visible() and "nosso setor" in nota.inner_text()
+        assert "Com ou sem foto" in aba.locator(".cac-solicitacao-form").inner_text()
         assert aba.get_by_label("Encaminhar para").input_value() == "Vigilância Sanitária"
-        tipo.select_option("LIXO_ENTULHO")
+        tipo.select_option("lixo")
         assert nota.is_hidden()
         tipo.select_option("RATO")
         if os.environ.get("CAC_FOTO"):

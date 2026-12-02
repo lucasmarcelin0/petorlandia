@@ -1856,8 +1856,8 @@ Salvar a sua visita também? As duas ficam no histórico.`)) return;
     });
   }
 
-  /* Tipos de problema: os da página (prontos e os criados pela equipe) mais os criados ou mudados neste
-     aparelho. Ordem: prontos, os da equipe por nome e "Outro problema" por último. */
+  /* Tipos de problema: a lista única (a mesma da Prefeitura integrada), que a página já traz em ordem
+     alfabética, mais os criados ou mudados neste aparelho. "Outro" fica sempre por último. */
   function listaDeCategorias() {
     const daPagina = Array.isArray(cfg.categorias_solicitacao) ? cfg.categorias_solicitacao : [];
     const porChave = new Map(daPagina.map(c => [c.chave, c]));
@@ -1865,11 +1865,11 @@ Salvar a sua visita também? As duas ficam no histórico.`)) return;
       if (c.ativo === false) porChave.delete(c.chave);
       else porChave.set(c.chave, Object.assign({}, porChave.get(c.chave), c));
     }
-    const outro = porChave.get('OUTRO');
-    porChave.delete('OUTRO');
+    const ehOutro = c => Boolean(c.outro) || c.chave === 'OUTRO' || c.chave === 'outro';
     const todos = Array.from(porChave.values());
-    return todos.filter(c => !c.propria)
-      .concat(todos.filter(c => c.propria).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR')), outro ? [outro] : []);
+    const daLista = todos.filter(c => !ehOutro(c) && !c.pendente);
+    const novos = todos.filter(c => !ehOutro(c) && c.pendente);
+    return daLista.concat(novos).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR')).concat(todos.filter(ehOutro));
   }
   function guardarCategoria(tipo) {
     const locais = lerLocal(CATEGORIAS, []).filter(c => c.chave !== tipo.chave);
@@ -1883,7 +1883,8 @@ Salvar a sua visita também? As duas ficam no histórico.`)) return;
       const trocar = lista => lista.map(r => (r.categoria === local.chave ? Object.assign({}, r, { categoria: doServidor.chave, categoria_nome: doServidor.nome }) : r));
       S.solicitacoes = mudarGuardado(SOLICITACOES, trocar) || trocar(S.solicitacoes);
     }
-    if (String(doServidor.chave).startsWith('U-')) {
+    // Até a página recarregar, o tipo confirmado continua na lista deste aparelho.
+    if (!(Array.isArray(cfg.categorias_solicitacao) ? cfg.categorias_solicitacao : []).some(c => c.chave === doServidor.chave)) {
       guardarCategoria({ chave: doServidor.chave, nome: doServidor.nome, propria: true, pode_editar: Boolean(doServidor.nova) || doServidor.chave === local.chave });
     }
   }
@@ -1901,9 +1902,8 @@ Salvar a sua visita também? As duas ficam no histórico.`)) return;
     const categoria = h('select', { 'aria-label': 'Tipo do problema' });
     const editarTipo = h('div', { class: 'cac-tipo-acoes', hidden: true });
     const notaAnimal = h('p', { class: 'cac-nota cac-nota-animal', hidden: true },
-      '🐾 Atendido pelo nosso setor. A foto é opcional; a solicitação aparece também na Prefeitura integrada.');
-    const PREFEITURA_COM_FOTO = '🏛️ Com foto, a solicitação também abre uma comunicação no mapa da Prefeitura integrada; quando a equipe comprovar o serviço, ela fica Resolvida aqui.';
-    const notaPrefeitura = h('p', { class: 'cac-nota' }, PREFEITURA_COM_FOTO);
+      '🐾 Atendido pelo nosso setor.');
+    const notaPrefeitura = h('p', { class: 'cac-nota' }, '🏛️ Com ou sem foto, a solicitação também abre uma comunicação no mapa da Prefeitura integrada, com o mesmo tipo; quando a equipe comprovar o serviço, ela fica Resolvida aqui.');
     const desenharCategorias = escolhida => {
       const todas = listaDeCategorias(), animais = todas.filter(c => c.sinantropico);
       categoria.replaceChildren(h('option', { value: '' }, 'Tipo do problema…'),
@@ -1912,11 +1912,10 @@ Salvar a sua visita também? As duas ficam no histórico.`)) return;
         cfg.urls.categorias ? h('option', { value: '__novo' }, '＋ Criar outro tipo…') : null);
       categoria.value = escolhida && todas.some(c => c.chave === escolhida) ? escolhida : '';
       const atual = todas.find(c => c.chave === categoria.value);
-      editarTipo.hidden = !(atual && atual.propria && atual.pode_editar);
+      editarTipo.hidden = !(atual && atual.pode_editar);
       // Animal sinantrópico: atendido pelo próprio setor; a foto ajuda, mas não é obrigatória.
       const animal = Boolean(atual && atual.sinantropico);
       notaAnimal.hidden = !animal;
-      notaPrefeitura.textContent = animal ? '🏛️ Com ou sem foto, a solicitação também aparece no mapa da Prefeitura integrada.' : PREFEITURA_COM_FOTO;
       if (animal && !destino.value.trim()) destino.value = 'Vigilância Sanitária';
     };
     const criarTipo = () => {

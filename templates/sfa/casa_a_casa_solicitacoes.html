@@ -76,8 +76,9 @@
     </nav>
     {% if aviso %}<p class="aviso" role="alert">{{ aviso }}</p>{% endif %}
     <details class="cartao tipos" id="tipos" {% if aviso %}open{% endif %}>
-      <summary>🏷️ Tipos de problema ({{ prontas|length + proprias|selectattr('ativo')|list|length }})</summary>
-      <p class="fixos">Prontos: {{ prontas.values()|join(' · ') }}.</p>
+      <summary>🏷️ Tipos de problema ({{ proprias|selectattr('ativo')|list|length }})</summary>
+      <p class="fixos">A lista é a mesma da Prefeitura integrada: o que mudar aqui ou lá vale para os dois.
+        {% if admin and url_tipos_prefeitura %}<a href="{{ url_tipos_prefeitura }}">Abrir na Prefeitura integrada</a>.{% endif %}</p>
       {% if proprias %}
         <ul>
           {% for c in proprias %}
@@ -98,7 +99,7 @@
               {% else %}
                 <span class="{{ '' if c.ativo else 'tirado' }}">{{ c.nome }}</span>
               {% endif %}
-              <small>criado por {{ c.por or 'equipe' }}</small>
+              {% if c.por and c.por != 'Sistema' %}<small>criado por {{ c.por }}</small>{% endif %}
             </li>
           {% endfor %}
         </ul>
