@@ -224,7 +224,8 @@ def test_toque_no_numero_sobrevive_a_atualizacao_da_equipe_no_meio_do_toque(nave
 
 def test_relatorio_do_quarteirao_abre_e_imprime_casa_por_casa(navegador, client, base):
     _casa.entrar(client, _casa.agente())
-    _casa.enviar(client, _casa.visita(base["a"], "1001", uuid="visita-tela-1", recipientes=[{"t": 1, "e": 2}]),
+    _casa.enviar(client, _casa.visita(base["a"], "1001", uuid="visita-tela-1", recipientes=[{"t": 1, "e": 2}],
+                                      moradores=[{"u": "morador-tela-1", "nome": "Bon Jovi", "telefone": "16999991234"}]),
                  _casa.visita(base["a"], "1002", "RECUSA", "visita-tela-2"))
     contexto = navegador.new_context(viewport={"width": 1280, "height": 900}, service_workers="block")
     contexto.add_init_script("localStorage.setItem('cac:prefs:v1', JSON.stringify({modo: 'escritorio', painel: true}));"
@@ -242,6 +243,8 @@ def test_relatorio_do_quarteirao_abre_e_imprime_casa_por_casa(navegador, client,
         linhas.first.wait_for()
         assert linhas.count() == 4 and aba.locator(".cac-casas-abertas tr.sem-visita").count() == 2
         assert "2 com visita · 2 sem visita" in aba.locator(".cac-casas-abertas tr.total").inner_text()
+        # O relatório na tela mostra o morador cadastrado embaixo do endereço (sem o telefone).
+        assert "Bon Jovi" in linhas.filter(has_text="Rua Um, 10").inner_text() and "9999" not in aba.locator(".cac-casas-abertas").inner_text()
 
         # Padrão: a folha oficial do boletim, sempre com as 27 linhas do papel.
         preenchidas = aba.locator("#cac-impressao .cac-print-boletim tbody tr:not(.bol-vazia)")
@@ -252,12 +255,14 @@ def test_relatorio_do_quarteirao_abre_e_imprime_casa_por_casa(navegador, client,
         total = aba.locator("#cac-impressao .bol-total td").all_text_contents()
         assert total[:6] == ["1", "0", "0", "0", "0", "1"]  # TRAB. e F D T P R: um trabalhado, uma recusa
         assert aba.locator("#cac-impressao .bol-folha-n").inner_text().replace(" ", "") == "FOLHA:1/1"
-        # No fim, a Folha de Assinatura: só a casa inspecionada (a recusa não tem acompanhante), nome e assinatura em branco.
+        # No fim, a Folha de Assinatura: só a casa inspecionada (a recusa não tem acompanhante).
         assinatura = aba.locator("#cac-impressao .cac-print-assinatura")
         assert assinatura.count() == 1 and assinatura.locator("tbody tr").count() == 30
         enderecos = assinatura.locator("tbody tr:not(.ass-vazia)")
         assert enderecos.count() == 1
-        assert enderecos.locator("td").nth(2).inner_text() == "" and enderecos.locator("td").nth(3).inner_text() == ""
+        # O nome vem do cadastro de moradores da casa (sem telefone); a assinatura fica em branco.
+        assert enderecos.locator("td").nth(2).inner_text() == "Bon Jovi" and enderecos.locator("td").nth(3).inner_text() == ""
+        assert "9999" not in assinatura.inner_text()
 
         aba.locator(".cac-sem-visita input").uncheck()
         assert linhas.count() == 2
@@ -269,7 +274,7 @@ def test_relatorio_do_quarteirao_abre_e_imprime_casa_por_casa(navegador, client,
         impressas = aba.locator("#cac-impressao .cac-print-casas tbody tr:not(.total)")
         aba.get_by_text("Casa por casa detalhado").click()
         aba.wait_for_function("() => window.impressoes === 3")
-        assert impressas.count() == 2
+        assert impressas.count() == 2 and "Bon Jovi" in impressas.filter(has_text="Rua Um, 10").inner_text()
         assert "não estão listadas" in aba.locator("#cac-impressao footer").text_content()
         assert not erros, erros
     finally:

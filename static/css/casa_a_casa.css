@@ -771,7 +771,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .ass-tabela .ass-sub th { font-size: 9pt; }
 .ass-tabela tbody tr { height: 6.5mm; }
 .ass-tabela tbody td { font: 700 9pt/1 Arial, Helvetica, sans-serif; text-align: center; text-overflow: ellipsis; }
-.ass-tabela tbody td.ass-rua { text-align: left; }
+.ass-tabela tbody td.ass-rua, .ass-tabela tbody td.ass-nome { text-align: left; }
+.ass-tabela tbody td.ass-nome.longo { font-size: 7pt; white-space: normal; line-height: 1.05; }
 .ass-rodape { position: absolute; left: 0; right: 0; top: 270mm; height: 4.8mm; }
 .ass-rodape::after { content: ''; position: absolute; left: 22.5mm; right: -1mm; top: 4.6mm; border-top: .3mm solid #000; }
 .ass-rodape .ass-campo { top: 0; height: 4.6mm; }

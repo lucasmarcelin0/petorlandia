@@ -113,6 +113,7 @@ _PASSO_NOME_M = 70.0     # um ponto para o nome da rua a cada tanto, ao longo do
 _PASSO_RODOVIA_M = 240.0  # rodovia é comprida e vista de longe: basta um nome a cada quadra grande
 # Vias principais primeiro: quando os nomes disputam espaço na tela, elas ganham.
 _ORDEM_DAS_VIAS = ("motorway", "trunk", "primary", "secondary", "tertiary")
+LIMITE_NOMES_MORADORES = 5000  # imóveis por pedido de nomes (período inteiro impresso de uma vez)
 _TOLERANCIA_M = 30.0     # ponto na calçada, logo fora do polígono, ainda é do quarteirão ao lado
 
 _lock = threading.Lock()
@@ -1231,6 +1232,27 @@ def moradores(imovel: str) -> list[dict]:
               .order_by(Mo.criado_em, Mo.id).limit(100).all())
     return [{"u": linha.uuid_local, "nome": linha.nome or "", "telefone": linha.telefone or "",
              "por": linha.criado_por or "", "em": _iso(linha.atualizado_em or linha.criado_em)} for linha in linhas]
+
+
+def nomes_dos_moradores(imoveis) -> dict[str, list[str]]:
+    """Nomes (sem telefone) dos moradores atuais de cada imóvel, para a Folha de Assinatura impressa.
+
+    Dado pessoal: só para a equipe logada, como ``moradores``.
+    """
+    from models.entomologia import EntomologiaImovelMorador as Mo
+
+    if not isinstance(imoveis, list) or len(imoveis) > LIMITE_NOMES_MORADORES:
+        raise ValueError("Lista de imóveis inválida.")
+    pedidos = sorted({str(imovel) for imovel in imoveis if isinstance(imovel, str) and 0 < len(imovel) <= 80})
+    nomes: dict[str, list[str]] = {}
+    for inicio in range(0, len(pedidos), 500):
+        linhas = (Mo.query.filter(Mo.imovel.in_(pedidos[inicio:inicio + 500]), Mo.removido_em.is_(None))
+                  .order_by(Mo.criado_em, Mo.id).all())
+        for linha in linhas:
+            nome = " ".join(str(linha.nome or "").split())
+            if nome and nome not in nomes.setdefault(linha.imovel, []):
+                nomes[linha.imovel].append(nome)
+    return nomes
 
 
 def registrar_visitas(itens, usuario, hoje: date) -> dict:
