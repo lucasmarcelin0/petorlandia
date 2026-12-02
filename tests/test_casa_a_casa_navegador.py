@@ -266,7 +266,7 @@ def test_relatorio_do_quarteirao_abre_e_imprime_casa_por_casa(navegador, client,
 
         aba.locator(".cac-sem-visita input").uncheck()
         assert linhas.count() == 2
-        aba.get_by_text("Imprimir boletim (folha oficial)").click()
+        aba.locator(".cac-imp-principal").click()
         aba.wait_for_function("() => window.impressoes === 2")
         assert preenchidas.count() == 2
 
@@ -299,7 +299,7 @@ def test_boletim_oficial_sai_uma_folha_por_pagina_a4_deitada(navegador, client, 
         aba.goto(ORIGEM + TELA)
         aba.get_by_text("📊 Relatório").click()
         aba.locator(".cac-dia", has_text="Hoje").click()
-        aba.get_by_text("Imprimir boletim (folha oficial)").click()
+        aba.locator(".cac-imp-principal").click()
         aba.wait_for_function("() => window.impressoes === 1")
         folhas = aba.locator("#cac-impressao .cac-print-boletim")
         assert folhas.count() >= 2  # 12 casas com 3 tipos cada não cabem em 27 linhas
@@ -329,6 +329,59 @@ def test_boletim_oficial_sai_uma_folha_por_pagina_a4_deitada(navegador, client, 
         assert b"/MediaBox [0 0 594.9" in pdf  # A4 em pé, na Folha de Assinatura
         # Nada passa da moldura (senão o Chrome encolhe a folha inteira para caber).
         assert assinatura.evaluate("f => f.scrollWidth <= f.clientWidth + 1")
+    finally:
+        contexto.close()
+
+
+# Regra protegida (pedido de 02/12): no relatório do dia o boletim oficial sai de todos os quarteirões juntos
+# ou só dos escolhidos, e cada linha da tabela imprime o seu. Cada quarteirão sempre nas suas folhas.
+def test_boletim_imprime_todos_juntos_ou_so_os_quarteiroes_escolhidos(navegador, client, base):
+    _casa.entrar(client, _casa.agente())
+    _casa.enviar(client, _casa.visita(base["a"], "1001", uuid="visita-imp-a"),
+                 _casa.visita(base["b"], "9001", uuid="visita-imp-b", numero="77"))
+    contexto = navegador.new_context(viewport={"width": 1280, "height": 900}, service_workers="block")
+    contexto.add_init_script("localStorage.setItem('cac:prefs:v1', JSON.stringify({modo: 'escritorio', painel: true}));"
+                             "window.impressoes = 0; window.print = () => { window.impressoes += 1; };")
+    contexto.route("**/*", _tratar(client))
+    aba = contexto.new_page()
+    erros: list[str] = []
+    aba.on("pageerror", lambda e: erros.append(str(e)))
+    impressos = lambda: sorted({f.get_attribute("data-quarteirao") for f in aba.locator("#cac-impressao .cac-print-boletim").all()})
+    try:
+        aba.goto(ORIGEM + TELA)
+        aba.get_by_text("📊 Relatório").click()
+        aba.locator(".cac-dia", has_text="Hoje").click()
+        principal = aba.locator(".cac-imp-principal")
+        principal.wait_for()
+        assert "2 quarteirões" in principal.inner_text()
+
+        # Todos juntos (padrão): os dois quarteirões, cada um com o seu boletim e a sua Folha de Assinatura.
+        principal.click()
+        aba.wait_for_function("() => window.impressoes === 1")
+        todos = impressos()
+        assert len(todos) == 2 and aba.locator("#cac-impressao .cac-print-assinatura").count() == 2
+
+        # Escolher quarteirões: limpar e marcar só um.
+        aba.get_by_role("radio", name="Escolher quarteirões").click()
+        aba.locator(".cac-imp-atalhos").get_by_role("button", name="Limpar").click()
+        assert principal.is_disabled() and "Marque ao menos um" in principal.inner_text()
+        aba.locator(".cac-imp-q", has_text=f"Q {todos[1]}").locator("input").check()
+        assert "1 quarteirão" in principal.inner_text() and aba.locator(".cac-imp-q.marcado").count() == 1
+        principal.click()
+        aba.wait_for_function("() => window.impressoes === 2")
+        assert impressos() == [todos[1]]
+
+        # Na tabela, o 🖨️ da linha imprime só aquele quarteirão.
+        aba.get_by_role("button", name=f"Imprimir o boletim do quarteirão {todos[0]}").click()
+        aba.wait_for_function("() => window.impressoes === 3")
+        assert impressos() == [todos[0]]
+
+        # Voltar para "Todos juntos" imprime de novo os dois.
+        aba.get_by_role("radio", name="Todos juntos").click()
+        principal.click()
+        aba.wait_for_function("() => window.impressoes === 4")
+        assert impressos() == todos
+        assert not erros, erros
     finally:
         contexto.close()
 
