@@ -822,3 +822,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 /* Arrastar casa para outro quarteirão: a barra pede confirmação com destaque. */
 .cac-mover.troca { box-shadow: 0 0 0 3px #f08c00, var(--cac-sombra); }
 .cac-ajustar-casa { display: block; width: 100%; margin-top: .4rem; text-align: left; }
+/* Segurar no mapa (Android) não pode virar seleção de texto do número nem o menu de copiar: o gesto
+   seria cancelado e a casa não cresceria para arrastar. */
+.cac-mapa-area, .cac-mapa-area * { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.cac-mapa-area input, .cac-mapa-area textarea { -webkit-user-select: text; user-select: text; }
