@@ -243,18 +243,62 @@ def test_relatorio_do_quarteirao_abre_e_imprime_casa_por_casa(navegador, client,
         assert linhas.count() == 4 and aba.locator(".cac-casas-abertas tr.sem-visita").count() == 2
         assert "2 com visita · 2 sem visita" in aba.locator(".cac-casas-abertas tr.total").inner_text()
 
-        impressas = aba.locator("#cac-impressao .cac-print-casas tbody tr:not(.total)")
-        aba.get_by_text("Imprimir este quarteirão").click()
+        # Padrão: a folha oficial do boletim, sempre com as 27 linhas do papel.
+        preenchidas = aba.locator("#cac-impressao .cac-print-boletim tbody tr:not(.bol-vazia)")
+        aba.get_by_text("Boletim deste quarteirão").click()
         aba.wait_for_function("() => window.impressoes === 1")
-        assert impressas.count() == 4
+        assert preenchidas.count() == 4
+        assert aba.locator("#cac-impressao .cac-print-boletim tbody tr").count() == 27
+        total = aba.locator("#cac-impressao .bol-total td").all_text_contents()
+        assert total[:6] == ["1", "0", "0", "0", "0", "1"]  # TRAB. e F D T P R: um trabalhado, uma recusa
+        assert aba.locator("#cac-impressao .bol-folha-n").inner_text().replace(" ", "") == "FOLHA:1/1"
 
         aba.locator(".cac-sem-visita input").uncheck()
         assert linhas.count() == 2
-        aba.get_by_text("Imprimir casa por casa").click()
+        aba.get_by_text("Imprimir boletim (folha oficial)").click()
         aba.wait_for_function("() => window.impressoes === 2")
+        assert preenchidas.count() == 2
+
+        # O relatório detalhado continua disponível, com hora, agente e observação.
+        impressas = aba.locator("#cac-impressao .cac-print-casas tbody tr:not(.total)")
+        aba.get_by_text("Casa por casa detalhado").click()
+        aba.wait_for_function("() => window.impressoes === 3")
         assert impressas.count() == 2
         assert "não estão listadas" in aba.locator("#cac-impressao footer").text_content()
         assert not erros, erros
+    finally:
+        contexto.close()
+
+
+def test_boletim_oficial_sai_uma_folha_por_pagina_a4_deitada(navegador, client, base):
+    """Cada folha do boletim (27 linhas, total e rodapé) cabe inteira numa página A4 deitada."""
+    _casa.entrar(client, _casa.agente())
+    tipos = [{"t": t, "e": 2, "a": 1, "l": 1, "c": "F", "p": "NATULAR"} for t in (1, 5, 21)]
+    _casa.enviar(client, *[_casa.visita(base["a"], "1001" if i == 0 else f"9{i:03d}", uuid=f"visita-bol-{i}",
+                                        recipientes=tipos, numero=str(100 + i)) for i in range(12)])
+    contexto = navegador.new_context(viewport={"width": 1280, "height": 900}, service_workers="block")
+    contexto.add_init_script("localStorage.setItem('cac:prefs:v1', JSON.stringify({modo: 'escritorio', painel: true}));"
+                             "window.impressoes = 0; window.print = () => { window.impressoes += 1; };")
+    contexto.route("**/*", _tratar(client))
+    aba = contexto.new_page()
+    try:
+        aba.goto(ORIGEM + TELA)
+        aba.get_by_text("📊 Relatório").click()
+        aba.locator(".cac-dia", has_text="Hoje").click()
+        aba.get_by_text("Imprimir boletim (folha oficial)").click()
+        aba.wait_for_function("() => window.impressoes === 1")
+        folhas = aba.locator("#cac-impressao .cac-print-boletim")
+        assert folhas.count() >= 2  # 12 casas com 3 tipos cada não cabem em 27 linhas
+        aba.wait_for_function("() => [...document.querySelectorAll('#cac-impressao img.bol-brasao')]"
+                              ".every(i => i.complete && i.naturalWidth > 0)")
+        # As linhas de uma casa (um tipo por linha) nunca ficam divididas entre duas folhas.
+        primeira = aba.locator("#cac-impressao .cac-print-boletim").first.locator("tbody tr:not(.bol-vazia)")
+        assert primeira.count() % 3 == 0
+        aba.emulate_media(media="print")
+        pdf = aba.pdf(prefer_css_page_size=True, print_background=True)
+        paginas = pdf.count(b"/Type /Page") - pdf.count(b"/Type /Pages")
+        assert paginas == folhas.count()
+        assert b"/MediaBox [0 0 841" in pdf  # A4 deitado (841,9 x 595,3 pt)
     finally:
         contexto.close()
 
@@ -315,11 +359,13 @@ def test_relatorio_de_ontem_abre_pelo_historico(navegador, client, base):
     from services.sfa_workflow import hoje_local
 
     hoje = hoje_local()
-    ontem, antigo = hoje - timedelta(days=1), hoje - timedelta(days=100)
+    # Os dois meses mais novos da lista abrem sozinhos. Um dia de 40 dias atrás garante que o mês do
+    # dia antigo seja o terceiro ou mais velho, qualquer que seja a data de hoje.
+    ontem, meio, antigo = hoje - timedelta(days=1), hoje - timedelta(days=40), hoje - timedelta(days=100)
     _casa.entrar(client, _casa.agente())
     _casa.enviar(client, _casa.visita(base["a"], "1001", uuid="visita-hist-1", recipientes=[{"t": 1, "e": 2, "l": 1}]),
-                 _casa.visita(base["a"], "1002", uuid="visita-hist-2"))
-    for uuid, dia in (("visita-hist-1", ontem), ("visita-hist-2", antigo)):
+                 _casa.visita(base["a"], "1002", uuid="visita-hist-2"), _casa.visita(base["a"], "1003", uuid="visita-hist-3"))
+    for uuid, dia in (("visita-hist-1", ontem), ("visita-hist-2", antigo), ("visita-hist-3", meio)):
         _casa.Visita.query.filter_by(uuid_local=uuid).one().data_visita = dia
     _casa.Plano.query.delete()  # o registro abre o plano de hoje sozinho
     db.session.commit()
@@ -354,6 +400,9 @@ def test_relatorio_de_ontem_abre_pelo_historico(navegador, client, base):
         assert aba.get_by_text("Imprimir relatório").is_enabled()
 
         # O dia anterior pula os dias sem relatório.
+        aba.get_by_label("Dia anterior").click()
+        aba.wait_for_function("data => document.querySelector('#cac-conteudo h2').textContent.includes(data)",
+                              arg=meio.strftime("%d/%m/%Y"))
         aba.get_by_label("Dia anterior").click()
         aba.wait_for_function("data => document.querySelector('#cac-conteudo h2').textContent.includes(data)",
                               arg=antigo.strftime("%d/%m/%Y"))

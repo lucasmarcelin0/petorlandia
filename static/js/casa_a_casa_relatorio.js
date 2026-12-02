@@ -190,7 +190,10 @@
           + (comSemVisita() ? '' : ' As casas sem visita não estão listadas nesta folha.'))));
     }
 
-    async function imprimirCasas(inicio, fim, bloco) {
+    // Folha oficial do boletim (padrão) ou o relatório detalhado, com hora, agente e observação.
+    const boletim = q => root.CasaACasaBoletim.folhas(q, { semVisita: comSemVisita(), brasao: cfg.urls.brasao_boletim }, h);
+
+    async function imprimirCasas(inicio, fim, bloco, detalhado = false) {
       if (S.relatorioImprimindo) return;
       S.relatorioImprimindo = true; desenharPainel();
       try {
@@ -198,7 +201,7 @@
         const quarteiroes = dados.dias.flatMap(dia => dia.quarteiroes).filter(q => comSemVisita() ? q.casas.length : q.imoveis);
         if (!quarteiroes.length) avisar('Nenhuma casa para imprimir neste período.');
         else {
-          document.getElementById('cac-impressao').replaceChildren(...quarteiroes.map(folhaDoQuarteirao));
+          document.getElementById('cac-impressao').replaceChildren(...quarteiroes.flatMap(q => detalhado ? [folhaDoQuarteirao(q)] : boletim(q)));
           setTimeout(() => window.print(), 60);
         }
       } catch (erro) {
@@ -233,7 +236,8 @@
       const q = pedido.q;
       return h('div', { class: 'cac-casas-abertas' }, h('h4', {}, `Q ${q.quarteirao} · SC ${q.setor} · casa por casa`),
         h('div', { class: 'cac-bloco-acoes' },
-          h('button', { type: 'button', class: 'cac-botao', disabled: Boolean(S.relatorioImprimindo), onclick: () => imprimirCasas(q.data, q.data, q.bloco) }, '🖨️ Imprimir este quarteirão'),
+          h('button', { type: 'button', class: 'cac-botao', disabled: Boolean(S.relatorioImprimindo), onclick: () => imprimirCasas(q.data, q.data, q.bloco) }, '🖨️ Boletim deste quarteirão'),
+          h('button', { type: 'button', class: 'cac-botao', disabled: Boolean(S.relatorioImprimindo), onclick: () => imprimirCasas(q.data, q.data, q.bloco, true) }, '🖨️ Detalhado deste quarteirão'),
           h('button', { type: 'button', class: 'cac-botao', onclick: () => { location.href = com(cfg.urls.relatorio_casas_csv, q.data, q.data) + '&bloco=' + encodeURIComponent(q.bloco); } }, '📄 Planilha deste quarteirão')),
         q.casas.length ? h('div', { class: 'cac-tabela-rolagem' }, tabelaCasas(q)) : h('p', { class: 'cac-vazio' }, 'Sem casas cadastradas neste quarteirão.'));
     }
@@ -291,9 +295,10 @@
           h('button', { type: 'button', class: 'cac-botao', disabled: vazio, onclick: () => { location.href = com(cfg.urls.relatorio_csv, inicio, fim); } }, '📄 Baixar planilha (CSV)'),
           h('button', { type: 'button', class: 'cac-botao', onclick: () => carregar(inicio, fim) }, '🔄 Atualizar')),
         h('h3', { class: 'cac-etapa' }, 'Casa por casa'),
-        h('p', { class: 'cac-conta' }, 'Uma linha para cada casa. Na impressão, cada quarteirão começa em folha nova. Para um só quarteirão, toque em “▸ Casas” ao lado dele.'),
+        h('p', { class: 'cac-conta' }, 'O boletim sai na folha oficial (Boletim de Atividades de Vigilância e Controle, A4 deitado): 27 linhas por folha, cada quarteirão em folha nova. O detalhado traz também hora, agente e observação. Para um só quarteirão, toque em “▸ Casas” ao lado dele.'),
         h('div', { class: 'cac-bloco-acoes' },
-          h('button', { type: 'button', class: 'cac-botao', disabled: vazio || Boolean(S.relatorioImprimindo), onclick: () => imprimirCasas(inicio, fim) }, S.relatorioImprimindo ? 'Montando…' : '🖨️ Imprimir casa por casa'),
+          h('button', { type: 'button', class: 'cac-botao', disabled: vazio || Boolean(S.relatorioImprimindo), onclick: () => imprimirCasas(inicio, fim) }, S.relatorioImprimindo ? 'Montando…' : '🖨️ Imprimir boletim (folha oficial)'),
+          h('button', { type: 'button', class: 'cac-botao', disabled: vazio || Boolean(S.relatorioImprimindo), onclick: () => imprimirCasas(inicio, fim, null, true) }, '🖨️ Casa por casa detalhado'),
           h('button', { type: 'button', class: 'cac-botao', disabled: vazio, onclick: () => { location.href = com(cfg.urls.relatorio_casas_csv, inicio, fim); } }, '📄 Planilha casa por casa (CSV)')),
         h('label', { class: 'cac-sem-visita' }, semVisita, 'Mostrar na tela e na impressão as casas sem visita no dia'));
       if (dados.carregando) return [topo, h('section', { class: 'cac-cartao cac-vazio' }, h('p', {}, 'Montando o relatório…'))];

@@ -649,3 +649,86 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
   .cac-agendar { width: 100vw; max-width: 100vw; height: 94dvh; max-height: 94dvh; margin: auto 0 0; border-radius: 1.1rem 1.1rem 0 0; }
   .cac-agendar .cac-divisao-topo, .cac-agendar-corpo, .cac-agendar-rodape { padding-left: 1rem; padding-right: 1rem; }
 }
+
+/* Boletim de Atividades de Vigilância e Controle: a folha oficial (A4 deitado), com as proporções do papel. */
+@page cac-boletim { size: A4 landscape; margin: 6mm; }
+.cac-print-boletim { display: grid; grid-template-columns: minmax(0, 1fr) 36.5mm; gap: 3mm; align-items: start; width: 297mm; height: 210mm; min-height: 0; padding: 6mm; color: #000; font: 6pt/1.15 Arial, Helvetica, sans-serif; }
+.cac-print-boletim p, .cac-print-boletim h1, .cac-print-boletim h2 { margin: 0; }
+.bol-principal { display: flex; flex-direction: column; min-width: 0; }
+.bol-secretaria { display: flex; align-items: flex-start; gap: 1.5mm; }
+.bol-secretaria > div { flex: 1 1 auto; }
+.bol-brasao { display: block; flex: 0 0 auto; width: 10.5mm; height: 11.2mm; object-fit: contain; }
+.bol-ses { padding: 1.2mm 0 .8mm; font: 10.5pt/1 "Times New Roman", Times, serif; letter-spacing: .02em; }
+.bol-faixa { display: grid; gap: .2mm; }
+.bol-faixa i { display: block; height: .36mm; background: #000; }
+.bol-titulo { display: flex; align-items: baseline; justify-content: space-between; margin: 2.8mm 0 0; }
+.bol-titulo h1 { font: 700 11pt/1 "Times New Roman", Times, serif; letter-spacing: .02em; }
+.bol-folha-n { display: flex; align-items: baseline; gap: 1mm; width: 60mm; font: 700 10.5pt/1 "Times New Roman", Times, serif; }
+.bol-folha-n .bol-linha { flex: 1 1 0; text-align: center; font: 9pt Arial, sans-serif; }
+.bol-linha { display: inline-block; min-height: 2.8mm; border-bottom: .2mm solid #000; padding: 0 .8mm; font: 700 7pt/1.2 Arial, Helvetica, sans-serif; vertical-align: bottom; white-space: nowrap; overflow: hidden; }
+.bol-campos { display: flex; gap: 2mm; align-items: flex-start; margin-top: 3.4mm; }
+.bol-atividades { display: flex; gap: 2.2mm; width: 69mm; padding: 1.2mm 1.6mm 2.6mm; border: .25mm solid #000; font-size: 4.6pt; font-family: "Times New Roman", Times, serif; }
+.bol-atividades > div { display: grid; gap: .25mm; }
+.bol-atividades .bol-opcao { gap: .3mm; }
+.bol-atividades .bol-caixa { width: 4.2mm; height: 2.2mm; font-size: 5pt; }
+.bol-opcao { display: inline-flex; align-items: center; gap: .6mm; white-space: nowrap; }
+.bol-caixa { display: inline-grid; place-items: center; width: 4.6mm; height: 2.6mm; border: .2mm solid #000; font: 700 6.5pt/1 Arial, sans-serif; font-style: normal; }
+.bol-dados { flex: 1 1 auto; display: grid; gap: 2.2mm; padding-top: .8mm; font-size: 4.8pt; font-family: "Times New Roman", Times, serif; }
+.bol-dados p { display: flex; align-items: flex-end; gap: 1.2mm; }
+.bol-rotulo { white-space: nowrap; }
+.bol-dados .bol-rotulo + .bol-linha { margin-left: .5mm; }
+.bol-linha.data { width: 10mm; text-align: center; }
+.bol-linha.longa { flex: 1 1 auto; margin-left: 3mm; }
+.bol-dados p > .bol-rotulo:nth-of-type(2) { margin-left: 3mm; }
+.bol-linha.area { width: 36mm; }
+.bol-linha.setor { width: 44mm; text-align: center; }
+.bol-linha.quart { flex: 1 1 auto; text-align: center; }
+.bol-execucao { gap: 3.2mm !important; }
+.bol-execucao .bol-opcao { gap: .2mm; margin-right: 6mm; }
+.bol-execucao .bol-tipo { margin-left: 8mm; }
+.bol-execucao .bol-opcao.separada { gap: 3mm; }
+
+.bol-tabela { width: 100%; margin-top: 4.6mm; border-collapse: collapse; table-layout: fixed; }
+/* Sem cabeçalho/total repetidos pelo navegador: cada folha já é uma página inteira. */
+.bol-tabela thead, .bol-tabela tfoot { display: table-row-group; }
+.bol-tabela th, .bol-tabela td { padding: 0; border: .2mm solid #000; text-align: center; vertical-align: middle; overflow: hidden; }
+.bol-tabela thead th { font: 4.4pt/1.15 Arial, Helvetica, sans-serif; font-weight: 400; }
+.bol-tabela .bol-l1 { height: 8.6mm; }
+.bol-tabela .bol-l2 { height: 2.8mm; }
+.bol-tabela .bol-l3 { height: 4.6mm; }
+.bol-tabela .bol-serifa { font-family: "Times New Roman", Times, serif !important; font-size: 5.8pt !important; }
+.bol-tabela .bol-serifa.grande { font-size: 8.5pt !important; }
+.bol-tabela .bol-italico { font-style: italic; }
+.bol-numero { display: flex; flex-direction: column; justify-content: space-between; height: 11mm; }
+.bol-vertical { display: inline-block; writing-mode: vertical-rl; text-orientation: upright; letter-spacing: -.25mm; font-size: 4.2pt; line-height: 1; }
+.bol-prog { display: inline-flex; gap: .4mm; align-items: center; }
+.bol-prog .bol-vertical { font-size: 3.6pt; }
+.bol-tabela tbody tr, .bol-tabela tfoot tr { height: 4.36mm; }
+.bol-tabela tbody td { font: 700 6.6pt/1 Arial, Helvetica, sans-serif; white-space: nowrap; }
+.bol-tabela tbody td.bol-c-rua { padding-left: 1mm; text-align: left; text-overflow: ellipsis; }
+.bol-tabela tbody td.bol-c-numero { font-size: 6pt; text-overflow: ellipsis; }
+.bol-tabela tbody td.bol-c-focal { font-size: 5.6pt; }
+.bol-tabela tfoot td { font: 700 6.6pt/1 Arial, Helvetica, sans-serif; }
+.bol-tabela .bol-escuro { background: #1d1d1d; color: #fff; font-weight: 700; }
+.bol-tabela tfoot th.bol-escuro { font-size: 9pt !important; letter-spacing: .04em; }
+
+.bol-rodape { display: grid; grid-template-columns: 79mm 53.5mm minmax(0, 1fr); gap: 1.3mm; align-items: start; margin-top: 1.6mm; font-family: "Times New Roman", Times, serif; }
+.bol-notas { padding-top: 4mm; font-size: 5.6pt; }
+.bol-notas p + p { margin-top: 1.6mm; }
+.bol-situacoes { display: grid; grid-template-columns: 1fr 1fr 1fr; padding-left: 1mm; font-size: 4.6pt; }
+.bol-situacoes.segunda { grid-template-columns: 1fr 1fr; padding: 0 20mm 0 18mm; margin-top: .8mm !important; }
+.bol-inseticidas { display: grid; gap: .6mm; min-height: 14mm; padding: .8mm 1.6mm 1mm; border: .25mm solid #000; font-size: 4.6pt; }
+.bol-inseticidas p { display: grid; grid-template-columns: 15mm 1fr 11mm; gap: 2mm; align-items: end; }
+.bol-ins-topo span { text-align: center; font-style: italic; }
+.bol-inseticidas .bol-linha { font-size: 5.6pt; }
+.bol-assinaturas { display: grid; grid-template-columns: 1fr 1fr 1.5fr; gap: 2.4mm; align-items: end; min-height: 14mm; padding: 0 1.6mm 1.8mm; border: .25mm solid #000; font-size: 4.8pt; text-align: center; }
+.bol-assinaturas div { display: grid; gap: .6mm; }
+.bol-assinaturas .bol-linha { display: block; min-height: 3.6mm; font-size: 6.4pt; text-overflow: ellipsis; }
+
+.bol-legenda { margin-top: 0; min-height: 154mm; padding: 1mm 0 2mm; border: .3mm solid #000; font: 5.2pt/3.05mm "Arial Narrow", Arial, sans-serif; font-stretch: condensed; letter-spacing: -.03em; overflow: hidden; }
+.bol-legenda h2 { padding: .6mm 0 3.2mm; font: 700 5.6pt/1 "Arial Narrow", Arial, sans-serif; text-align: center; }
+.bol-legenda p { padding-left: 1.6mm; white-space: nowrap; }
+.bol-legenda p.bol-grupo { padding-left: .3mm; font-weight: 700; }
+@media print {
+  .cac-print-boletim { page: cac-boletim; width: 285mm; height: 197mm; padding: 0; break-inside: avoid; color: #000; font: 6pt/1.15 Arial, Helvetica, sans-serif; }
+}

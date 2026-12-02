@@ -1926,7 +1926,11 @@ def _casa_do_relatorio(visita=None, imovel=None, ruas=()) -> dict:
             "rec_larva": visita.recipientes_larva or 0, "mecanico": bool(visita.controle_mecanico),
             "alternativo": bool(visita.controle_alternativo), "focal": bool(visita.tratamento_focal),
             "produtos": _nomes_produtos(visita.focal_produto), "recuperado": bool(visita.recuperacao),
-            "recipientes": _tipos_em_texto(visita), "observacao": visita.observacao or ""}
+            "recipientes": _tipos_em_texto(visita), "observacao": visita.observacao or "",
+            # Cada tipo anotado vira uma linha no boletim oficial impresso (coluna TIPO).
+            "tipos": [{"t": linha.get("t"), "e": linha.get("e", 0), "a": linha.get("a", 0), "l": linha.get("l", 0),
+                       "c": linha.get("c", ""), "p": linha.get("p", "")} for linha in recipientes_da_visita(visita)
+                      if isinstance(linha, dict)]}
 
 
 def _incluir_casas(linhas: dict, ultimas: dict) -> None:
