@@ -252,6 +252,12 @@ def test_relatorio_do_quarteirao_abre_e_imprime_casa_por_casa(navegador, client,
         total = aba.locator("#cac-impressao .bol-total td").all_text_contents()
         assert total[:6] == ["1", "0", "0", "0", "0", "1"]  # TRAB. e F D T P R: um trabalhado, uma recusa
         assert aba.locator("#cac-impressao .bol-folha-n").inner_text().replace(" ", "") == "FOLHA:1/1"
+        # No fim, a Folha de Assinatura: só a casa inspecionada (a recusa não tem acompanhante), nome e assinatura em branco.
+        assinatura = aba.locator("#cac-impressao .cac-print-assinatura")
+        assert assinatura.count() == 1 and assinatura.locator("tbody tr").count() == 30
+        enderecos = assinatura.locator("tbody tr:not(.ass-vazia)")
+        assert enderecos.count() == 1
+        assert enderecos.locator("td").nth(2).inner_text() == "" and enderecos.locator("td").nth(3).inner_text() == ""
 
         aba.locator(".cac-sem-visita input").uncheck()
         assert linhas.count() == 2
@@ -271,7 +277,10 @@ def test_relatorio_do_quarteirao_abre_e_imprime_casa_por_casa(navegador, client,
 
 
 def test_boletim_oficial_sai_uma_folha_por_pagina_a4_deitada(navegador, client, base):
-    """Cada folha do boletim (27 linhas, total e rodapé) cabe inteira numa página A4 deitada."""
+    """Cada folha do boletim (27 linhas, total e rodapé) cabe inteira numa página A4 deitada.
+
+    O TOTAL é acumulado (a última folha fecha o quarteirão) e a Folha de Assinatura sai por último, em pé.
+    """
     _casa.entrar(client, _casa.agente())
     tipos = [{"t": t, "e": 2, "a": 1, "l": 1, "c": "F", "p": "NATULAR"} for t in (1, 5, 21)]
     _casa.enviar(client, *[_casa.visita(base["a"], "1001" if i == 0 else f"9{i:03d}", uuid=f"visita-bol-{i}",
@@ -294,11 +303,27 @@ def test_boletim_oficial_sai_uma_folha_por_pagina_a4_deitada(navegador, client, 
         # As linhas de uma casa (um tipo por linha) nunca ficam divididas entre duas folhas.
         primeira = aba.locator("#cac-impressao .cac-print-boletim").first.locator("tbody tr:not(.bol-vazia)")
         assert primeira.count() % 3 == 0
+        # Total acumulado: a primeira folha soma só as casas dela; a última, as 12 casas do quarteirão.
+        trab = [int(f.locator(".bol-total td").first.inner_text()) for f in folhas.all()]
+        so_da_primeira = folhas.first.locator("tbody td.bol-c-trab", has_text="X").count()
+        assert trab[0] == so_da_primeira and trab[-1] == 12 and trab == sorted(trab) and len(set(trab)) == len(trab)
+        existentes = folhas.last.locator(".bol-total td.bol-c-exist").inner_text()
+        assert existentes == str(12 * 3 * 2)
+        # Folha de Assinatura no fim: os 12 endereços inspecionados.
+        assinatura = aba.locator("#cac-impressao .cac-print-assinatura")
+        assert assinatura.count() == 1
+        assert aba.locator("#cac-impressao > *").last.evaluate("f => f.classList.contains('cac-print-assinatura')")
+        assert assinatura.locator("tbody tr:not(.ass-vazia)").count() == 12
+        aba.wait_for_function("() => [...document.querySelectorAll('#cac-impressao img.ass-brasao')]"
+                              ".every(i => i.complete && i.naturalWidth > 0)")
         aba.emulate_media(media="print")
         pdf = aba.pdf(prefer_css_page_size=True, print_background=True)
         paginas = pdf.count(b"/Type /Page") - pdf.count(b"/Type /Pages")
-        assert paginas == folhas.count()
+        assert paginas == folhas.count() + assinatura.count()
         assert b"/MediaBox [0 0 841" in pdf  # A4 deitado (841,9 x 595,3 pt)
+        assert b"/MediaBox [0 0 594.9" in pdf  # A4 em pé, na Folha de Assinatura
+        # Nada passa da moldura (senão o Chrome encolhe a folha inteira para caber).
+        assert assinatura.evaluate("f => f.scrollWidth <= f.clientWidth + 1")
     finally:
         contexto.close()
 

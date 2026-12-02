@@ -1,13 +1,17 @@
 /* Boletim de Atividades de Vigilância e Controle (SES-SP): a folha oficial de papel, preenchida casa por casa.
  *
  * A equipe arquiva a folha impressa no mesmo formato da ficha de campo: A4 deitado, 27 linhas por folha,
- * as mesmas colunas, a tabela "Tipo de recipiente" ao lado e o total de cada folha no rodapé da tabela.
- * Cada tipo de recipiente anotado na casa ocupa uma linha (coluna TIPO), como no papel.
+ * as mesmas colunas e a tabela "Tipo de recipiente" ao lado. O TOTAL é acumulado: a primeira folha traz o
+ * dela e cada folha seguinte soma as anteriores, de modo que a última fecha o quarteirão (quem preenche olha
+ * só a última conta). Cada tipo de recipiente anotado na casa ocupa uma linha (coluna TIPO), como no papel.
+ * Depois das folhas do boletim vem a Folha de Assinatura da Prefeitura (A4 em pé, 30 linhas), com os
+ * endereços inspecionados e o nome/assinatura do acompanhante em branco.
  */
 (function (root) {
   'use strict';
 
   const LINHAS_POR_FOLHA = 27;
+  const LINHAS_ASSINATURA = 30;
   // Largura de cada coluna, medida na folha oficial (proporções; a tabela ocupa a largura toda).
   const COLUNAS = [['ordem', 42], ['rua', 324], ['numero', 81], ['trab', 33], ['F', 30], ['D', 26], ['T', 28], ['P', 28], ['R', 27],
     ['mec', 55], ['alt', 36], ['focal', 31], ['peri', 51], ['nebu', 46], ['tipo', 36], ['exist', 40], ['agua', 34], ['larva', 50],
@@ -87,15 +91,26 @@
     return folhas;
   }
 
+  /** As folhas do boletim do quarteirão e, no fim, a Folha de Assinatura. */
   function folhas(q, opcoes, h) {
-    const semVisita = !opcoes || opcoes.semVisita !== false;
+    opcoes = opcoes || {};
+    const semVisita = opcoes.semVisita !== false;
     const grupos = q.casas.map((casa, i) => [i + 1, casa]).filter(([, casa]) => casa.situacao || semVisita)
       .map(([ordem, casa]) => linhasDaCasa(casa, ordem));
     const paginas = paginar(grupos);
-    return paginas.map((linhas, i) => folha(q, linhas, i + 1, paginas.length, opcoes || {}, h));
+    // O total de cada folha soma as anteriores: a última traz o total do quarteirão.
+    const boletins = paginas.map((linhas, i) => folha(q, linhas, paginas.slice(0, i + 1).flat(), i + 1, paginas.length, opcoes, h));
+    return [...boletins, ...folhasDeAssinatura(q, opcoes, h)];
   }
 
-  function folha(q, linhas, numero, total, opcoes, h) {
+  /** Totais da linha TOTAL: situações e controles contados, recipientes somados. */
+  function totais(linhas) {
+    const soma = chave => linhas.reduce((n, l) => n + (Number(l[chave]) || 0), 0);
+    const conta = chave => linhas.filter(l => l[chave]).length;
+    return Object.fromEntries([...CONTADAS.map(c => [c, conta(c)]), ...SOMADAS.map(c => [c, soma(c)])]);
+  }
+
+  function folha(q, linhas, acumuladas, numero, total, opcoes, h) {
     const caixa = (marcada, rotulo, classe) => h('span', { class: 'bol-opcao' + (classe ? ' ' + classe : '') },
       h('i', { class: 'bol-caixa' }, marcada ? 'X' : ''), rotulo);
     const linha = (valor, classe) => h('span', { class: 'bol-linha' + (classe ? ' ' + classe : '') }, valor == null ? '' : String(valor));
@@ -146,12 +161,10 @@
       const l = linhas[i] || {};
       return h('tr', { class: linhas[i] ? null : 'bol-vazia' }, COLUNAS.map(([chave]) => celula(l, chave)));
     }));
-    const soma = chave => linhas.reduce((n, l) => n + (Number(l[chave]) || 0), 0);
-    const conta = chave => linhas.filter(l => l[chave]).length;
-    const totais = Object.fromEntries([...CONTADAS.map(c => [c, conta(c)]), ...SOMADAS.map(c => [c, soma(c)])]);
+    const somados = totais(acumuladas);
     const totalLinha = h('tr', { class: 'bol-total' }, h('th', { colspan: '3', class: 'bol-escuro bol-serifa' }, 'TOTAL'),
       COLUNAS.slice(3).map(([chave]) => h('td', { class: chave === 'amostra' || chave === 'prog' ? 'bol-escuro' : 'bol-c-' + chave },
-        chave in totais ? String(totais[chave]) : '')));
+        chave in somados ? String(somados[chave]) : '')));
 
     const produtos = [...new Set(linhas.flatMap(l => l.produtos || []))].map(p => NOME_PRODUTO[p] || p);
     const tabela = h('table', { class: 'bol-tabela' },
@@ -179,5 +192,50 @@
       h('div', { class: 'bol-principal' }, cabecalho, tabela, rodape), legenda);
   }
 
-  root.CasaACasaBoletim = { folhas, linhasDaCasa, paginar, LINHAS_POR_FOLHA };
+  /** Folha de Assinatura (Prefeitura de Orlândia): os imóveis inspecionados, 30 por folha; nome e assinatura em branco. */
+  function folhasDeAssinatura(q, opcoes, h) {
+    const casas = q.casas.filter(casa => INSPECIONADA.has(casa.situacao));
+    const paginas = [];
+    for (let i = 0; i < casas.length; i += LINHAS_ASSINATURA) paginas.push(casas.slice(i, i + LINHAS_ASSINATURA));
+    if (!paginas.length) paginas.push([]);
+    return paginas.map((casas, i) => folhaDeAssinatura(q, casas, i + 1, paginas.length, opcoes, h));
+  }
+
+  function folhaDeAssinatura(q, casas, numero, total, opcoes, h) {
+    const [ano, mes, dia] = q.data.split('-');
+    const agentes = (q.agentes || []).join(' / ');
+    const valor = (texto, classe) => h('span', { class: 'ass-valor' + (classe ? ' ' + classe : '') }, texto == null ? '' : String(texto));
+    const partes = (...valores) => valores.flatMap((v, i) => i ? [h('i', {}, '/'), valor(v)] : [valor(v)]);
+    const campo = (rotulo, classe, ...conteudo) => h('span', { class: 'ass-campo ' + classe }, h('span', { class: 'ass-rotulo' }, rotulo),
+      h('span', { class: 'ass-linha' }, conteudo));
+
+    const cabecalho = h('header', { class: 'ass-topo' },
+      opcoes.brasaoMunicipio ? h('img', { class: 'ass-brasao', src: opcoes.brasaoMunicipio, alt: '' }) : h('span', { class: 'ass-brasao' }),
+      h('div', { class: 'ass-titulos' }, h('h1', {}, 'PREFEITURA MUNICIPAL DE ORLÂNDIA'),
+        h('p', { class: 'ass-estado' }, h('span', {}, 'ESTADO DE SÃO PAULO')),
+        h('h2', {}, 'SECRETARIA MUNICIPAL DE SAÚDE - CONTROLE DE VETORES'), h('h3', {}, 'FOLHA DE ASSINATURA')));
+    const dados = h('div', { class: 'ass-dados' },
+      h('p', { class: 'ass-l1' }, campo('Data:', 'data', partes(dia, mes, ano)), campo('Folha:', 'folha', partes(numero, total))),
+      h('p', { class: 'ass-l2' }, campo('Área:', 'area', valor('')), campo('Setor:', 'setor', valor(q.setor)),
+        campo('Quarteirão:', 'quart', valor(q.quarteirao))));
+    const tabela = h('table', { class: 'ass-tabela' },
+      h('colgroup', {}, [51.6, 26.3, 53.6, 52.9].map(mm => h('col', { style: `width:${(mm / 184.4 * 100).toFixed(3)}%` }))),
+      h('thead', {},
+        h('tr', {}, h('th', { colspan: '2' }, 'ENDEREÇO'), h('th', { rowspan: '2' }, ['NOME DO', h('br'), 'ACOMPANHANTE']),
+          h('th', { rowspan: '2' }, ['ASSINATURA DO', h('br'), 'ACOMPANHANTE'])),
+        h('tr', { class: 'ass-sub' }, h('th', {}, 'RUA / AVENIDA'), h('th', {}, 'Nº / COMP.'))),
+      h('tbody', {}, Array.from({ length: LINHAS_ASSINATURA }, (_, i) => {
+        const casa = casas[i];
+        return h('tr', { class: casa ? null : 'ass-vazia' }, h('td', { class: 'ass-rua' }, casa ? casa.rua || '' : ''),
+          h('td', {}, casa ? [casa.numero, casa.complemento].filter(Boolean).join(' ') : ''), h('td'), h('td'));
+      })));
+    const rodape = h('footer', { class: 'ass-rodape' },
+      campo('AGENTE:', 'agente', valor(agentes, agentes.length > 16 ? 'longo' : '')), campo('Nº', 'numero', valor('')),
+      campo('DATA', 'data', partes(dia, mes, ano)), campo('V. SUPERVISOR:', 'supervisor', valor('')));
+
+    return h('article', { class: 'cac-print-folha cac-print-assinatura', dataset: { quarteirao: q.quarteirao, folha: `${numero}/${total}` } },
+      h('div', { class: 'ass-moldura' }, cabecalho, dados, tabela, rodape));
+  }
+
+  root.CasaACasaBoletim = { folhas, linhasDaCasa, paginar, totais, LINHAS_POR_FOLHA, LINHAS_ASSINATURA };
 })(window);

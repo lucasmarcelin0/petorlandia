@@ -732,3 +732,52 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 @media print {
   .cac-print-boletim { page: cac-boletim; width: 285mm; height: 197mm; padding: 0; break-inside: avoid; color: #000; font: 6pt/1.15 Arial, Helvetica, sans-serif; }
 }
+
+/* Folha de Assinatura (Prefeitura de Orlândia, Controle de Vetores): A4 em pé, medidas do papel em mm a partir da moldura. */
+@page cac-assinatura { size: A4 portrait; margin: 0; }
+.cac-print-assinatura { width: 210mm; height: 297mm; min-height: 0; padding: 9.6mm 0 0 9.1mm; color: #000; font: 12pt/1 "Arial Narrow", "Roboto Condensed", Arial, sans-serif; font-stretch: condensed; }
+.cac-print-assinatura h1, .cac-print-assinatura h2, .cac-print-assinatura h3, .cac-print-assinatura p { margin: 0; }
+.ass-moldura { position: relative; box-sizing: border-box; width: 191mm; height: 276.5mm; border: .35mm solid #000; overflow: hidden; }
+.ass-brasao { position: absolute; left: 5.3mm; top: 2.9mm; width: 19.1mm; height: 21mm; object-fit: contain; }
+.ass-titulos { position: absolute; left: 27.2mm; top: 0; width: 155.5mm; text-align: center; white-space: nowrap; }
+.ass-titulos h1 { position: absolute; left: 0; right: 0; top: 3.1mm; font: 400 23.5pt/1 "Times New Roman", Times, serif; }
+.ass-estado { position: absolute; left: 0; right: 0; top: 11.4mm; display: flex; align-items: center; gap: 1.2mm; font: 7pt/1 "Times New Roman", Times, serif; }
+.ass-estado::before, .ass-estado::after { content: ''; flex: 1 1 0; border-top: .3mm solid #000; }
+/* Letra condensada alta, como no papel: a largura vem do scaleX (149 mm). */
+.ass-titulos h2 { position: absolute; left: 50%; top: 18.4mm; font: 700 20.5pt/1 "Arial Narrow", Arial, sans-serif; transform: translateX(-50%) scaleX(.816); }
+.ass-titulos h3 { position: absolute; left: 0; right: 6mm; top: 28.6mm; font: 400 16pt/1 "Times New Roman", Times, serif; letter-spacing: .03em; }
+.ass-campo { position: absolute; display: flex; align-items: flex-end; white-space: nowrap; }
+.ass-rotulo { flex: 0 0 auto; font-weight: 700; }
+.ass-linha { flex: 1 1 auto; display: flex; align-items: flex-end; justify-content: center; height: 4.4mm; border-bottom: .3mm solid #000; overflow: hidden; }
+.ass-valor { flex: 1 1 0; text-align: center; font: 700 10pt/1 Arial, Helvetica, sans-serif; overflow: hidden; text-overflow: ellipsis; }
+.ass-linha i { flex: 0 0 auto; font: 400 12pt/1 Arial, sans-serif; font-style: normal; }
+.ass-dados .ass-campo { height: 4.6mm; }
+.ass-campo.data .ass-rotulo, .ass-campo.folha .ass-rotulo, .ass-campo.setor .ass-rotulo, .ass-campo.quart .ass-rotulo, .ass-campo.area .ass-rotulo { width: auto; }
+.ass-l1 .ass-campo { top: 39.2mm; }
+.ass-l2 .ass-campo { top: 50.4mm; }
+.ass-dados .data { left: 30.1mm; width: 71.1mm; } .ass-dados .data .ass-rotulo { width: 11.9mm; }
+.ass-dados .folha { left: 141mm; width: 42mm; } .ass-dados .folha .ass-rotulo { width: 12.4mm; }
+.ass-dados .area { left: 2.8mm; width: 56.2mm; } .ass-dados .area .ass-rotulo { width: 13.5mm; }
+.ass-dados .setor { left: 66.8mm; width: 51.2mm; } .ass-dados .setor .ass-rotulo { width: 12.4mm; }
+.ass-dados .quart { left: 119.3mm; width: 67.5mm; } .ass-dados .quart .ass-rotulo { width: 22.6mm; }
+.ass-tabela { position: absolute; left: 3.5mm; top: 56.4mm; width: 184.4mm; border-collapse: collapse; table-layout: fixed; }
+.ass-tabela th, .ass-tabela td { padding: 0 1mm; border: .3mm solid #000; overflow: hidden; white-space: nowrap; }
+.ass-tabela thead tr { height: 6.3mm; }
+.ass-tabela th { font: 400 11pt/1.05 "Arial Narrow", "Roboto Condensed", Arial, sans-serif; font-stretch: condensed; text-align: center; vertical-align: middle; }
+.ass-tabela thead tr:first-child th { font-weight: 700; }
+.ass-tabela .ass-sub th { font-size: 9pt; }
+.ass-tabela tbody tr { height: 6.5mm; }
+.ass-tabela tbody td { font: 700 9pt/1 Arial, Helvetica, sans-serif; text-align: center; text-overflow: ellipsis; }
+.ass-tabela tbody td.ass-rua { text-align: left; }
+.ass-rodape { position: absolute; left: 0; right: 0; top: 270mm; height: 4.8mm; }
+.ass-rodape::after { content: ''; position: absolute; left: 22.5mm; right: -1mm; top: 4.6mm; border-top: .3mm solid #000; }
+.ass-rodape .ass-campo { top: 0; height: 4.6mm; }
+.ass-rodape .ass-linha { border-bottom: 0; }
+.ass-rodape .ass-valor.longo { align-self: stretch; display: flex; align-items: flex-end; justify-content: center; white-space: normal; font-size: 6.5pt; line-height: 1; }
+.ass-rodape .agente { left: 6.2mm; width: 47.8mm; } .ass-rodape .agente .ass-rotulo { width: 16.3mm; }
+.ass-rodape .numero { left: 55.9mm; width: 21.1mm; } .ass-rodape .numero .ass-rotulo { width: 4mm; }
+.ass-rodape .data { left: 78.8mm; width: 45.2mm; } .ass-rodape .data .ass-rotulo { width: 9.2mm; }
+.ass-rodape .supervisor { left: 125mm; width: 66mm; } .ass-rodape .supervisor .ass-rotulo { width: 22mm; }
+@media print {
+  .cac-print-assinatura { page: cac-assinatura; width: 210mm; height: 296mm; padding: 9.6mm 0 0 9.1mm; break-inside: avoid; }
+}
