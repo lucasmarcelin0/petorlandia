@@ -8,6 +8,8 @@
   const CACHE_APP = 'petorlandia-casa-a-casa-v1';
   const CACHE_DADOS = 'petorlandia-casa-a-casa-dados-v1';
   const FILA = 'cac:fila:v1', ACOES = 'cac:acoes:v1', RECUSADAS = 'cac:recusadas:v1', PREFS = 'cac:prefs:v1', RASCUNHO = 'cac:rascunho:v1';
+  // Aceito pelo servidor, mas com algo para a equipe conferir (telefone incompleto, por exemplo).
+  const CONFERIR = 'cac:conferir:v1';
   const SOLICITACOES = 'cac:solicitacoes:v1', CATEGORIAS = 'cac:categorias:v1';
   const ZOOM_CASAS = 16.5, ZOOM_NUMEROS = 17.5, ZOOM_ROTULOS = 14.5, ZOOM_RUAS = 15.5;
   const $ = id => document.getElementById(id);
@@ -72,7 +74,7 @@
     base: null, blocos: [], porId: new Map(), casaPorId: new Map(),
     planos: [], visitas: new Map(), doDia: new Map(), ultimas: new Map(), agentes: [],
     hoje: hojeNoAparelho(), cursor: 0, revisao: 0, completo: false, csrf: cfg.csrf,
-    fila: lerLocal(FILA, []), acoes: lerLocal(ACOES, []), recusadas: lerLocal(RECUSADAS, []),
+    fila: lerLocal(FILA, []), acoes: lerLocal(ACOES, []), recusadas: lerLocal(RECUSADAS, []), conferir: lerLocal(CONFERIR, []),
     solicitacoes: lerLocal(SOLICITACOES, []), fotosNaMemoria: new Map(), moradores: new Map(), solicitacoesDoImovel: new Map(),
     movendo: null, removidosLocais: new Set(), posicoesAjustadas: new Map(),
     prefs: Object.assign({ modo: cfg.registra ? 'rua' : 'escritorio', ruas: false, painel: true, vista: null }, lerLocal(PREFS, {})),
@@ -381,6 +383,11 @@
         }
         const aceitas = new Set(resposta.aceitas || []);
         const recusadas = new Map((resposta.recusadas || []).map(r => [r.uuid, r.motivo]));
+        if ((resposta.avisos || []).length) {
+          const conferir = mudarGuardado(CONFERIR, atuais => atuais.concat(resposta.avisos.map(a => a.motivo)
+            .filter(texto => texto && !atuais.includes(texto))).slice(-30));
+          if (conferir) S.conferir = conferir;
+        }
         // Moradores das visitas aceitas passam para a lista guardada do imóvel (vale sem internet depois).
         for (const visita of lote) {
           if (!aceitas.has(visita.uuid) || !(visita.moradores || visita.moradores_removidos) || !S.moradores.has(visita.imovel)) continue;
@@ -1644,16 +1651,23 @@ Salvar a sua visita também? As duas ficam no histórico.`)) return;
     const nota = h('p', { class: 'cac-nota', hidden: true });
     const nome = h('input', { type: 'text', maxlength: '120', placeholder: 'Nome', autocomplete: 'off', 'aria-label': 'Nome do morador' });
     const telefone = h('input', { type: 'tel', inputmode: 'tel', maxlength: '20', placeholder: 'Telefone com DDD', autocomplete: 'off', 'aria-label': 'Telefone do morador' });
+    const botaoIncluir = h('button', { type: 'button', class: 'cac-botao', onclick: () => incluir() }, 'Incluir');
     const caixa = h('details', { class: 'cac-historico cac-moradores' }, h('summary', {}, h('span', {}, '👪 Moradores'), conta), lista,
-      h('div', { class: 'cac-morador-novo' }, nome, telefone, h('button', { type: 'button', class: 'cac-botao', onclick: () => incluir() }, 'Incluir')), nota);
+      h('div', { class: 'cac-morador-novo' }, nome, telefone, botaoIncluir), nota);
     let doServidor = S.moradores.get(casa.id) || null, aviso = '';
     const daFicha = () => ({ imovel: casa.id, moradores: d.moradores, moradores_removidos: d.moradores_removidos });
     const desenharLista = () => {
       const atuais = M.moradoresDoImovel(doServidor || [], S.fila.concat([daFicha()]), casa.id);
       conta.textContent = atuais.length ? plural(atuais.length, 'morador', 'moradores') : 'Anotar';
-      lista.replaceChildren(...atuais.map(m => h('li', {},
-        h('span', {}, h('strong', {}, m.nome || 'Sem nome'), m.telefone ? h('a', { href: 'tel:' + m.telefone }, '📞 ' + M.telefoneBr(m.telefone)) : null, m.pendente ? h('small', {}, 'ainda não enviado') : null),
-        h('button', { type: 'button', class: 'cac-tipo-tirar', 'aria-label': 'Tirar ' + (m.nome || 'morador'), onclick: () => tirar(m) }, '×'))));
+      lista.replaceChildren(...atuais.map(m => {
+        const conferir = !M.telefoneValido(m.telefone);
+        return h('li', { class: conferir ? 'conferir' : null },
+          h('span', {}, h('strong', {}, m.nome || 'Sem nome'), m.telefone ? h('a', { href: 'tel:' + m.telefone }, '📞 ' + M.telefoneBr(m.telefone)) : null,
+            conferir ? h('small', { class: 'cac-alerta-texto' }, '⚠ telefone incompleto: confira') : null,
+            m.pendente ? h('small', {}, 'ainda não enviado') : null),
+          conferir ? h('button', { type: 'button', class: 'cac-botao', onclick: () => corrigir(m) }, 'Corrigir') : null,
+          h('button', { type: 'button', class: 'cac-tipo-tirar', 'aria-label': 'Tirar ' + (m.nome || 'morador'), onclick: () => tirar(m) }, '×'));
+      }));
       const mudou = d.moradores.length || d.moradores_removidos.length;
       nota.textContent = mudou ? 'Os moradores são guardados quando você salva a visita.' : aviso;
       nota.hidden = !nota.textContent;
@@ -1661,12 +1675,24 @@ Salvar a sua visita também? As duas ficam no histórico.`)) return;
     const incluir = () => {
       const n = nome.value.trim(), t = telefone.value.trim();
       if (!n && !t) { nome.focus(); return; }
-      if (!M.telefoneValido(t)) { avisar('Telefone inválido: use o DDD e o número, como (16) 99999-9999.', 'ruim'); telefone.focus(); return; }
-      d.moradores.push({ u: M.uuid(), nome: n, telefone: M.telefoneDigitos(t) });
+      // Telefone que parece incompleto entra assim mesmo (o que foi anotado não se perde) e fica marcado para conferir.
+      if (!M.telefoneValido(t)) avisar('Telefone parece incompleto (use DDD e número, como (16) 99999-9999). Ficou anotado como está: confira e corrija.', 'ruim');
+      const novo = { u: corrigindo ? corrigindo.u : M.uuid(), nome: n, telefone: M.telefoneDigitos(t).slice(0, 20) };
+      d.moradores = d.moradores.filter(x => x.u !== novo.u).concat(novo);
+      corrigindo = null; botaoIncluir.textContent = 'Incluir';
       nome.value = ''; telefone.value = '';
       S.fichaSuja = true;
       desenharLista();
       nome.focus();
+    };
+    // Corrigir: os dados vão para os campos de cima; ao incluir, substituem os do mesmo morador. Até lá ele
+    // continua na lista como estava (nada some se a pessoa desistir da correção).
+    let corrigindo = null;
+    const corrigir = m => {
+      corrigindo = m;
+      nome.value = m.nome || ''; telefone.value = m.telefone || '';
+      botaoIncluir.textContent = 'Salvar correção';
+      telefone.focus();
     };
     const tirar = m => {
       if (!window.confirm(`Tirar ${m.nome || 'este morador'} da lista do imóvel?`)) return;
@@ -2276,6 +2302,17 @@ Salvar a sua visita também? As duas ficam no histórico.`)) return;
     const faixa = $('cac-faixa');
     const avisos = [];
     if (S.precisaEntrar) avisos.push(h('p', {}, `Sua sessão terminou. ${pendentes ? plural(pendentes, 'registro continua guardado', 'registros continuam guardados') + ' neste aparelho. ' : ''}`, cfg.urls.entrar ? h('a', { href: cfg.urls.entrar }, 'Entrar de novo') : null));
+    if (S.conferir.length) {
+      avisos.push(h('div', { class: 'cac-recusadas cac-conferir' },
+        h('p', {}, h('strong', {}, 'Para conferir: '), S.conferir.length === 1 ? 'o registro foi guardado, mas tem um dado a corrigir.' : 'os registros foram guardados, mas têm dados a corrigir.'),
+        h('ul', {}, S.conferir.slice(0, 4).map(texto => h('li', {}, texto)), S.conferir.length > 4 ? h('li', {}, `… e mais ${S.conferir.length - 4}`) : null),
+        h('p', { class: 'cac-recusadas-botoes' }, h('button', { type: 'button', onclick: () => {
+          // Nada se perde ao fechar o aviso: os dados já estão no servidor, marcados na ficha do imóvel.
+          const restantes = mudarGuardado(CONFERIR, atuais => atuais.filter(texto => !S.conferir.includes(texto)));
+          S.conferir = restantes || [];
+          desenharConexao();
+        } }, 'Entendi'))));
+    }
     if (S.recusadas.length) {
       avisos.push(h('div', { class: 'cac-recusadas' },
         h('p', {}, h('strong', {}, `${plural(S.recusadas.length, 'registro não foi aceito', 'registros não foram aceitos')} pelo servidor. `),
@@ -2378,7 +2415,7 @@ Salvar a sua visita também? As duas ficam no histórico.`)) return;
   async function limparAparelho() {
     if (!window.confirm('Apagar os dados do Casa a Casa guardados neste aparelho? Nada é apagado do servidor.')) return;
     try { await caches.delete(CACHE_DADOS); await caches.delete(CACHE_APP); } catch (e) { /* sem Cache Storage */ }
-    [FILA, ACOES, RECUSADAS, PREFS, SOLICITACOES, CATEGORIAS].forEach(chave => localStorage.removeItem(chave));
+    [FILA, ACOES, RECUSADAS, PREFS, SOLICITACOES, CATEGORIAS, CONFERIR, RASCUNHO].forEach(chave => localStorage.removeItem(chave));
     location.reload();
   }
 
@@ -2470,8 +2507,9 @@ Salvar a sua visita também? As duas ficam no histórico.`)) return;
     window.addEventListener('online', ciclo);
     // Outra aba aberta guardou ou enviou algo: esta passa a mostrar o mesmo (e não regrava por cima).
     window.addEventListener('storage', evento => {
-      if (evento.key !== null && ![FILA, ACOES, SOLICITACOES, RECUSADAS, CATEGORIAS].includes(evento.key)) return;
+      if (evento.key !== null && ![FILA, ACOES, SOLICITACOES, RECUSADAS, CATEGORIAS, CONFERIR].includes(evento.key)) return;
       S.fila = lerLocal(FILA, []); S.acoes = lerLocal(ACOES, []); S.solicitacoes = lerLocal(SOLICITACOES, []); S.recusadas = lerLocal(RECUSADAS, []);
+      S.conferir = lerLocal(CONFERIR, []);
       if (S.base) { recalcular(); desenhar(); }
     });
     // O celular pode descartar a aba quando a pessoa troca de aplicativo: a ficha aberta fica guardada.

@@ -295,7 +295,7 @@ def test_plano_recupera_csrf_json_com_token_atualizado(client, base, app):
     dados = {'acao': 'planejar', 'blocos': [base['a']], 'responsavel_id': ana.id,
              'esperado': [{'b': base['a']}]}
     pagina = client.get(RAIZ, **HTTPS).get_data(as_text=True)
-    assert 'casa_a_casa.js?v=20261202-larva' in pagina
+    assert 'casa_a_casa.js?v=20261202-larva2' in pagina
     rejeitada = client.post(RAIZ + '/plano', json=dados,
                            headers={'Accept': 'application/json', 'X-CSRFToken': 'vencido'}, **HTTPS)
     assert rejeitada.status_code == 400 and rejeitada.is_json
@@ -866,9 +866,16 @@ def test_moradores_vao_com_a_visita_e_so_a_equipe_ve(client, restrito, base, mon
     enviar(client, com_moradores)
     assert len(client.get(RAIZ + '/moradores?imovel=1001', **HTTPS).json['moradores']) == 1
 
-    # Telefone inválido recusa a visita com o motivo; o dado não vai no estado do mapa.
+    # Telefone incompleto não derruba a visita: tudo é guardado como foi anotado e volta um aviso para corrigir.
     ruim = enviar(client, visita(base['a'], uuid='visita-mor-3', moradores=[{'u': 'morador-0003', 'nome': 'X', 'telefone': '123'}]))
-    assert ruim.json['aceitas'] == [] and 'Telefone' in ruim.json['recusadas'][0]['motivo']
+    assert ruim.json['aceitas'] == ['visita-mor-3'] and ruim.json['recusadas'] == []
+    assert [a['uuid'] for a in ruim.json['avisos']] == ['visita-mor-3']
+    assert 'Rua Um, 10' in ruim.json['avisos'][0]['motivo'] and 'Telefone de X (123)' in ruim.json['avisos'][0]['motivo']
+    assert Morador.query.filter_by(uuid_local='morador-0003').one().telefone == '123'
+    # Morador sem identificador válido também fica (com um derivado da visita, que não duplica no reenvio).
+    sem_id = visita(base['a'], uuid='visita-mor-4', moradores=[{'u': '!', 'nome': 'Zé', 'telefone': '16999990000'}])
+    assert enviar(client, sem_id).json['aceitas'] == ['visita-mor-4']
+    assert Morador.query.filter_by(nome='Zé').one().uuid_local == 'visita-mor-4-m0'
     estado = client.get(RAIZ + '/estado', **HTTPS).get_data(as_text=True)
     assert 'Maria' not in estado and '99999' not in estado
     assert client.get(RAIZ + '/moradores', **HTTPS).status_code == 400
