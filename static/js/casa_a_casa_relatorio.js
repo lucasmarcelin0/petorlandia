@@ -144,8 +144,26 @@
     // Casa por casa: buscado só quando pedido, porque um período pode ter milhares de casas.
     const buscarCasas = async (inicio, fim, bloco) => {
       if (!navigator.onLine) throw new Error('O relatório precisa de internet. Conecte e toque de novo.');
-      return pedir(com(cfg.urls.relatorio, inicio, fim) + '&casas=1' + (bloco ? '&bloco=' + encodeURIComponent(bloco) : ''));
+      const dados = await pedir(com(cfg.urls.relatorio, inicio, fim) + '&casas=1' + (bloco ? '&bloco=' + encodeURIComponent(bloco) : ''));
+      // O nome dos moradores (dado pessoal, só para a equipe logada) vai em cada casa visitada: aparece no
+      // relatório e na Folha de Assinatura.
+      const quarteiroes = (dados.dias || []).flatMap(dia => dia.quarteiroes || []);
+      const nomes = await nomesDosMoradores(quarteiroes);
+      for (const q of quarteiroes) for (const casa of q.casas || []) casa.moradores = nomes[casa.imovel] || [];
+      return dados;
     };
+
+    async function nomesDosMoradores(quarteiroes) {
+      if (!cfg.urls.moradores_nomes) return {};
+      const imoveis = [...new Set(quarteiroes.flatMap(q => (q.casas || []).filter(c => c.situacao).map(c => c.imovel)))];
+      if (!imoveis.length) return {};
+      try {
+        return (await pedir(cfg.urls.moradores_nomes, { imoveis })).nomes || {};
+      } catch (erro) {
+        avisar('Sem os nomes dos moradores agora: o relatório sai sem eles.');
+        return {};
+      }
+    }
     const comSemVisita = () => S.relatorioSemVisita !== false;
     const situacao = c => !c.situacao ? 'Sem visita' : ((M.POR_ID[c.situacao] || {}).nome || c.situacao) + (c.recuperado ? ' (recuperado)' : '');
     const controle = c => [c.mecanico ? 'M' : '', c.alternativo ? 'A' : '', c.focal ? 'F' + (c.produtos ? ` (${c.produtos})` : '') : ''].filter(Boolean).join(' · ') || '—';
@@ -165,7 +183,8 @@
           const inspecionada = M.INSPECIONADO.has(c.situacao);
           return h('tr', { class: c.situacao ? null : 'sem-visita' },
             h('td', {}, ordem),
-            h('th', { scope: 'row' }, [c.rua, c.numero].filter(Boolean).join(', ') || 'Sem endereço', c.complemento ? h('small', {}, c.complemento) : null),
+            h('th', { scope: 'row' }, [c.rua, c.numero].filter(Boolean).join(', ') || 'Sem endereço', c.complemento ? h('small', {}, c.complemento) : null,
+              (c.moradores || []).length ? h('small', { class: 'cac-morador' }, '👤 ' + c.moradores.join(' / ')) : null),
             h('td', {}, situacao(c)), h('td', {}, c.hora || '—'), h('td', {}, c.agente || '—'),
             h('td', {}, !inspecionada ? '—' : (c.larva ? 'Sim' : 'Não')), h('td', {}, inspecionada ? c.tubitos : '—'),
             h('td', {}, inspecionada ? `${c.rec_existentes}/${c.rec_agua}/${c.rec_larva}` : '—'),

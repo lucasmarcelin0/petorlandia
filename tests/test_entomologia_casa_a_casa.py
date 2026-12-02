@@ -889,6 +889,29 @@ def test_moradores_vao_com_a_visita_e_so_a_equipe_ve(client, restrito, base, mon
     assert client.get(RAIZ + '/moradores?imovel=1001&token=token-de-teste', **HTTPS).status_code in (302, 401, 403, 404)
 
 
+def test_folha_de_assinatura_le_so_os_nomes_dos_moradores_e_so_a_equipe(client, restrito, base, monkeypatch):
+    """A Folha de Assinatura impressa traz o nome dos moradores de cada casa; telefone nunca vai junto."""
+    entrar(client, agente())
+    enviar(client, visita(base['a'], uuid='visita-nome-1', moradores=[
+        {'u': 'morador-n001', 'nome': 'Bon  Jovi', 'telefone': '16999991234'},
+        {'u': 'morador-n002', 'nome': 'Ana Paula', 'telefone': ''},
+        {'u': 'morador-n003', 'nome': '', 'telefone': '16999990000'}]))
+    url = RAIZ + '/moradores/nomes'
+    resposta = client.post(url, json={'imoveis': ['1001', '1002', 'nao-existe']}, **HTTPS)
+    assert resposta.status_code == 200 and resposta.headers['Cache-Control'] == 'private, no-store'
+    assert resposta.json == {'nomes': {'1001': ['Bon Jovi', 'Ana Paula']}}
+    assert '9999' not in resposta.get_data(as_text=True)
+    assert client.post(url, json={'imoveis': 'x'}, **HTTPS).status_code == 400
+    assert client.post(url, json={'imoveis': ['1'] * 6000}, **HTTPS).status_code == 400
+
+    # Sem conta, sem papel ou só com o token interno: não lê.
+    entrar(client, conta('tutor2@example.test'))
+    assert client.post(url, json={'imoveis': ['1001']}, **HTTPS).status_code in (403, 404)
+    sair(client)
+    monkeypatch.setenv('SFA_ADMIN_TOKEN', 'token-de-teste')
+    assert client.post(url + '?token=token-de-teste', json={'imoveis': ['1001']}, **HTTPS).status_code in (302, 400, 401, 403, 404)
+
+
 def _jpeg():
     import io
     from PIL import Image

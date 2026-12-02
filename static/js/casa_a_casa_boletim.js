@@ -5,7 +5,8 @@
  * dela e cada folha seguinte soma as anteriores, de modo que a última fecha o quarteirão (quem preenche olha
  * só a última conta). Cada tipo de recipiente anotado na casa ocupa uma linha (coluna TIPO), como no papel.
  * Depois das folhas do boletim vem a Folha de Assinatura da Prefeitura (A4 em pé, 30 linhas), com os
- * endereços inspecionados e o nome/assinatura do acompanhante em branco.
+ * endereços inspecionados, o nome dos moradores cadastrados (``casa.moradores``, quando a equipe está
+ * logada) e a assinatura em branco.
  */
 (function (root) {
   'use strict';
@@ -226,8 +227,10 @@
         h('tr', { class: 'ass-sub' }, h('th', {}, 'RUA / AVENIDA'), h('th', {}, 'Nº / COMP.'))),
       h('tbody', {}, Array.from({ length: LINHAS_ASSINATURA }, (_, i) => {
         const casa = casas[i];
+        const nome = casa ? (casa.moradores || []).join(' / ') : '';
         return h('tr', { class: casa ? null : 'ass-vazia' }, h('td', { class: 'ass-rua' }, casa ? casa.rua || '' : ''),
-          h('td', {}, casa ? [casa.numero, casa.complemento].filter(Boolean).join(' ') : ''), h('td'), h('td'));
+          h('td', {}, casa ? [casa.numero, casa.complemento].filter(Boolean).join(' ') : ''),
+          h('td', { class: 'ass-nome' + (nome.length > 26 ? ' longo' : '') }, nome), h('td'));
       })));
     const rodape = h('footer', { class: 'ass-rodape' },
       campo('AGENTE:', 'agente', valor(agentes, agentes.length > 16 ? 'longo' : '')), campo('Nº', 'numero', valor('')),

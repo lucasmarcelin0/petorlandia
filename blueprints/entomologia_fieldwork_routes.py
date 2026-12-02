@@ -99,6 +99,7 @@ def register(bp, require_access):
                 'visitas': url_for('sfa_routes.casa_a_casa_visitas'),
                 'historico': url_for('sfa_routes.casa_a_casa_historico', token=_token()),
                 'moradores': url_for('sfa_routes.casa_a_casa_moradores') if registra else '',
+                'moradores_nomes': url_for('sfa_routes.casa_a_casa_moradores_nomes') if registra else '',
                 'solicitacao': url_for('sfa_routes.casa_a_casa_solicitacao_nova') if registra else '',
                 'solicitacoes': url_for('sfa_routes.casa_a_casa_solicitacoes', token=_token()),
                 'categorias': url_for('sfa_routes.casa_a_casa_categoria_nova') if registra else '',
@@ -333,6 +334,19 @@ def register(bp, require_access):
         if not imovel or len(imovel) > 80:
             abort(400)
         return _sem_cache(jsonify({'imovel': imovel, 'moradores': moradores(imovel)}))
+
+    @bp.route('/entomologia/casa-a-casa/moradores/nomes', methods=['POST'])
+    @require_access
+    @login_required
+    def casa_a_casa_moradores_nomes():
+        """Nomes dos moradores (sem telefone) para a Folha de Assinatura: só para a equipe logada."""
+        ensure_entomologia_editor()
+        from services.entomologia_casa_a_casa import nomes_dos_moradores
+        dados = request.get_json(silent=True) or {}
+        try:
+            return _sem_cache(jsonify({'nomes': nomes_dos_moradores(dados.get('imoveis'))}))
+        except ValueError as exc:
+            return _erro(str(exc))
 
     def _foto_da_requisicao():
         """Foto enviada junto (opcional): normaliza e guarda no S3. Devolve (url, resposta de erro)."""
