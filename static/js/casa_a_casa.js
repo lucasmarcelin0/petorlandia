@@ -506,7 +506,7 @@
      próxima a até 26 px. Segurar um endereço acrescentado em campo continua abrindo o ajuste do local. */
   const RAIO_TOQUE = 26, TREMOR_TOQUE = 14, TOQUE_LONGO = 650;
   // Segurar a casa para arrastar: mais que um toque demorado (que até ~1 s ainda abre a ficha).
-  const SEGURAR_MS = 1000;
+  const SEGURAR_MS = 1000, SEGURAR_ANDROID_MS = 450;
 
   function casaNoPonto(x, y) {
     if (!S.mapa || S.movendo || !S.alvosCasas || !S.alvosCasas.length) return null;
@@ -591,7 +591,15 @@
       if (juntas.length > 1) escolherCasa(juntas.map(a => a.casa));
       else abrirCasa(alvo.casa);
     }, true);
-    area.addEventListener('pointercancel', soltarDedo, true);
+    // O Android pode cancelar o toque longo (pointercancel) em vez de mandar o menu: se o dedo estava parado
+    // em cima de uma casa por meio segundo, é o "segurar".
+    area.addEventListener('pointercancel', evento => {
+      const toque = S.toque;
+      const segurou = toque && toque.id === evento.pointerId && !toque.longo && !toque.andou && !toque.varios
+        && Date.now() - toque.t >= SEGURAR_ANDROID_MS;
+      if (segurou) segurarCasa(toque.x, toque.y);
+      soltarDedo();
+    }, true);
     // Solto fora do mapa (painel, ficha que abriu): sem isto o mapa ficaria esperando o dedo sair.
     for (const tipo of ['pointerup', 'pointercancel']) {
       window.addEventListener(tipo, evento => {
@@ -613,10 +621,10 @@
       else iniciarMover(ajustaveis[0]);
       return true;
     }
-    // Botão direito no computador segura na hora. No toque, quem decide é o relógio (SEGURAR_MS): o menu do
-    // Android chega cedo (~0,5 s) e transformaria um toque demorado em arrasto.
+    // O toque longo do Android (~0,5 s) e o botão direito do computador chegam como contextmenu: seguram
+    // na hora, como em qualquer app do Android. Sem esse evento (iPhone), vale o relógio (SEGURAR_MS).
     area.addEventListener('contextmenu', evento => {
-      if (S.toque) { if (S.toque.longo || casaNoPonto(evento.clientX, evento.clientY)) evento.preventDefault(); return; }
+      if (S.toque && S.toque.longo) { evento.preventDefault(); return; }
       if (segurarCasa(evento.clientX, evento.clientY)) evento.preventDefault();
     }, true);
   }
@@ -1892,13 +1900,24 @@ Salvar a sua visita também? As duas ficam no histórico.`)) return;
   function solicitacaoDaCasa(casa) {
     const categoria = h('select', { 'aria-label': 'Tipo do problema' });
     const editarTipo = h('div', { class: 'cac-tipo-acoes', hidden: true });
+    const notaAnimal = h('p', { class: 'cac-nota cac-nota-animal', hidden: true },
+      '🐾 Atendido pelo nosso setor. A foto é opcional; a solicitação aparece também na Prefeitura integrada.');
+    const PREFEITURA_COM_FOTO = '🏛️ Com foto, a solicitação também abre uma comunicação no mapa da Prefeitura integrada; quando a equipe comprovar o serviço, ela fica Resolvida aqui.';
+    const notaPrefeitura = h('p', { class: 'cac-nota' }, PREFEITURA_COM_FOTO);
     const desenharCategorias = escolhida => {
+      const todas = listaDeCategorias(), animais = todas.filter(c => c.sinantropico);
       categoria.replaceChildren(h('option', { value: '' }, 'Tipo do problema…'),
-        ...listaDeCategorias().map(c => h('option', { value: c.chave }, c.nome)),
+        ...todas.filter(c => !c.sinantropico).map(c => h('option', { value: c.chave }, c.nome)),
+        animais.length ? h('optgroup', { label: 'Animais sinantrópicos (nosso setor)' }, animais.map(c => h('option', { value: c.chave }, c.nome))) : null,
         cfg.urls.categorias ? h('option', { value: '__novo' }, '＋ Criar outro tipo…') : null);
-      categoria.value = escolhida && listaDeCategorias().some(c => c.chave === escolhida) ? escolhida : '';
-      const atual = listaDeCategorias().find(c => c.chave === categoria.value);
+      categoria.value = escolhida && todas.some(c => c.chave === escolhida) ? escolhida : '';
+      const atual = todas.find(c => c.chave === categoria.value);
       editarTipo.hidden = !(atual && atual.propria && atual.pode_editar);
+      // Animal sinantrópico: atendido pelo próprio setor; a foto ajuda, mas não é obrigatória.
+      const animal = Boolean(atual && atual.sinantropico);
+      notaAnimal.hidden = !animal;
+      notaPrefeitura.textContent = animal ? '🏛️ Com ou sem foto, a solicitação também aparece no mapa da Prefeitura integrada.' : PREFEITURA_COM_FOTO;
+      if (animal && !destino.value.trim()) destino.value = 'Vigilância Sanitária';
     };
     const criarTipo = () => {
       const nome = nomeDeCategoria(window.prompt('Nome do novo tipo de problema (ex.: Calha entupida):') || '');
@@ -1937,8 +1956,8 @@ Salvar a sua visita também? As duas ficam no histórico.`)) return;
     editarTipo.append(h('button', { type: 'button', class: 'cac-botao', onclick: () => mudarTipo(false) }, '✏️ Renomear tipo'),
       h('button', { type: 'button', class: 'cac-botao', onclick: () => mudarTipo(true) }, 'Tirar da lista'));
     categoria.addEventListener('change', () => { if (categoria.value === '__novo') criarTipo(); else desenharCategorias(categoria.value); });
-    desenharCategorias('');
     const destino = h('input', { type: 'text', list: 'cac-destinos', maxlength: '120', placeholder: 'Encaminhar para (setor), se souber', 'aria-label': 'Encaminhar para' });
+    desenharCategorias('');
     const descricao = h('textarea', { rows: '3', maxlength: '2000', placeholder: 'O que foi encontrado? Ex.: quintal com pneus e entulho acumulando água.', 'aria-label': 'Descrição do problema' });
     const camera = h('input', { type: 'file', accept: 'image/*', capture: 'environment', hidden: true });
     const galeria = h('input', { type: 'file', accept: 'image/*', hidden: true });
@@ -2093,13 +2112,13 @@ Salvar a sua visita também? As duas ficam no histórico.`)) return;
     const caixa = h('details', { class: 'cac-historico cac-solicitacao' },
       h('summary', {}, h('span', {}, '📨 Solicitação para outro setor'), conta),
       lista,
-      h('div', { class: 'cac-solicitacao-form' }, titulo, categoria, editarTipo, destino,
+      h('div', { class: 'cac-solicitacao-form' }, titulo, categoria, notaAnimal, editarTipo, destino,
         h('datalist', { id: 'cac-destinos' }, (cfg.destinos_solicitacao || []).map(nome => h('option', { value: nome }))), descricao,
         h('div', { class: 'cac-foto-botoes' },
           h('button', { type: 'button', class: 'cac-botao', onclick: () => camera.click() }, '📷 Tirar foto'),
           h('button', { type: 'button', class: 'cac-botao', onclick: () => galeria.click() }, '🖼️ Da galeria')),
         camera, galeria, previa, local,
-        h('p', { class: 'cac-nota' }, '🏛️ Com foto, a solicitação também abre uma comunicação no mapa da Prefeitura integrada; quando a equipe comprovar o serviço, ela fica Resolvida aqui.'),
+        notaPrefeitura,
         h('div', { class: 'cac-foto-botoes' }, cancelar, botaoGuardar)));
     caixa.addEventListener('toggle', () => { if (caixa.open && !posicao) localizar(); });
     desenharLocal();

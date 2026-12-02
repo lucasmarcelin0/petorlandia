@@ -93,8 +93,14 @@ CATEGORIAS_SOLICITACAO = {
     "PONTO_ESTRATEGICO": "Pneus, ferro-velho ou sucata",
     "AGUA_PARADA": "Água parada em via pública, bueiro ou calha",
     "VAZAMENTO": "Vazamento de água ou esgoto",
+    # Animais sinantrópicos: reclamações atendidas pelo próprio setor; a foto ajuda, mas não é obrigatória.
+    "ESCORPIAO": "Escorpião",
+    "CARRAPATO": "Carrapato",
+    "MORCEGO": "Morcego",
+    "RATO": "Rato",
     "OUTRO": "Outro problema",
 }
+SINANTROPICOS = frozenset({"ESCORPIAO", "CARRAPATO", "MORCEGO", "RATO"})
 # Sugestões para "encaminhar para"; o campo aceita qualquer setor.
 DESTINOS_SOLICITACAO = ("Obras", "Meio Ambiente", "Limpeza Urbana", "Fiscalização de Posturas",
                         "Vigilância Sanitária", "Água e Esgoto", "Defesa Civil")
@@ -1618,6 +1624,8 @@ def categorias_para_escolher(usuario=None, admin: bool = False) -> list[dict]:
                "pode_editar": bool(admin or (eu is not None and c.criado_por_id == eu))}
               for c in _categorias_proprias(so_ativas=True)]
     lista.append({"chave": "OUTRO", "nome": CATEGORIAS_SOLICITACAO["OUTRO"], "propria": False, "pode_editar": False})
+    for item in lista:
+        item["sinantropico"] = item["chave"] in SINANTROPICOS
     return lista
 
 

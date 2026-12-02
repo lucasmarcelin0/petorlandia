@@ -87,6 +87,41 @@ def test_sem_foto_fica_so_no_casa_a_casa_e_vai_quando_ganha_foto(client, base, u
     assert db.session.get(EntomologiaSolicitacao, s.id).status == 'ABERTA'
 
 
+# Regra protegida (pedido de 02/12): escorpião, carrapato, morcego e rato são atendidos pelo próprio setor;
+# a foto não é obrigatória e, mesmo sem ela, a solicitação aparece na Prefeitura integrada.
+def test_animal_sinantropico_sem_foto_vai_para_a_prefeitura_e_ganha_a_foto_depois(client, base, uploads):
+    from services import entomologia_casa_a_casa as servico
+    escolhas = {c['chave']: c for c in servico.categorias_para_escolher()}
+    assert [escolhas[k]['nome'] for k in ('ESCORPIAO', 'CARRAPATO', 'MORCEGO', 'RATO')] == ['Escorpião', 'Carrapato', 'Morcego', 'Rato']
+    assert escolhas['RATO']['sinantropico'] and not escolhas['LIXO_ENTULHO']['sinantropico']
+
+    ana = _entrar_agente(client)
+    resposta = casa.enviar_solicitacao(client, casa.solicitacao(base['a'], categoria='ESCORPIAO', destino='Vigilância Sanitária',
+                                                                descricao='Escorpião amarelo no quintal, perto do ralo.'), foto=False)
+    assert resposta.status_code == 200, resposta.get_data(as_text=True)
+    s = EntomologiaSolicitacao.query.one()
+    comunicacao = LimpezaSolicitacao.query.one()
+    assert comunicacao.entomologia_solicitacao_id == s.id and comunicacao.foto_url == '' and comunicacao.foto_capturada_em is None
+    assert 'Escorpião' in comunicacao.descricao and comunicacao.categorias == 'outro'
+    assert resposta.json['solicitacao']['prefeitura']['numero'] == comunicacao.num
+
+    # Nas telas da Prefeitura aparece "sem foto" em vez de imagem quebrada.
+    fiscal = limpeza.conta('fiscal2@example.test')
+    limpeza.dar(fiscal, 'fiscal')
+    limpeza.entrar(client, fiscal)
+    ficha = client.get(f'/limpeza-urbana/solicitacao/{comunicacao.id}')
+    assert ficha.status_code == 200 and 'Sem foto da comunicação' in ficha.get_data(as_text=True)
+    assert 'src=""' not in ficha.get_data(as_text=True)
+    assert client.get('/limpeza-urbana/mapa').status_code == 200
+
+    # Ganhando a foto numa correção, ela entra também na comunicação.
+    casa.entrar(client, ana)
+    corpo = {'dados': '{}', 'foto': (casa._jpeg(), 'foto.jpg', 'image/jpeg')}
+    assert client.post(f'{RAIZ}/solicitacoes/{s.id}', data=corpo, content_type='multipart/form-data', **HTTPS).status_code == 200
+    comunicacao = LimpezaSolicitacao.query.one()
+    assert comunicacao.foto_url and comunicacao.foto_url == db.session.get(EntomologiaSolicitacao, s.id).foto_url
+
+
 def test_excluir_no_casa_a_casa_descarta_e_restaurar_reabre(client, base, uploads):
     ana = _entrar_agente(client)
     casa.enviar_solicitacao(client, casa.solicitacao(base['a']))

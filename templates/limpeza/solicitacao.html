@@ -24,7 +24,8 @@
     <div class="col-lg-6">
       <div class="limpeza-cartao h-100">
         <h2 class="h6 text-uppercase text-muted">Antes · comunicação</h2>
-        <a href="{{ item.foto_url }}" target="_blank" rel="noopener"><img class="limpeza-foto-grande" src="{{ item.foto_url }}" alt="Foto da comunicação"></a>
+        {% if item.foto_url %}<a href="{{ item.foto_url }}" target="_blank" rel="noopener"><img class="limpeza-foto-grande" src="{{ item.foto_url }}" alt="Foto da comunicação"></a>
+        {% else %}<div class="limpeza-sem-foto limpeza-foto-grande">Sem foto da comunicação</div>{% endif %}
         <dl class="limpeza-meta row mt-3 mb-0">
           <dt class="col-5">Recebida em</dt><dd class="col-7">{{ hora_local(item.criado_em) }}</dd>
           {% if item.foto_capturada_em %}<dt class="col-5">Foto tirada em</dt><dd class="col-7">{{ hora_local(item.foto_capturada_em) }}</dd>{% endif %}

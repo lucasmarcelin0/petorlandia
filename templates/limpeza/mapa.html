@@ -154,7 +154,7 @@
     return `<div class="limpeza-popup">
       <strong>Nº ${p.numero} · ${esc(p.categoria_rotulo)}</strong><br>
       <span class="limpeza-selo ${esc(p.status)}">${esc(p.status_rotulo)}</span>
-      <div class="fotos"><img src="${urlSegura(p.foto)}" alt="Antes" loading="lazy">
+      <div class="fotos">${p.foto ? `<img src="${urlSegura(p.foto)}" alt="Antes" loading="lazy">` : '<div class="small text-muted d-flex align-items-center">Sem foto da comunicação</div>'}
         ${c ? `<img src="${urlSegura(c.foto)}" alt="Depois" loading="lazy">` : '<div class="small text-muted d-flex align-items-center">Sem foto do atendimento</div>'}</div>
       Comunicada em ${esc(p.criado_local)}${p.autor ? ` por ${esc(p.autor)}` : ''}<br>
       ${p.referencia ? `Referência: ${esc(p.referencia)}<br>` : ''}
@@ -254,7 +254,7 @@
 
   function cartao(p) {
     const c = p.comprovacao;
-    const foto = (u, alt) => u ? `<img src="${urlSegura(u)}" alt="${alt}" loading="lazy" decoding="async">` : '';
+    const foto = (u, alt) => u ? `<img src="${urlSegura(u)}" alt="${alt}" loading="lazy" decoding="async">` : '<div class="limpeza-sem-foto">Sem foto</div>';
     const texto = [p.referencia, p.descricao].filter(Boolean).map(esc).join(' · ');
     return `<a class="limpeza-cartao limpeza-item mb-2" href="${DETALHE}${p.id}">
       <div class="limpeza-item-fotos${c ? ' duas' : ''}">${foto(p.foto, 'Foto da comunicação')}${c ? foto(c.foto, 'Foto do atendimento') : ''}</div>

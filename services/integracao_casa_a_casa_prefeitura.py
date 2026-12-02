@@ -13,6 +13,9 @@ abre uma comunicação no mapa da Prefeitura integrada, ligada a ela por
 
 Sem foto (o mapa da Prefeitura trabalha com antes e depois) ou sem local, a
 solicitação fica só no Casa a Casa; ganhando a foto numa correção, ela segue.
+Exceção: animais sinantrópicos (escorpião, carrapato, morcego, rato) vão mesmo
+sem foto, porque a foto nem sempre é possível; ganhando a foto depois, ela
+entra também na comunicação.
 """
 from __future__ import annotations
 
@@ -85,10 +88,13 @@ def enviar(solicitacao, usuario):
 
     if solicitacao is None or solicitacao.excluida_em is not None or solicitacao.status == "RESOLVIDA":
         return None
-    if not solicitacao.foto_url or solicitacao.latitude is None or solicitacao.longitude is None:
+    sem_foto_vale = solicitacao.categoria in casa.SINANTROPICOS
+    if (not solicitacao.foto_url and not sem_foto_vale) or solicitacao.latitude is None or solicitacao.longitude is None:
         return None
     existente = comunicacao_de(solicitacao)
     if existente is not None:
+        if solicitacao.foto_url and not existente.foto_url:
+            existente.foto_url, existente.foto_capturada_em = solicitacao.foto_url, solicitacao.registrado_em
         return existente
     nome_tipo = casa.nomes_das_categorias().get(solicitacao.categoria, solicitacao.categoria)
     autor_id = solicitacao.agente_id or getattr(usuario, "id", None)
@@ -101,7 +107,8 @@ def enviar(solicitacao, usuario):
         latitude=solicitacao.latitude, longitude=solicitacao.longitude, precisao_m=solicitacao.precisao_m,
         # Sem precisão é a posição do imóvel no mapa (o aparelho não pegou GPS).
         origem_local="aparelho" if solicitacao.precisao_m is not None else "imovel",
-        foto_url=solicitacao.foto_url, foto_capturada_em=solicitacao.registrado_em,
+        # Sinantrópico sem foto: a coluna não aceita nulo; vazio é "sem foto" nas telas da Prefeitura.
+        foto_url=solicitacao.foto_url or "", foto_capturada_em=solicitacao.registrado_em if solicitacao.foto_url else None,
         status="aberta", entomologia_solicitacao_id=solicitacao.id,
     )
     db.session.add(comunicacao)
