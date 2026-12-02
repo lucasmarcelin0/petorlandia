@@ -191,7 +191,7 @@
     }
 
     // Folha oficial do boletim (padrão) ou o relatório detalhado, com hora, agente e observação.
-    const boletim = q => root.CasaACasaBoletim.folhas(q, { semVisita: comSemVisita(), brasao: cfg.urls.brasao_boletim }, h);
+    const boletim = q => root.CasaACasaBoletim.folhas(q, { semVisita: comSemVisita(), brasao: cfg.urls.brasao_boletim, brasaoMunicipio: cfg.urls.brasao_orlandia }, h);
 
     async function imprimirCasas(inicio, fim, bloco, detalhado = false) {
       if (S.relatorioImprimindo) return;
