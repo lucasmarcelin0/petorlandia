@@ -11,11 +11,13 @@ abre uma comunicação no mapa da Prefeitura integrada, ligada a ela por
 * a solicitação é excluída no Casa a Casa → a comunicação aberta é descartada;
   restaurada → a comunicação volta para a fila.
 
-Sem foto (o mapa da Prefeitura trabalha com antes e depois) ou sem local, a
-solicitação fica só no Casa a Casa; ganhando a foto numa correção, ela segue.
-Exceção: animais sinantrópicos (escorpião, carrapato, morcego, rato) vão mesmo
-sem foto, porque a foto nem sempre é possível; ganhando a foto depois, ela
-entra também na comunicação.
+Os tipos de problema são uma lista só (``limpeza_tipo``), cadastrada na tela
+de acessos da Prefeitura integrada: a solicitação vai com o mesmo tipo
+escolhido em campo. A única diferença é a foto: no Casa a Casa ela é opcional,
+e a comunicação aparece na Prefeitura como "sem foto" até ganhar uma numa
+correção. Sem local a solicitação fica só no Casa a Casa até ganhá-lo.
+Corrigir tipo, texto ou setor no Casa a Casa atualiza a comunicação que ainda
+aguarda atendimento.
 """
 from __future__ import annotations
 
@@ -23,7 +25,7 @@ import unicodedata
 
 from time_utils import utcnow
 
-# Tipo do Casa a Casa → tipos da Prefeitura integrada (os que existirem no catálogo).
+# Tipos antigos do Casa a Casa (de antes da lista única) → tipos da Prefeitura integrada.
 MAPA_TIPOS = {
     "LIXO_ENTULHO": ("lixo", "entulho"),
     "TERRENO": ("lixo",),
@@ -42,6 +44,8 @@ def tipos_da_prefeitura(categoria: str, categoria_nome: str) -> str:
     """Chaves da Prefeitura integrada para o tipo do Casa a Casa; "outro" quando não há equivalente."""
     from services import limpeza_urbana as limpeza
 
+    if categoria and categoria in limpeza.catalogo(incluir_inativos=True):
+        return categoria  # lista única: o mesmo tipo dos dois lados
     catalogo = limpeza.catalogo()
     nome = _sem_acento(categoria_nome)
     iguais = [chave for chave, rotulo in catalogo.items() if nome and _sem_acento(rotulo) == nome]
@@ -88,15 +92,17 @@ def enviar(solicitacao, usuario):
 
     if solicitacao is None or solicitacao.excluida_em is not None or solicitacao.status == "RESOLVIDA":
         return None
-    sem_foto_vale = solicitacao.categoria in casa.SINANTROPICOS
-    if (not solicitacao.foto_url and not sem_foto_vale) or solicitacao.latitude is None or solicitacao.longitude is None:
+    # A foto é opcional no Casa a Casa; o local, não (a comunicação é um ponto no mapa).
+    if solicitacao.latitude is None or solicitacao.longitude is None:
         return None
+    nome_tipo = casa.nomes_das_categorias().get(solicitacao.categoria, solicitacao.categoria)
     existente = comunicacao_de(solicitacao)
     if existente is not None:
         if solicitacao.foto_url and not existente.foto_url:
             existente.foto_url, existente.foto_capturada_em = solicitacao.foto_url, solicitacao.registrado_em
+        if existente.status == "aberta":
+            _acompanhar_correcao(existente, solicitacao, nome_tipo, usuario)
         return existente
-    nome_tipo = casa.nomes_das_categorias().get(solicitacao.categoria, solicitacao.categoria)
     autor_id = solicitacao.agente_id or getattr(usuario, "id", None)
     if autor_id is None:
         return None
@@ -118,6 +124,22 @@ def enviar(solicitacao, usuario):
                              f"{solicitacao.imovel or '—'})")
     # O andamento e o ofício continuam com o escritório; o vínculo aparece como "Prefeitura integrada nº X".
     return comunicacao
+
+
+def _acompanhar_correcao(comunicacao, solicitacao, nome_tipo: str, usuario) -> None:
+    """Tipo e texto corrigidos no Casa a Casa valem também na comunicação que aguarda atendimento."""
+    from services import limpeza_urbana as limpeza
+
+    categorias = tipos_da_prefeitura(solicitacao.categoria, nome_tipo)
+    descricao = _descricao(solicitacao, nome_tipo)
+    antes = comunicacao.categorias
+    if categorias and categorias != antes:
+        comunicacao.categorias = categorias
+        limpeza.registrar_evento("reclassificada", comunicacao.id, usuario,
+                                 f"{limpeza.rotulo_categorias(antes)} → {limpeza.rotulo_categorias(categorias)}"
+                                 f" ({ROTULO_ORIGEM})")
+    if descricao != comunicacao.descricao:
+        comunicacao.descricao = descricao
 
 
 def _mudar_status(solicitacao, usuario, novo: str, nota: str) -> None:

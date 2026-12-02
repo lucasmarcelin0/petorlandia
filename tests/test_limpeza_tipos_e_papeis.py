@@ -43,7 +43,7 @@ def test_admin_cria_tipo_que_aparece_na_tela_de_comunicar(client, uploads):
     assert list(servico.catalogo())[-2:] == ['pneus-velhos', 'outro']
     # Nome repetido (sem acento ou maiúscula) não duplica.
     client.post('/limpeza-urbana/tipos', data={'rotulo': 'PNEUS  VELHOS'})
-    assert LimpezaTipo.query.filter(LimpezaTipo.rotulo.ilike('pneus%')).count() == 1
+    assert LimpezaTipo.query.filter(LimpezaTipo.rotulo.ilike('pneus velhos')).count() == 1
 
     limpar_g()
     pagina = client.get('/limpeza-urbana/comunicar').get_data(as_text=True)

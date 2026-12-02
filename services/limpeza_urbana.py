@@ -55,6 +55,17 @@ CATEGORIAS = {
     "moveis": "Móveis e objetos grandes",
     "galhos": "Galhos e poda",
     "canteiro": "Canteiro ou praça sem limpeza",
+    # Vindos do Casa a Casa (mesmas chaves das solicitações de campo): a lista é uma só para os dois.
+    "TERRENO": "Terreno baldio sem limpeza",
+    "IMOVEL_ABANDONADO": "Imóvel abandonado",
+    "PISCINA": "Piscina ou caixa d'água sem cuidado",
+    "PONTO_ESTRATEGICO": "Pneus, ferro-velho ou sucata",
+    "AGUA_PARADA": "Água parada em via pública, bueiro ou calha",
+    "VAZAMENTO": "Vazamento de água ou esgoto",
+    "ESCORPIAO": "Escorpião",
+    "CARRAPATO": "Carrapato",
+    "MORCEGO": "Morcego",
+    "RATO": "Rato",
     "outro": "Outro",
 }
 
@@ -546,8 +557,23 @@ def _rotulo_valido(rotulo) -> str:
     return rotulo[0].upper() + rotulo[1:]
 
 
-def criar_tipo(rotulo, por: str):
-    """Novo tipo (antes de "Outro"). Nome repetido reativa o tipo existente."""
+def tipo_com_mesmo_nome(rotulo, ignorar: str | None = None):
+    """Tipo cadastrado (ativo ou não) com o mesmo nome, sem diferenciar acento ou maiúscula."""
+    from models.limpeza import LimpezaTipo
+    simples = _texto_simples(rotulo)
+    _semear_tipos()
+    for tipo in LimpezaTipo.query.order_by(LimpezaTipo.ativo.desc(), LimpezaTipo.id).all():
+        if tipo.chave != ignorar and _texto_simples(tipo.rotulo) == simples:
+            return tipo
+    return None
+
+
+def criar_tipo(rotulo, por: str, *, chave: str | None = None, criado_por_id: int | None = None):
+    """Novo tipo (antes de "Outro"). Nome repetido reativa o tipo existente.
+
+    ``chave`` fixa a chave (tipo criado no Casa a Casa, às vezes sem internet); ``criado_por_id``
+    deixa quem criou renomear o tipo pelo Casa a Casa.
+    """
     from extensions import db
     from models.limpeza import LimpezaTipo
     rotulo = _rotulo_valido(rotulo)
@@ -561,13 +587,18 @@ def criar_tipo(rotulo, por: str):
             registrar_evento("tipo_reativado", None, None, f"{tipo.rotulo} por {por}")
             _limpar_cache()
             return tipo
-    base = "-".join(simples.split())[:24].strip("-") or "tipo"
-    chave, n = base, 2
-    while LimpezaTipo.query.filter_by(chave=chave).first() is not None:
-        chave, n = f"{base[:21]}-{n}", n + 1
+    if chave:
+        if LimpezaTipo.query.filter_by(chave=chave).first() is not None:
+            raise LimpezaErro("Tipo de problema já cadastrado.")
+    else:
+        base = "-".join(simples.split())[:24].strip("-") or "tipo"
+        chave, n = base, 2
+        while LimpezaTipo.query.filter_by(chave=chave).first() is not None:
+            chave, n = f"{base[:21]}-{n}", n + 1
     maior = (db.session.query(db.func.max(LimpezaTipo.ordem))
              .filter(LimpezaTipo.chave != CHAVE_OUTRO).scalar() or 0)
-    tipo = LimpezaTipo(chave=chave, rotulo=rotulo, ordem=maior + 10, ativo=True, criado_por=por)
+    tipo = LimpezaTipo(chave=chave, rotulo=rotulo, ordem=maior + 10, ativo=True, criado_por=por,
+                       criado_por_id=criado_por_id)
     db.session.add(tipo)
     db.session.flush()
     registrar_evento("tipo_criado", None, None, f"{rotulo} por {por}")

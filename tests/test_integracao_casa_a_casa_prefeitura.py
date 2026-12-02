@@ -72,46 +72,49 @@ def test_solicitacao_com_foto_abre_comunicacao_e_comprovacao_resolve(client, bas
     assert s.status == 'ABERTA' and 'Imóvel particular' in s.historico_json
 
 
-def test_sem_foto_fica_so_no_casa_a_casa_e_vai_quando_ganha_foto(client, base, uploads):
+# Regra protegida (pedido de 02/12): no Casa a Casa a foto é opcional para qualquer tipo; a solicitação
+# vai para a Prefeitura integrada mesmo sem ela, com o mesmo tipo escolhido em campo.
+def test_sem_foto_vai_para_a_prefeitura_com_o_mesmo_tipo_e_ganha_a_foto_depois(client, base, uploads):
     _entrar_agente(client)
     casa.enviar_solicitacao(client, casa.solicitacao(base['a'], categoria='VAZAMENTO', precisao=None, destino=''), foto=False)
     s = EntomologiaSolicitacao.query.one()
-    assert LimpezaSolicitacao.query.count() == 0 and s.status == 'ABERTA'
+    comunicacao = LimpezaSolicitacao.query.one()
+    # Sem GPS vale a posição do imóvel; sem foto aparece "sem foto" na Prefeitura.
+    assert comunicacao.categorias == 'VAZAMENTO' and comunicacao.origem_local == 'imovel'
+    assert comunicacao.foto_url == '' and comunicacao.foto_capturada_em is None and s.status == 'ABERTA'
 
     corpo = {'dados': '{}', 'foto': (casa._jpeg(), 'foto.jpg', 'image/jpeg')}
     resposta = client.post(f'{RAIZ}/solicitacoes/{s.id}', data=corpo, content_type='multipart/form-data', **HTTPS)
     assert resposta.status_code == 200, resposta.get_data(as_text=True)
     comunicacao = LimpezaSolicitacao.query.one()
-    # Sem equivalente no catálogo vai como "Outro"; sem GPS vale a posição do imóvel.
-    assert comunicacao.categorias == 'outro' and comunicacao.origem_local == 'imovel'
-    assert db.session.get(EntomologiaSolicitacao, s.id).status == 'ABERTA'
+    assert comunicacao.foto_url and comunicacao.foto_url == db.session.get(EntomologiaSolicitacao, s.id).foto_url
 
 
-# Regra protegida (pedido de 02/12): escorpião, carrapato, morcego e rato são atendidos pelo próprio setor;
-# a foto não é obrigatória e, mesmo sem ela, a solicitação aparece na Prefeitura integrada.
 def test_animal_sinantropico_sem_foto_vai_para_a_prefeitura_e_ganha_a_foto_depois(client, base, uploads):
     from services import entomologia_casa_a_casa as servico
     escolhas = {c['chave']: c for c in servico.categorias_para_escolher()}
     assert [escolhas[k]['nome'] for k in ('ESCORPIAO', 'CARRAPATO', 'MORCEGO', 'RATO')] == ['Escorpião', 'Carrapato', 'Morcego', 'Rato']
-    assert escolhas['RATO']['sinantropico'] and not escolhas['LIXO_ENTULHO']['sinantropico']
+    assert escolhas['RATO']['sinantropico'] and not escolhas['lixo']['sinantropico']
 
     ana = _entrar_agente(client)
-    resposta = casa.enviar_solicitacao(client, casa.solicitacao(base['a'], categoria='ESCORPIAO', destino='Vigilância Sanitária',
-                                                                descricao='Escorpião amarelo no quintal, perto do ralo.'), foto=False)
+    resposta = casa.enviar_solicitacao(client, casa.solicitacao(base['a'], categoria='MORCEGO', destino='Vigilância Sanitária',
+                                                                descricao='Morador encontrou morcegos.'), foto=False)
     assert resposta.status_code == 200, resposta.get_data(as_text=True)
     s = EntomologiaSolicitacao.query.one()
     comunicacao = LimpezaSolicitacao.query.one()
     assert comunicacao.entomologia_solicitacao_id == s.id and comunicacao.foto_url == '' and comunicacao.foto_capturada_em is None
-    assert 'Escorpião' in comunicacao.descricao and comunicacao.categorias == 'outro'
+    # O tipo é o mesmo nos dois lados (antes ia como "Outro").
+    assert comunicacao.categorias == 'MORCEGO' and 'Morcego' in comunicacao.descricao
     assert resposta.json['solicitacao']['prefeitura']['numero'] == comunicacao.num
 
-    # Nas telas da Prefeitura aparece "sem foto" em vez de imagem quebrada.
+    # Nas telas da Prefeitura aparece "sem foto" em vez de imagem quebrada, e o tipo certo.
     fiscal = limpeza.conta('fiscal2@example.test')
     limpeza.dar(fiscal, 'fiscal')
     limpeza.entrar(client, fiscal)
     ficha = client.get(f'/limpeza-urbana/solicitacao/{comunicacao.id}')
-    assert ficha.status_code == 200 and 'Sem foto da comunicação' in ficha.get_data(as_text=True)
-    assert 'src=""' not in ficha.get_data(as_text=True)
+    texto = ficha.get_data(as_text=True)
+    assert ficha.status_code == 200 and 'Sem foto da comunicação' in texto and 'Morcego' in texto
+    assert 'src=""' not in texto
     assert client.get('/limpeza-urbana/mapa').status_code == 200
 
     # Ganhando a foto numa correção, ela entra também na comunicação.
@@ -120,6 +123,39 @@ def test_animal_sinantropico_sem_foto_vai_para_a_prefeitura_e_ganha_a_foto_depoi
     assert client.post(f'{RAIZ}/solicitacoes/{s.id}', data=corpo, content_type='multipart/form-data', **HTTPS).status_code == 200
     comunicacao = LimpezaSolicitacao.query.one()
     assert comunicacao.foto_url and comunicacao.foto_url == db.session.get(EntomologiaSolicitacao, s.id).foto_url
+
+
+def test_lista_de_tipos_e_uma_so_e_a_correcao_acompanha_a_comunicacao(client, base, uploads):
+    import json as json_mod
+    from services import entomologia_casa_a_casa as servico
+    from services import limpeza_urbana as limpeza_servico
+
+    # Os mesmos tipos ativos nos dois lados.
+    assert {c['chave'] for c in servico.categorias_para_escolher()} == set(limpeza_servico.catalogo())
+
+    ana = _entrar_agente(client)
+    # Tipo criado em campo entra na lista da Prefeitura integrada.
+    criado = client.post(RAIZ + '/categorias', json={'nome': 'Pombos'}, **HTTPS).json['categoria']
+    from flask import g
+    g.pop('_limpeza_tipos', None)
+    assert limpeza_servico.catalogo()[criado['chave']] == 'Pombos'
+
+    # Tipo criado na Prefeitura integrada aparece no Casa a Casa.
+    limpeza_servico.criar_tipo('Caramujo africano', 'Admin')
+    g.pop('_limpeza_tipos', None)
+    pagina = client.get(RAIZ, **HTTPS).get_data(as_text=True)
+    config = json_mod.loads(pagina.split('id="cac-config">')[1].split('</script>')[0])
+    assert 'Caramujo africano' in [c['nome'] for c in config['categorias_solicitacao']]
+
+    # Corrigir o tipo e o texto no Casa a Casa atualiza a comunicação que aguarda atendimento.
+    casa.enviar_solicitacao(client, casa.solicitacao(base['a'], categoria='OUTRO', descricao='Bicho no forro.'), foto=False)
+    s = EntomologiaSolicitacao.query.one()
+    assert LimpezaSolicitacao.query.one().categorias == 'outro'
+    r = client.post(f'{RAIZ}/solicitacoes/{s.id}', json={'categoria': 'MORCEGO', 'descricao': 'Morcegos no forro.'}, **HTTPS)
+    assert r.status_code == 200, r.get_data(as_text=True)
+    comunicacao = LimpezaSolicitacao.query.one()
+    assert comunicacao.categorias == 'MORCEGO' and 'Morcegos no forro.' in comunicacao.descricao
+    assert ana.id == comunicacao.autor_id
 
 
 def test_excluir_no_casa_a_casa_descarta_e_restaurar_reabre(client, base, uploads):

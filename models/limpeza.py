@@ -57,6 +57,8 @@ class LimpezaTipo(db.Model):
     ordem = db.Column(db.Integer, nullable=False, default=0)
     ativo = db.Column(db.Boolean, nullable=False, default=True)
     criado_por = db.Column(db.String(160))
+    # Conta que criou o tipo pelo Casa a Casa (pode renomear e tirar da lista por lá).
+    criado_por_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=True)
     criado_em = db.Column(db.DateTime(timezone=True), default=utcnow, nullable=False)
 
 
