@@ -1900,13 +1900,24 @@ Salvar a sua visita também? As duas ficam no histórico.`)) return;
   function solicitacaoDaCasa(casa) {
     const categoria = h('select', { 'aria-label': 'Tipo do problema' });
     const editarTipo = h('div', { class: 'cac-tipo-acoes', hidden: true });
+    const notaAnimal = h('p', { class: 'cac-nota cac-nota-animal', hidden: true },
+      '🐾 Atendido pelo nosso setor. A foto é opcional; a solicitação aparece também na Prefeitura integrada.');
+    const PREFEITURA_COM_FOTO = '🏛️ Com foto, a solicitação também abre uma comunicação no mapa da Prefeitura integrada; quando a equipe comprovar o serviço, ela fica Resolvida aqui.';
+    const notaPrefeitura = h('p', { class: 'cac-nota' }, PREFEITURA_COM_FOTO);
     const desenharCategorias = escolhida => {
+      const todas = listaDeCategorias(), animais = todas.filter(c => c.sinantropico);
       categoria.replaceChildren(h('option', { value: '' }, 'Tipo do problema…'),
-        ...listaDeCategorias().map(c => h('option', { value: c.chave }, c.nome)),
+        ...todas.filter(c => !c.sinantropico).map(c => h('option', { value: c.chave }, c.nome)),
+        animais.length ? h('optgroup', { label: 'Animais sinantrópicos (nosso setor)' }, animais.map(c => h('option', { value: c.chave }, c.nome))) : null,
         cfg.urls.categorias ? h('option', { value: '__novo' }, '＋ Criar outro tipo…') : null);
-      categoria.value = escolhida && listaDeCategorias().some(c => c.chave === escolhida) ? escolhida : '';
-      const atual = listaDeCategorias().find(c => c.chave === categoria.value);
+      categoria.value = escolhida && todas.some(c => c.chave === escolhida) ? escolhida : '';
+      const atual = todas.find(c => c.chave === categoria.value);
       editarTipo.hidden = !(atual && atual.propria && atual.pode_editar);
+      // Animal sinantrópico: atendido pelo próprio setor; a foto ajuda, mas não é obrigatória.
+      const animal = Boolean(atual && atual.sinantropico);
+      notaAnimal.hidden = !animal;
+      notaPrefeitura.textContent = animal ? '🏛️ Com ou sem foto, a solicitação também aparece no mapa da Prefeitura integrada.' : PREFEITURA_COM_FOTO;
+      if (animal && !destino.value.trim()) destino.value = 'Vigilância Sanitária';
     };
     const criarTipo = () => {
       const nome = nomeDeCategoria(window.prompt('Nome do novo tipo de problema (ex.: Calha entupida):') || '');
@@ -1945,8 +1956,8 @@ Salvar a sua visita também? As duas ficam no histórico.`)) return;
     editarTipo.append(h('button', { type: 'button', class: 'cac-botao', onclick: () => mudarTipo(false) }, '✏️ Renomear tipo'),
       h('button', { type: 'button', class: 'cac-botao', onclick: () => mudarTipo(true) }, 'Tirar da lista'));
     categoria.addEventListener('change', () => { if (categoria.value === '__novo') criarTipo(); else desenharCategorias(categoria.value); });
-    desenharCategorias('');
     const destino = h('input', { type: 'text', list: 'cac-destinos', maxlength: '120', placeholder: 'Encaminhar para (setor), se souber', 'aria-label': 'Encaminhar para' });
+    desenharCategorias('');
     const descricao = h('textarea', { rows: '3', maxlength: '2000', placeholder: 'O que foi encontrado? Ex.: quintal com pneus e entulho acumulando água.', 'aria-label': 'Descrição do problema' });
     const camera = h('input', { type: 'file', accept: 'image/*', capture: 'environment', hidden: true });
     const galeria = h('input', { type: 'file', accept: 'image/*', hidden: true });
@@ -2101,13 +2112,13 @@ Salvar a sua visita também? As duas ficam no histórico.`)) return;
     const caixa = h('details', { class: 'cac-historico cac-solicitacao' },
       h('summary', {}, h('span', {}, '📨 Solicitação para outro setor'), conta),
       lista,
-      h('div', { class: 'cac-solicitacao-form' }, titulo, categoria, editarTipo, destino,
+      h('div', { class: 'cac-solicitacao-form' }, titulo, categoria, notaAnimal, editarTipo, destino,
         h('datalist', { id: 'cac-destinos' }, (cfg.destinos_solicitacao || []).map(nome => h('option', { value: nome }))), descricao,
         h('div', { class: 'cac-foto-botoes' },
           h('button', { type: 'button', class: 'cac-botao', onclick: () => camera.click() }, '📷 Tirar foto'),
           h('button', { type: 'button', class: 'cac-botao', onclick: () => galeria.click() }, '🖼️ Da galeria')),
         camera, galeria, previa, local,
-        h('p', { class: 'cac-nota' }, '🏛️ Com foto, a solicitação também abre uma comunicação no mapa da Prefeitura integrada; quando a equipe comprovar o serviço, ela fica Resolvida aqui.'),
+        notaPrefeitura,
         h('div', { class: 'cac-foto-botoes' }, cancelar, botaoGuardar)));
     caixa.addEventListener('toggle', () => { if (caixa.open && !posicao) localizar(); });
     desenharLocal();
