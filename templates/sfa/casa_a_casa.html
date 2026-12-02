@@ -10,7 +10,7 @@
   {# Tela própria, leve e sem dependência de rede externa: o service worker guarda esta página, o Leaflet e os
      dois scripts, e o aparelho guarda quarteirões, imóveis e a fila de visitas. Assim ela abre e registra sem internet. #}
   <link rel="stylesheet" href="{{ url_for('static', filename='leaflet/leaflet.css') }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/casa_a_casa.css', v='20261202-confiavel') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/casa_a_casa.css', v='20261202-moradores') }}">
   {% include 'components/destructive_actions_assets.html' %}
 </head>
 <body class="cac" data-modo="rua">
@@ -102,7 +102,7 @@
   <script src="{{ url_for('static', filename='js/casa_a_casa_impressao.js', v='20261126-toque') }}"></script>
   <script src="{{ url_for('static', filename='js/casa_a_casa_boletim.js', v='20261202-assinatura') }}"></script>
   <script src="{{ url_for('static', filename='js/casa_a_casa_relatorio.js', v='20261202-assinatura') }}"></script>
-  <script src="{{ url_for('static', filename='js/casa_a_casa.js', v='20261202-larva') }}"></script>
+  <script src="{{ url_for('static', filename='js/casa_a_casa.js', v='20261202-larva2') }}"></script>
   {% if config.urls.prefeitura or config.urls.prefeitura_mapa %}
   <script src="{{ url_for('static', filename='js/casa_a_casa_prefeitura.js', v='20261126-prefeitura') }}"></script>
   {% endif %}

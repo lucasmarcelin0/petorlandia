@@ -784,3 +784,5 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 @media print {
   .cac-print-assinatura { page: cac-assinatura; width: 210mm; height: 296mm; padding: 9.6mm 0 0 9.1mm; break-inside: avoid; }
 }
+.cac-moradores-lista li.conferir { background: #fff4e6; }
+.cac-moradores-lista li.conferir .cac-alerta-texto { margin-top: 0; }
