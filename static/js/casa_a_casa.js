@@ -76,7 +76,7 @@
     hoje: hojeNoAparelho(), cursor: 0, revisao: 0, completo: false, csrf: cfg.csrf,
     fila: lerLocal(FILA, []), acoes: lerLocal(ACOES, []), recusadas: lerLocal(RECUSADAS, []), conferir: lerLocal(CONFERIR, []),
     solicitacoes: lerLocal(SOLICITACOES, []), fotosNaMemoria: new Map(), moradores: new Map(), solicitacoesDoImovel: new Map(),
-    movendo: null, removidosLocais: new Set(), posicoesAjustadas: new Map(),
+    movendo: null, removidosLocais: new Set(), posicoesAjustadas: new Map(), blocosAjustados: new Map(),
     prefs: Object.assign({ modo: cfg.registra ? 'rua' : 'escritorio', ruas: false, painel: true, vista: null }, lerLocal(PREFS, {})),
     aba: null, blocoAtivo: null, diaPlano: null, responsavelPlano: undefined, planejando: false,
     selecionados: new Set(), marcados: new Set(), salvandoPlano: false, erroPlano: '', agendaMomento: null, agendaPessoa: 'todos', diaAgenda: null, buscaPlano: '', setorPlano: '', filtroCasas: 'todas',
@@ -155,7 +155,7 @@
       return pronto;
     });
     for (const [id, x, y, rua, n, cp, posicao] of base.imoveis) {
-      const bloco = S.blocos[posicao];
+      const bloco = S.porId.get(S.blocosAjustados.get(id)) || S.blocos[posicao];
       // Excluído ou com o local ajustado neste aparelho: vale o que foi feito aqui até a base nova chegar.
       if (!bloco || S.removidosLocais.has(id)) continue;
       const ajustado = S.posicoesAjustadas.get(id);
@@ -505,6 +505,8 @@
      dedo: toque curto que andou até 14 px abre a casa cujo número está sob o dedo ou, não havendo, a mais
      próxima a até 26 px. Segurar um endereço acrescentado em campo continua abrindo o ajuste do local. */
   const RAIO_TOQUE = 26, TREMOR_TOQUE = 14, TOQUE_LONGO = 650;
+  // Segurar a casa para arrastar: mais que um toque demorado (que até ~1 s ainda abre a ficha).
+  const SEGURAR_MS = 1000;
 
   function casaNoPonto(x, y) {
     if (!S.mapa || S.movendo || !S.alvosCasas || !S.alvosCasas.length) return null;
@@ -547,6 +549,7 @@
 
   function soltarDedo() {
     const toque = S.toque;
+    if (toque) clearTimeout(toque.relogio);
     S.toque = null;
     if (toque && toque.redesenhar) desenharDetalhes();
   }
@@ -558,18 +561,25 @@
       if (evento.button > 0) return;
       // Marcas e balões por cima do mapa (Prefeitura integrada) têm o próprio toque.
       if (evento.target.closest && evento.target.closest('.cac-pi-marca, .leaflet-popup')) return;
-      if (S.toque) { S.toque.varios = true; return; }  // pinça: não é toque em casa
-      S.toque = { id: evento.pointerId, x: evento.clientX, y: evento.clientY, t: Date.now(), varios: false, andou: false, longo: false };
+      if (S.toque) { S.toque.varios = true; clearTimeout(S.toque.relogio); return; }  // pinça: não é toque em casa
+      const toque = S.toque = { id: evento.pointerId, x: evento.clientX, y: evento.clientY, t: Date.now(), varios: false, andou: false, longo: false };
+      // Segurar a casa (dedo ou mouse parado) faz o número crescer para arrastar. Não depende do menu do
+      // navegador: o iPhone não manda contextmenu no toque longo.
+      if (cfg.registra && cfg.urls.mover_imovel) toque.relogio = setTimeout(() => {
+        if (S.toque === toque && !toque.andou && !toque.varios) segurarCasa(toque.x, toque.y);
+      }, SEGURAR_MS);
     }, true);
     area.addEventListener('pointermove', evento => {
       const toque = S.toque;
-      if (toque && toque.id === evento.pointerId && Math.hypot(evento.clientX - toque.x, evento.clientY - toque.y) > TREMOR_TOQUE) toque.andou = true;
+      if (toque && toque.id === evento.pointerId && Math.hypot(evento.clientX - toque.x, evento.clientY - toque.y) > TREMOR_TOQUE) { toque.andou = true; clearTimeout(toque.relogio); }
       if (!toque && evento.pointerType === 'mouse') area.classList.toggle('cac-sobre-casa', !!casaNoPonto(evento.clientX, evento.clientY));
     }, true);
     area.addEventListener('pointerup', evento => {
       const toque = S.toque;
       if (!toque) return;
       if (toque.id !== evento.pointerId) return;
+      // Soltou depois de segurar: o clique que o navegador manda em seguida não pode abrir nada.
+      if (toque.longo) S.engolirCliqueAte = Date.now() + 450;
       const valeu = !toque.varios && !toque.andou && !toque.longo && Date.now() - toque.t < TOQUE_LONGO * 1.6;
       const alvo = valeu ? casaNoPonto(toque.x, toque.y) : null;
       soltarDedo();
@@ -592,15 +602,22 @@
     window.addEventListener('click', evento => {
       if (Date.now() < S.engolirCliqueAte) { S.engolirCliqueAte = 0; evento.stopPropagation(); evento.preventDefault(); }
     }, true);
-    area.addEventListener('contextmenu', evento => {
-      const alvo = casaNoPonto(evento.clientX, evento.clientY);
-      // Com números empilhados, vale o acrescentado em campo, mesmo que a casa oficial esteja por cima.
+    // Segurar a casa: o número cresce para arrastar até o lugar (e o quarteirão) certo.
+    function segurarCasa(x, y) {
+      if (S.toque && S.toque.longo) return true;  // o relógio e o menu do Android chegam juntos
+      const alvo = casaNoPonto(x, y);
       const ajustaveis = alvo ? empilhadas(alvo).map(a => a.casa).filter(podeAjustar) : [];
-      if (!ajustaveis.length) return;
-      evento.preventDefault();
-      if (S.toque) S.toque.longo = true;
-      if (ajustaveis.length > 1) escolherCasa(ajustaveis, iniciarMover, 'Ajustar o local de qual imóvel?');
+      if (!ajustaveis.length) return false;
+      if (S.toque) { S.toque.longo = true; clearTimeout(S.toque.relogio); }
+      if (ajustaveis.length > 1) escolherCasa(ajustaveis, iniciarMover, 'Arrastar qual imóvel?');
       else iniciarMover(ajustaveis[0]);
+      return true;
+    }
+    // Botão direito no computador segura na hora. No toque, quem decide é o relógio (SEGURAR_MS): o menu do
+    // Android chega cedo (~0,5 s) e transformaria um toque demorado em arrasto.
+    area.addEventListener('contextmenu', evento => {
+      if (S.toque) { if (S.toque.longo || casaNoPonto(evento.clientX, evento.clientY)) evento.preventDefault(); return; }
+      if (segurarCasa(evento.clientX, evento.clientY)) evento.preventDefault();
     }, true);
   }
 
@@ -772,7 +789,8 @@
 
   // ---------------------------------------------------------------- endereços acrescentados em campo
   const ehAcrescentado = casa => String(casa.id || '').startsWith('novo-');
-  const podeAjustar = casa => cfg.registra && cfg.urls.mover_imovel && ehAcrescentado(casa);
+  // Qualquer casa do mapa (da base oficial ou acrescentada) pode ser arrastada para o lugar e o quarteirão certos.
+  const podeAjustar = casa => Boolean(cfg.registra && cfg.urls.mover_imovel) && (!casa.extra || ehAcrescentado(casa));
   // Ainda não chegou ao servidor (só nas visitas guardadas no aparelho): o ajuste é feito ali mesmo.
   const soNoAparelho = casa => !S.casaPorId.has(casa.id) && S.fila.some(v => v.imovel === casa.id);
 
@@ -797,6 +815,7 @@
     marcador.on('dragend', () => {
       const p = marcador.getLatLng();
       movendo.ponto = [p.lat, p.lng]; movendo.trazido = false; movendo.arrastando = false;
+      movendo.destino = M.blocoNoPonto(S.blocos, p.lat, p.lng);
       if (S.movendo !== movendo) return;
       desenharBarraMover();
       if (movendo.redesenhar) { movendo.redesenhar = false; desenharDetalhes(); }
@@ -808,7 +827,11 @@
     if (!S.movendo) { if (barra) barra.remove(); return; }
     if (!barra) { barra = h('div', { class: 'cac-mover', id: 'cac-mover', role: 'status' }); document.querySelector('.cac-mapa-area').append(barra); }
     const { casa, ponto, novo, trazido, salvando } = S.movendo;
+    const destino = ponto ? (S.movendo.destino !== undefined ? S.movendo.destino : M.blocoNoPonto(S.blocos, ponto[0], ponto[1])) : null;
+    const troca = Boolean(ponto && destino && destino.id !== casa.bloco.id);
     const texto = trazido ? `${enderecoDe(casa)} estava longe e veio para o centro do ${nomeDoBloco(casa.bloco).toLowerCase()}. Arraste até o lugar certo e salve.`
+      : ponto && !destino ? `Solte o número ${M.rotuloDaCasa(casa)} dentro de um quarteirão.`
+      : troca ? `${enderecoDe(casa)} vai do quarteirão ${casa.bloco.n} para o ${destino.n}. Confirme a troca.`
       : ponto ? `Novo local de ${enderecoDe(casa)}. Confira e salve.`
       : `${novo ? enderecoDe(casa) + ' registrado. ' : ''}Arraste o número ${M.rotuloDaCasa(casa)} até o lugar certo.`;
     // No imóvel novo, depois de arrastar, "Deixar aqui" seria ambíguo: vira "Desfazer".
@@ -818,7 +841,9 @@
       : h('button', { type: 'button', class: 'cac-botao', onclick: () => pararMover() }, 'Deixar aqui');
     barra.replaceChildren(h('p', {}, texto),
       h('div', {}, recusar,
-        h('button', { type: 'button', class: 'cac-botao forte', disabled: !ponto || salvando, onclick: () => salvarNovoLocal() }, salvando ? 'Salvando…' : 'Salvar local')));
+        h('button', { type: 'button', class: 'cac-botao forte', disabled: !ponto || !destino || salvando, onclick: () => salvarNovoLocal() },
+          salvando ? 'Salvando…' : troca ? `Mudar para o Q ${destino.n}` : 'Salvar local')));
+    barra.classList.toggle('troca', troca);
   }
 
   // Com `depois`, é o imóvel que acabou de ser acrescentado: ele segue quando o local for resolvido.
@@ -851,17 +876,20 @@
   async function salvarNovoLocal() {
     const movendo = S.movendo, { casa, ponto } = movendo || {};
     if (!casa || !ponto || movendo.salvando) return;
-    if (M.longeDoBloco(casa.bloco, ponto[0], ponto[1])) {
-      avisar(`O novo local fica longe demais do quarteirão ${casa.bloco.n}. Arraste para perto dele.`, 'ruim');
+    const destino = M.blocoNoPonto(S.blocos, ponto[0], ponto[1]);
+    if (!destino) {
+      avisar('Solte a casa dentro de um quarteirão.', 'ruim');
       return;
     }
+    const anterior = S.porId.get(casa.bloco.id) || casa.bloco;
+    const trocou = destino.id !== anterior.id;
     movendo.salvando = true;
     desenharBarraMover();
     const falhou = texto => { movendo.salvando = false; if (S.movendo === movendo) desenharBarraMover(); avisar(texto, 'ruim'); };
     // A visita deste imóvel está subindo agora: mudar só a cópia do aparelho perderia o ajuste.
     while (S.lote && S.fila.some(v => v.imovel === casa.id && S.lote.has(v.uuid))) await new Promise(pronto => setTimeout(pronto, 150));
     if (soNoAparelho(casa)) {
-      const ajustar = fila => fila.map(visita => (visita.imovel === casa.id ? Object.assign({}, visita, { lat: ponto[0], lng: ponto[1] }) : visita));
+      const ajustar = fila => fila.map(visita => (visita.imovel === casa.id ? Object.assign({}, visita, { lat: ponto[0], lng: ponto[1], bloco: destino.id }) : visita));
       S.fila = mudarGuardado(FILA, ajustar) || ajustar(S.fila);
     } else {
       try {
@@ -873,9 +901,20 @@
     }
     for (const alvo of [casa, S.casaPorId.get(casa.id)]) if (alvo) { alvo.y = ponto[0]; alvo.x = ponto[1]; }
     S.posicoesAjustadas.set(casa.id, ponto);
+    if (trocou) {
+      // Até a base nova chegar, a casa já aparece na lista (e no boletim) do quarteirão certo.
+      S.blocosAjustados.set(casa.id, destino.id);
+      const daBase = S.casaPorId.get(casa.id);
+      if (daBase) {
+        anterior.casas = anterior.casas.filter(c => c.id !== casa.id);
+        daBase.bloco = destino;
+        destino.casas.push(daBase);
+      }
+      casa.bloco = destino;
+    }
     recalcular();
     if (S.movendo === movendo) pararMover(); else desenhar();
-    avisar(`Local de ${enderecoDe(casa)} ajustado ✔`, 'bom');
+    avisar(trocou ? `${enderecoDe(casa)} agora é do quarteirão ${destino.n} ✔` : `Local de ${enderecoDe(casa)} ajustado ✔`, 'bom');
   }
 
   async function excluirEndereco(casa) {
@@ -906,10 +945,16 @@
   // Na ficha de um endereço acrescentado: ajustar o local no mapa ou excluir.
   function enderecoAcrescentado(casa) {
     return h('div', { class: 'cac-acrescentado' },
-      h('p', { class: 'cac-nota' }, 'Endereço acrescentado em campo. Se estiver no lugar errado, ajuste no mapa (ou segure o número no mapa até ele crescer, solte e arraste).'),
+      h('p', { class: 'cac-nota' }, 'Endereço acrescentado em campo. Se estiver no lugar ou no quarteirão errado, ajuste no mapa (ou segure o número no mapa até ele crescer, solte e arraste).'),
       h('div', { class: 'cac-foto-botoes' },
         h('button', { type: 'button', class: 'cac-botao', onclick: () => iniciarMover(casa) }, '📍 Ajustar local no mapa'),
         cfg.urls.excluir_imovel ? h('button', { type: 'button', class: 'cac-botao perigo', onclick: () => excluirEndereco(casa) }, '🗑️ Excluir endereço') : null));
+  }
+
+  // Casa da base oficial no lugar ou no quarteirão errado: arrastar o número no mapa corrige para todos.
+  function ajusteDaCasa(casa) {
+    return h('button', { type: 'button', class: 'cac-link-botao cac-ajustar-casa', onclick: () => iniciarMover(casa) },
+      '📍 Casa no lugar ou no quarteirão errado? Arrastar no mapa');
   }
 
   // Quem trabalha o quarteirão: no escritório, o plano do dia escolhido; na rua, o plano em aberto.
@@ -1400,7 +1445,7 @@
         corpo.append(h('button', { type: 'button', class: 'cac-botao cac-outra-casa', onclick: () => trocarFicha(() => abrirCasa(
           { id: '', rua: casa.rua, n: casa.n, cp: '', bloco: casa.bloco, x: casa.x, y: casa.y, pai: casa.id }, true)) }, '＋ Outra casa neste nº (fundos, F2, salão…)'));
       }
-      if (podeAjustar(casa)) corpo.append(enderecoAcrescentado(casa));
+      if (podeAjustar(casa)) corpo.append(ehAcrescentado(casa) ? enderecoAcrescentado(casa) : ajusteDaCasa(casa));
       if (cfg.urls.moradores) corpo.append(moradoresDaCasa(casa, d));
       if (cfg.urls.solicitacao) corpo.append(solicitacaoDaCasa(casa));
     }
@@ -2397,7 +2442,7 @@ Salvar a sua visita também? As duas ficam no histórico.`)) return;
       cfg.registra ? item(S.pronto ? '🔄 Atualizar o que fica guardado no aparelho' : '📥 Preparar para usar sem internet', () => prepararOffline(true)) : null,
       cfg.registra ? item(`⬆️ Enviar agora${pendentes ? ' (' + pendentes + ')' : ''}`, () => { if (!navigator.onLine) avisar('Sem internet agora. Os registros continuam guardados.'); ciclo(); }, !pendentes) : null,
       cfg.urls.solicitacoes ? item('📨 Solicitações e ofícios', () => { location.href = cfg.urls.solicitacoes; }) : null,
-      cfg.urls.historico_imoveis ? item('🕘 Histórico de endereços acrescentados', () => { location.href = cfg.urls.historico_imoveis; }) : null,
+      cfg.urls.historico_imoveis ? item('🕘 Histórico de endereços acrescentados e ajustados', () => { location.href = cfg.urls.historico_imoveis; }) : null,
       item('🖨️ Imprimir mapa e plano', imprimir),
       item('📄 Boletim de hoje (CSV)', baixar(cfg.urls.boletim_csv, S.hoje)),
       item('📄 Boletim dos últimos 30 dias (CSV)', baixar(cfg.urls.boletim_csv, somarDias(S.hoje, -30))),

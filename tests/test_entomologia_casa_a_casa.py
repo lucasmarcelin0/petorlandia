@@ -295,7 +295,7 @@ def test_plano_recupera_csrf_json_com_token_atualizado(client, base, app):
     dados = {'acao': 'planejar', 'blocos': [base['a']], 'responsavel_id': ana.id,
              'esperado': [{'b': base['a']}]}
     pagina = client.get(RAIZ, **HTTPS).get_data(as_text=True)
-    assert 'casa_a_casa.js?v=20261202-larva2' in pagina
+    assert 'casa_a_casa.js?v=20261202-arrastar' in pagina
     rejeitada = client.post(RAIZ + '/plano', json=dados,
                            headers={'Accept': 'application/json', 'X-CSRFToken': 'vencido'}, **HTTPS)
     assert rejeitada.status_code == 400 and rejeitada.is_json
@@ -1116,8 +1116,8 @@ def test_endereco_acrescentado_tem_local_ajustado_excluido_e_historico_para_o_ad
     assert movido.status_code == 200 and movido.json['versao_base'] != versao
     casa = next(c for c in servico.base()['imoveis'] if c[0] == 'novo-abc123def456')
     assert (casa[1], casa[2]) == (round(cx + 0.0001, 6), round(cy + 0.0001, 6))
-    longe = client.post(RAIZ + '/imoveis-campo/mover', json={'imovel': 'novo-abc123def456', 'lat': cy + 0.02, 'lng': cx}, **HTTPS)
-    assert longe.status_code == 400 and 'longe' in longe.json['erro']
+    longe = client.post(RAIZ + '/imoveis-campo/mover', json={'imovel': 'novo-abc123def456', 'lat': cy + 1, 'lng': cx}, **HTTPS)
+    assert longe.status_code == 400 and 'dentro de um quarteirão' in longe.json['erro']
     assert client.post(RAIZ + '/imoveis-campo/mover', json={'imovel': 'cnefe-1001-abc', 'lat': cy, 'lng': cx}, **HTTPS).status_code == 404
 
     # Bia (equipe) exclui com motivo: some da base, as visitas ficam, e o reenvio antigo não o traz de volta.
@@ -1227,6 +1227,45 @@ def test_quarteirao_grande_aceita_imovel_na_ponta(base):
                     assert not _longe_do_bloco(bloco, y, x), bloco['n']
         assert _longe_do_bloco(bloco, cy + 0.02, cx), bloco['n']
     assert grandes
+
+
+# Regra protegida (Marcelo, 02/12, Q 575/576): a casa que a base pôs na quadra vizinha é arrastada para o
+# lugar certo e passa ao quarteirão em que foi solta, para todos; fica no histórico e o admin desfaz.
+def test_casa_da_base_arrastada_para_outro_quarteirao_muda_para_todos_e_o_admin_desfaz(client, restrito, base):
+    from models.entomologia import EntomologiaImovelCampoEvento as Evento, EntomologiaVisitaDomiciliar as V
+    blocos = servico.indice()['blocos']
+    a, b = blocos[base['a']], blocos[base['b']]
+    posicao = {bloco['id']: i for i, bloco in enumerate(servico.base()['blocos'])}
+    da_casa = lambda: next(c for c in servico.base()['imoveis'] if c[0] == '1001')
+    assert da_casa()[6] == posicao[a['id']]
+    ana = agente()
+    entrar(client, ana)
+    enviar(client, visita(base['a'], '1001', uuid='visita-antes-1'))
+
+    destino = servico.bloco_no_ponto(b['c'][1], b['c'][0])
+    assert destino['id'] == b['id']
+    movido = client.post(RAIZ + '/imoveis-campo/mover', json={'imovel': '1001', 'lat': b['c'][1], 'lng': b['c'][0]}, **HTTPS)
+    assert movido.status_code == 200 and movido.json['mudou_quarteirao'] and movido.json['quarteirao'] == b['n']
+    casa = da_casa()
+    assert casa[6] == posicao[b['id']] and (casa[1], casa[2]) == (round(b['c'][0], 6), round(b['c'][1], 6))
+    # A visita já feita continua no quarteirão em que foi registrada.
+    assert V.query.filter_by(uuid_local='visita-antes-1').one().bloco == base['a']
+    # Solta longe de qualquer quarteirão: recusado; imóvel desconhecido: 404.
+    assert client.post(RAIZ + '/imoveis-campo/mover', json={'imovel': '1001', 'lat': 0, 'lng': 0}, **HTTPS).status_code == 400
+    assert client.post(RAIZ + '/imoveis-campo/mover', json={'imovel': 'nao-existe', 'lat': a['c'][1], 'lng': a['c'][0]}, **HTTPS).status_code == 404
+    # Só o administrador desfaz.
+    evento = Evento.query.filter_by(imovel='1001', acao='MOVIDO').one()
+    assert client.post(RAIZ + '/imoveis-campo/desfazer', data={'evento': evento.id}, **HTTPS).status_code in (403, 404)
+
+    entrar(client, conta('admin@example.test', role='admin', name='Admin Geral'))
+    historico = client.get(RAIZ + '/imoveis-campo/historico', **HTTPS).get_data(as_text=True)
+    for trecho in ('Rua Um, 10', f"Quarteirão {a['n']} → {b['n']}", 'Ana Agente', 'endereço da base oficial', 'Desfazer este ajuste'):
+        assert trecho in historico, trecho
+    assert client.post(RAIZ + '/imoveis-campo/desfazer', data={'evento': evento.id}, **HTTPS).status_code == 302
+    assert da_casa()[6] == posicao[a['id']]
+    assert [e.acao for e in Evento.query.order_by(Evento.id)] == ['MOVIDO', 'DESFEITO']
+    historico = client.get(RAIZ + '/imoveis-campo/historico', **HTTPS).get_data(as_text=True)
+    assert 'Ajuste desfeito' in historico and 'Desfazer este ajuste' not in historico
 
 
 def test_mover_aceita_a_ponta_do_quarteirao_grande(client, base):
