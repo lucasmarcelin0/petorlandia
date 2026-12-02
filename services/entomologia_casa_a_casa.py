@@ -1162,36 +1162,47 @@ def validar_visita(item, blocos: dict, hoje: date) -> dict:
     }
 
 
-def _telefone(valor) -> str:
-    """Só os dígitos, sem o 55 do país: 8 ou 9 (número local) ou 10 e 11 (com DDD)."""
+def _telefone(valor) -> tuple[str, bool]:
+    """Só os dígitos, sem o 55 do país, e se parece completo: 8 ou 9 (local) ou 10 e 11 (com DDD).
+
+    O que não parece completo é guardado como foi anotado (até 20 dígitos), para a equipe conferir.
+    """
     digitos = re.sub(r"\D", "", str(valor or ""))
     if len(digitos) in (12, 13) and digitos.startswith("55"):
         digitos = digitos[2:]
-    if digitos and not 8 <= len(digitos) <= 11:
-        raise ValueError("Telefone do morador inválido: use DDD e número.")
-    return digitos
+    return digitos[:20], not digitos or 8 <= len(digitos) <= 11
 
 
-def moradores_da_visita(item) -> tuple[list[dict], list[str]]:
-    """Moradores anotados na ficha: ``moradores`` (novos ou corrigidos) e ``moradores_removidos`` (uuids)."""
-    lista, removidos = item.get("moradores") or [], item.get("moradores_removidos") or []
-    if not isinstance(lista, list) or not isinstance(removidos, list) or len(lista) > 40 or len(removidos) > 40:
-        raise ValueError("Lista de moradores inválida.")
+def moradores_da_visita(item) -> tuple[list[dict], list[str], list[str]]:
+    """Moradores anotados na ficha: ``moradores`` (novos ou corrigidos), ``moradores_removidos`` (uuids) e avisos.
+
+    Nunca recusa a visita: o morador é um dado a mais da ficha. O que veio estranho é guardado como foi
+    anotado e vira aviso para a equipe corrigir; só fica de fora o que não traz nada (nem nome, nem telefone).
+    """
+    lista, removidos, avisos = item.get("moradores") or [], item.get("moradores_removidos") or [], []
+    if not isinstance(lista, list):
+        lista = []
+        avisos.append("A lista de moradores chegou em formato inválido; anote os moradores de novo na ficha do imóvel.")
+    if not isinstance(removidos, list):
+        removidos = []
     moradores = []
-    for morador in lista:
-        if not isinstance(morador, dict) or not _UUID.fullmatch(str(morador.get("u") or "")):
-            raise ValueError("Morador em formato inválido.")
+    for posicao, morador in enumerate(lista):
+        if not isinstance(morador, dict):
+            continue
         nome = " ".join(str(morador.get("nome") or "").split())[:120]
-        telefone = _telefone(morador.get("telefone"))
+        telefone, completo = _telefone(morador.get("telefone"))
         if not nome and not telefone:
-            raise ValueError("Informe o nome ou o telefone do morador.")
-        moradores.append({"u": str(morador["u"]), "nome": nome, "telefone": telefone})
-    saem = []
-    for uuid in removidos:
-        if not _UUID.fullmatch(str(uuid or "")):
-            raise ValueError("Morador em formato inválido.")
-        saem.append(str(uuid))
-    return moradores, saem
+            continue
+        uuid = str(morador.get("u") or "")
+        if not _UUID.fullmatch(uuid):
+            # Identificador estragado: um derivado da visita mantém o reenvio sem duplicar.
+            uuid = (str(item.get("uuid") or "")[:56] + f"-m{posicao}")
+        if not completo:
+            avisos.append(f"Telefone de {nome or 'morador sem nome'} ({telefone}) parece incompleto. "
+                          "Ficou guardado como foi anotado: confira e corrija na ficha do imóvel.")
+        moradores.append({"u": uuid, "nome": nome, "telefone": telefone})
+    saem = [str(uuid) for uuid in removidos if _UUID.fullmatch(str(uuid or ""))]
+    return moradores, saem, avisos
 
 
 def _guardar_moradores(imovel: str, moradores: list[dict], removidos: list[str], usuario, nome: str) -> None:
@@ -1247,11 +1258,10 @@ def registrar_visitas(itens, usuario, hoje: date) -> dict:
     nome = nome_da_conta(usuario)
     enviados = [str(item.get("uuid") or "") for item in itens if isinstance(item, dict)]
     existentes = dict(V.query.with_entities(V.uuid_local, V.excluido_em).filter(V.uuid_local.in_(enviados)).all())
-    aceitas, recusadas, novas, imoveis_novos = [], [], 0, 0
+    aceitas, recusadas, avisos, novas, imoveis_novos = [], [], [], 0, 0
     for item in itens:
         try:
             dados = validar_visita(item, blocos, hoje)
-            novos_moradores, moradores_removidos = moradores_da_visita(item)
         except ValueError as exc:
             recusadas.append({"uuid": str(item.get("uuid") or "") if isinstance(item, dict) else "",
                               "motivo": str(exc)})
@@ -1259,6 +1269,9 @@ def registrar_visitas(itens, usuario, hoje: date) -> dict:
         aceitas.append(dados["uuid_local"])
         if existentes.get(dados["uuid_local"]) is not None:
             continue
+        novos_moradores, moradores_removidos, avisos_moradores = moradores_da_visita(item)
+        endereco = ", ".join(filter(None, (dados["logradouro"], dados["numero"]))) or "Imóvel"
+        avisos.extend({"uuid": dados["uuid_local"], "motivo": f"{endereco}: {texto}"} for texto in avisos_moradores)
         # Moradores valem pelo imóvel, não pela visita; reenviar não duplica (uuid de cada um).
         _guardar_moradores(dados["imovel"], novos_moradores, moradores_removidos, usuario, nome)
         if dados["uuid_local"] in existentes:
@@ -1297,7 +1310,10 @@ def registrar_visitas(itens, usuario, hoje: date) -> dict:
                              data=dados["data_visita"], responsavel_id=usuario.id, responsavel=nome,
                              criado_por=nome))
             db.session.flush()
-    return {"aceitas": aceitas, "recusadas": recusadas, "novas": novas, "imoveis_novos": imoveis_novos}
+    resultado = {"aceitas": aceitas, "recusadas": recusadas, "novas": novas, "imoveis_novos": imoveis_novos}
+    if avisos:
+        resultado["avisos"] = avisos   # aceitas, mas com algo para a equipe conferir
+    return resultado
 
 
 # ---------------------------------------------------------------------------
