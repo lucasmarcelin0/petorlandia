@@ -653,6 +653,37 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
   .cac-agendar .cac-divisao-topo, .cac-agendar-corpo, .cac-agendar-rodape { padding-left: 1rem; padding-right: 1rem; }
 }
 
+/* Impressão do boletim no relatório: todos juntos ou quarteirões escolhidos, cada um nas suas folhas. */
+.cac-imp { margin: .9rem 0 .5rem; padding: .85rem; border: 1px solid var(--cac-linha); border-radius: .9rem; background: linear-gradient(180deg, var(--cac-verde-claro), #fff 5.5rem); }
+.cac-imp-cabeca .cac-etapa { margin-top: 0; }
+.cac-imp-cabeca .cac-conta { margin: .15rem 0 .7rem; }
+.cac-imp-modos { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; }
+.cac-imp-modo { display: flex; flex-direction: column; align-items: flex-start; gap: .1rem; padding: .6rem .75rem; border: 1.5px solid var(--cac-linha); border-radius: .8rem; color: var(--cac-tinta); background: #fff; text-align: left; cursor: pointer; transition: border-color .15s, box-shadow .15s; }
+.cac-imp-modo strong { font-size: .95rem; }
+.cac-imp-modo small { color: var(--cac-suave); font-size: .78rem; }
+.cac-imp-modo strong::before { content: ''; display: inline-block; width: .8rem; height: .8rem; margin-right: .45rem; border: 2px solid var(--cac-suave); border-radius: 50%; vertical-align: -.05rem; }
+.cac-imp-modo[aria-checked="true"] { border-color: var(--cac-verde); box-shadow: 0 0 0 3px rgba(11, 101, 104, .14); }
+.cac-imp-modo[aria-checked="true"] strong::before { border-color: var(--cac-verde); background: radial-gradient(var(--cac-verde) 45%, #fff 52%); }
+.cac-imp-escolha { margin-top: .7rem; }
+.cac-imp-atalhos { display: flex; align-items: center; gap: .9rem; margin-bottom: .45rem; color: var(--cac-suave); font-size: .82rem; }
+.cac-imp-atalhos span { margin-right: auto; font-weight: 700; }
+.cac-imp-lista { display: grid; grid-template-columns: repeat(auto-fill, minmax(12.5rem, 1fr)); gap: .5rem; }
+.cac-imp-q { position: relative; display: grid; gap: .2rem; padding: .6rem .7rem .6rem 2.3rem; border: 1.5px solid var(--cac-linha); border-radius: .8rem; background: #fff; cursor: pointer; transition: border-color .15s, background .15s; }
+.cac-imp-q input { position: absolute; left: .75rem; top: .72rem; width: 1.1rem; height: 1.1rem; margin: 0; accent-color: var(--cac-verde); }
+.cac-imp-q.marcado { border-color: var(--cac-verde); background: var(--cac-verde-claro); }
+.cac-imp-q-topo { display: flex; flex-wrap: wrap; align-items: baseline; gap: .1rem .45rem; }
+.cac-imp-q-topo strong { font-size: 1.02rem; }
+.cac-imp-q-topo small { color: var(--cac-suave); font-size: .78rem; }
+.cac-imp-ok { margin-left: auto; color: #2f9e44; font-size: .74rem; font-style: normal; font-weight: 700; }
+.cac-imp-q-dados { color: var(--cac-suave); font-size: .8rem; }
+.cac-imp-q-dados b { color: #9c36b5; font-weight: 700; white-space: nowrap; }
+.cac-imp-acoes { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .8rem; }
+.cac-imp-acoes .cac-imp-principal { flex: 2 1 16rem; font-size: 1rem; }
+.cac-imp-acoes .cac-botao[disabled] { opacity: .55; cursor: not-allowed; }
+.cac-q-acoes { display: flex; flex-wrap: wrap; gap: .1rem .7rem; margin-top: .15rem; }
+.cac-q-acoes .cac-link-botao { margin: 0; padding: .15rem 0; white-space: nowrap; }
+@media (max-width: 480px) { .cac-imp-modos { grid-template-columns: 1fr; } }
+
 /* Boletim de Atividades de Vigilância e Controle: a folha oficial (A4 deitado), com as proporções do papel. */
 @page cac-boletim { size: A4 landscape; margin: 6mm; }
 .cac-print-boletim { display: grid; grid-template-columns: minmax(0, 1fr) 36.5mm; gap: 3mm; align-items: start; width: 297mm; height: 210mm; min-height: 0; padding: 6mm; color: #000; font: 6pt/1.15 Arial, Helvetica, sans-serif; }

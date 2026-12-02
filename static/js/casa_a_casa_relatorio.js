@@ -108,7 +108,7 @@
     }
 
     async function carregar(inicio, fim) {
-      S.relatorioInicio = inicio; S.relatorioFim = fim; S.relatorioCasas = null;
+      S.relatorioInicio = inicio; S.relatorioFim = fim; S.relatorioCasas = null; S.relatorioEscolha = null;
       if (!navigator.onLine) { S.relatorio = { erro: 'O relatório precisa de internet. Conecte e toque de novo.' }; desenharPainel(); return; }
       const pedido = S.relatorio = { carregando: true };
       desenharPainel();
@@ -212,12 +212,17 @@
     // Folha oficial do boletim (padrão) ou o relatório detalhado, com hora, agente e observação.
     const boletim = q => root.CasaACasaBoletim.folhas(q, { semVisita: comSemVisita(), brasao: cfg.urls.brasao_boletim, brasaoMunicipio: cfg.urls.brasao_orlandia }, h);
 
-    async function imprimirCasas(inicio, fim, bloco, detalhado = false) {
+    // Quarteirão de um dia: a mesma quadra em dias diferentes são boletins diferentes.
+    const chave = q => q.data + '|' + q.bloco;
+
+    // ``escolhidos``: as chaves dos quarteirões marcados; sem ela, todos do período (cada um nas suas folhas).
+    async function imprimirCasas(inicio, fim, bloco, detalhado = false, escolhidos = null) {
       if (S.relatorioImprimindo) return;
       S.relatorioImprimindo = true; desenharPainel();
       try {
         const dados = await buscarCasas(inicio, fim, bloco);
-        const quarteiroes = dados.dias.flatMap(dia => dia.quarteiroes).filter(q => comSemVisita() ? q.casas.length : q.imoveis);
+        const quarteiroes = dados.dias.flatMap(dia => dia.quarteiroes)
+          .filter(q => (comSemVisita() ? q.casas.length : q.imoveis) && (!escolhidos || escolhidos.has(chave(q))));
         if (!quarteiroes.length) avisar('Nenhuma casa para imprimir neste período.');
         else {
           document.getElementById('cac-impressao').replaceChildren(...quarteiroes.flatMap(q => detalhado ? [folhaDoQuarteirao(q)] : boletim(q)));
@@ -268,7 +273,9 @@
           .map(t => h('th', { scope: 'col' }, t)))),
         h('tbody', {}, dia.quarteiroes.map(q => h('tr', {},
           h('th', { scope: 'row' }, h('button', { type: 'button', class: 'cac-link-botao', onclick: () => abrirBloco(q.bloco) }, `Q ${q.quarteirao}`), h('small', {}, ` SC ${q.setor}`),
-            naTela ? h('button', { type: 'button', class: 'cac-link-botao cac-ver-casas', 'aria-expanded': String(aberto(q)), 'aria-label': `Casas do quarteirão ${q.quarteirao}`, onclick: () => alternarCasas(q) }, aberto(q) ? '▾ Casas' : '▸ Casas') : null),
+            naTela ? h('span', { class: 'cac-q-acoes' },
+            h('button', { type: 'button', class: 'cac-link-botao cac-ver-casas', 'aria-expanded': String(aberto(q)), 'aria-label': `Casas do quarteirão ${q.quarteirao}`, onclick: () => alternarCasas(q) }, aberto(q) ? '▾ Casas' : '▸ Casas'),
+            h('button', { type: 'button', class: 'cac-link-botao cac-imprimir-q', disabled: Boolean(S.relatorioImprimindo), title: `Imprimir o boletim oficial do quarteirão ${q.quarteirao}`, 'aria-label': `Imprimir o boletim do quarteirão ${q.quarteirao}`, onclick: () => imprimirCasas(q.data, q.data, q.bloco) }, '🖨️ Boletim')) : null),
           h('td', {}, atividades(q) || '—'), h('td', {}, responsaveis(q) || (q.agentes.join(', ') || '—')),
           h('td', {}, `${q.imoveis}/${q.previstos}`), h('td', {}, q.trabalhados + q.parciais), h('td', {}, q.fechados), h('td', {}, q.desocupados),
           h('td', {}, q.recusas), h('td', {}, q.com_larva), h('td', {}, q.tubitos), h('td', {}, `${q.rec_existentes}/${q.rec_agua}/${q.rec_larva}`),
@@ -288,6 +295,53 @@
       if (!S.relatorio || !S.relatorio.dias) return;
       document.getElementById('cac-impressao').replaceChildren(folhaImpressa(S.relatorio));
       setTimeout(() => window.print(), 60);
+    }
+
+    /* Impressão do boletim oficial: todos os quarteirões de uma vez ou só os escolhidos. Cada quarteirão sai
+       sempre nas suas próprias folhas (com a Folha de Assinatura no fim); a escolha só diz quais entram. */
+    function cartaoDeImpressao(dados, inicio, fim, umDia) {
+      const lista = (dados.dias || []).flatMap(dia => dia.quarteiroes);
+      const escolha = S.relatorioEscolha;  // null: todos; Set de chaves: escolhidos
+      const marcados = escolha ? lista.filter(q => escolha.has(chave(q))) : lista;
+      const ocupado = Boolean(S.relatorioImprimindo), nenhum = !marcados.length;
+      const mudar = conjunto => { S.relatorioEscolha = conjunto; desenharPainel(); };
+      const modo = (todos, titulo, sub) => h('button', { type: 'button', role: 'radio', class: 'cac-imp-modo',
+        'aria-checked': String(todos === !escolha), onclick: () => mudar(todos ? null : new Set(escolha || [])) },
+        h('strong', {}, titulo), h('small', {}, sub));
+      const cartao = q => {
+        const marcado = !escolha || escolha.has(chave(q));
+        const caixa = h('input', { type: 'checkbox', 'aria-label': `Quarteirão ${q.quarteirao}` });
+        caixa.checked = marcado;
+        caixa.addEventListener('change', () => {
+          const novo = new Set(escolha || lista.map(chave));
+          if (caixa.checked) novo.add(chave(q)); else novo.delete(chave(q));
+          mudar(novo);
+        });
+        return h('label', { class: 'cac-imp-q' + (marcado ? ' marcado' : '') }, caixa,
+          h('span', { class: 'cac-imp-q-topo' }, h('strong', {}, `Q ${q.quarteirao}`), h('small', {}, `SC ${q.setor}${umDia ? '' : ' · ' + dataBr(q.data)}`),
+            q.concluido ? h('em', { class: 'cac-imp-ok' }, '✓ concluído') : null),
+          h('span', { class: 'cac-imp-q-dados' }, `${qtd(q.imoveis, 'visitado', 'visitados')} · ${q.trabalhados + q.parciais} trab.`,
+            q.com_larva ? h('b', {}, ` · 🟣 ${q.com_larva} com larva`) : null));
+      };
+      const qtdTexto = n => qtd(n, 'quarteirão', 'quarteirões');
+      return h('section', { class: 'cac-imp' },
+        h('div', { class: 'cac-imp-cabeca' }, h('h3', { class: 'cac-etapa' }, '🖨️ Boletim oficial, casa por casa'),
+          h('p', { class: 'cac-conta' }, 'Folha oficial (A4 deitado, 27 linhas). Cada quarteirão sai nas suas próprias folhas, com a Folha de Assinatura no fim.')),
+        h('div', { class: 'cac-imp-modos', role: 'radiogroup', 'aria-label': 'O que imprimir' },
+          modo(true, 'Todos juntos', lista.length ? `${qtdTexto(lista.length)} de uma vez` : 'nenhum quarteirão'),
+          modo(false, 'Escolher quarteirões', 'um ou alguns, separados')),
+        escolha ? h('div', { class: 'cac-imp-escolha' },
+          h('div', { class: 'cac-imp-atalhos' }, h('span', {}, `${marcados.length} de ${lista.length} marcados`),
+            h('button', { type: 'button', class: 'cac-link-botao', onclick: () => mudar(new Set(lista.map(chave))) }, 'Marcar todos'),
+            h('button', { type: 'button', class: 'cac-link-botao', onclick: () => mudar(new Set()) }, 'Limpar')),
+          h('div', { class: 'cac-imp-lista' }, lista.map(cartao))) : null,
+        h('div', { class: 'cac-imp-acoes' },
+          h('button', { type: 'button', class: 'cac-botao forte cac-imp-principal', disabled: nenhum || ocupado,
+            onclick: () => imprimirCasas(inicio, fim, null, false, escolha ? new Set(escolha) : null) },
+            ocupado ? 'Montando…' : nenhum ? 'Marque ao menos um quarteirão' : `🖨️ Imprimir boletim · ${qtdTexto(marcados.length)}`),
+          h('button', { type: 'button', class: 'cac-botao', disabled: nenhum || ocupado,
+            onclick: () => imprimirCasas(inicio, fim, null, true, escolha ? new Set(escolha) : null) }, '🖨️ Casa por casa detalhado'),
+          h('button', { type: 'button', class: 'cac-botao', disabled: !lista.length, onclick: () => { location.href = com(cfg.urls.relatorio_casas_csv, inicio, fim); } }, '📄 Planilha casa por casa (CSV)')));
     }
 
     function painel() {
@@ -313,12 +367,7 @@
           h('button', { type: 'button', class: 'cac-botao', disabled: vazio, onclick: imprimir }, '🖨️ Imprimir relatório'),
           h('button', { type: 'button', class: 'cac-botao', disabled: vazio, onclick: () => { location.href = com(cfg.urls.relatorio_csv, inicio, fim); } }, '📄 Baixar planilha (CSV)'),
           h('button', { type: 'button', class: 'cac-botao', onclick: () => carregar(inicio, fim) }, '🔄 Atualizar')),
-        h('h3', { class: 'cac-etapa' }, 'Casa por casa'),
-        h('p', { class: 'cac-conta' }, 'O boletim sai na folha oficial (Boletim de Atividades de Vigilância e Controle, A4 deitado): 27 linhas por folha, cada quarteirão em folha nova. O detalhado traz também hora, agente e observação. Para um só quarteirão, toque em “▸ Casas” ao lado dele.'),
-        h('div', { class: 'cac-bloco-acoes' },
-          h('button', { type: 'button', class: 'cac-botao', disabled: vazio || Boolean(S.relatorioImprimindo), onclick: () => imprimirCasas(inicio, fim) }, S.relatorioImprimindo ? 'Montando…' : '🖨️ Imprimir boletim (folha oficial)'),
-          h('button', { type: 'button', class: 'cac-botao', disabled: vazio || Boolean(S.relatorioImprimindo), onclick: () => imprimirCasas(inicio, fim, null, true) }, '🖨️ Casa por casa detalhado'),
-          h('button', { type: 'button', class: 'cac-botao', disabled: vazio, onclick: () => { location.href = com(cfg.urls.relatorio_casas_csv, inicio, fim); } }, '📄 Planilha casa por casa (CSV)')),
+        dados.dias && dados.dias.length ? cartaoDeImpressao(dados, inicio, fim, umDia) : null,
         h('label', { class: 'cac-sem-visita' }, semVisita, 'Mostrar na tela e na impressão as casas sem visita no dia'));
       if (dados.carregando) return [topo, h('section', { class: 'cac-cartao cac-vazio' }, h('p', {}, 'Montando o relatório…'))];
       if (dados.erro) return [topo, h('section', { class: 'cac-cartao cac-vazio' }, h('p', {}, dados.erro))];
