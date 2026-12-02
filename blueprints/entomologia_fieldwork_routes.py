@@ -111,6 +111,7 @@ def register(bp, require_access):
                 'categoria_editar': url_for('sfa_routes.casa_a_casa_categoria_editar') if registra else '',
                 'visitas_csv': url_for('sfa_routes.casa_a_casa_visitas_csv', token=_token()),
                 'boletim_csv': url_for('sfa_routes.casa_a_casa_boletim_csv', token=_token()),
+                'brasao_boletim': url_for('static', filename='img/brasao_sp_boletim.png'),
                 'recipientes_csv': url_for('sfa_routes.casa_a_casa_recipientes_csv', token=_token()),
                 'relatorio': url_for('sfa_routes.casa_a_casa_relatorio', token=_token()),
                 'relatorio_dias': url_for('sfa_routes.casa_a_casa_relatorio_dias', token=_token()),
