@@ -1481,7 +1481,12 @@
           escolherTipo.value = '';
           if (!t) return;
           // O mesmo tipo pode ter mais de uma linha, cada uma com o seu controle.
-          d.recipientes.push({ t, e: 1, a: 0, l: 0 });
+          // Com tipo anotado, os totais viram a soma dos tipos: o primeiro tipo herda os totais já digitados,
+          // senão "com água" e "com larva" sumiriam e a visita seria gravada sem eles.
+          const primeiro = !M.recipientesPorTipo(d.recipientes).length;
+          const digitado = v => primeiro ? Math.max(0, Math.min(999, parseInt(v, 10) || 0)) : 0;
+          const larva = digitado(d.recipientes_larva), agua = Math.max(digitado(d.recipientes_agua), larva);
+          d.recipientes.push({ t, e: Math.max(1, digitado(d.recipientes_existentes), agua), a: agua, l: larva });
           desenharTipos(); desenharTotais();
           const linhas = tipos.querySelectorAll('.cac-tipo');
           const posicao = d.recipientes.length - 1;
