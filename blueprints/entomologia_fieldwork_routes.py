@@ -593,12 +593,26 @@ def register(bp, require_access):
     @require_access
     @login_required
     def casa_a_casa_imovel_mover():
-        """Rua: ajusta no mapa o local de um imóvel acrescentado em campo (fica no histórico)."""
+        """Rua: arrasta qualquer imóvel para o lugar (e o quarteirão) certo; fica no histórico."""
         ensure_entomologia_editor()
         from services import entomologia_casa_a_casa as servico
         dados = request.get_json(silent=True) or {}
-        return _mudar_imovel_campo(servico.mover_imovel_campo, dados.get('imovel'), dados.get('lat'), dados.get('lng'),
+        return _mudar_imovel_campo(servico.mover_imovel, dados.get('imovel'), dados.get('lat'), dados.get('lng'),
                                    current_user)
+
+    @bp.route('/entomologia/casa-a-casa/imoveis-campo/desfazer', methods=['POST'])
+    @require_access
+    @login_required
+    def casa_a_casa_imovel_desfazer():
+        """Administrador: desfaz o ajuste de local/quarteirão de um imóvel (volta ao de antes)."""
+        ensure_entomologia_admin()
+        from flask import redirect
+        from services import entomologia_casa_a_casa as servico
+        dados = (request.get_json(silent=True) if request.is_json else request.form) or {}
+        resposta = _mudar_imovel_campo(servico.desfazer_ajuste, dados.get('evento'), current_user)
+        if request.is_json:
+            return resposta
+        return redirect(url_for('sfa_routes.casa_a_casa_imoveis_historico'))
 
     @bp.route('/entomologia/casa-a-casa/imoveis-campo/excluir', methods=['POST'])
     @require_access
@@ -628,7 +642,7 @@ def register(bp, require_access):
     @require_access
     @login_required
     def casa_a_casa_imoveis_historico():
-        """Administrador: quem acrescentou, ajustou o local, excluiu ou restaurou cada endereço de campo."""
+        """Administrador: quem acrescentou, ajustou local ou quarteirão, excluiu ou restaurou cada endereço."""
         ensure_entomologia_admin()
         from flask_wtf.csrf import generate_csrf
         from services import entomologia_casa_a_casa as servico

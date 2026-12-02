@@ -393,6 +393,9 @@ def _montar_base() -> dict:
         utilizaveis.append((feature, p, numero, float(g["coordinates"][0]), float(g["coordinates"][1])))
     repetidos = Counter(str(p.get("cnefe_id") or "") for _f, p, _n, _x, _y in utilizaveis)
 
+    posicao_do_bloco = {bloco["id"]: posicao for posicao, bloco in enumerate(blocos)}
+    # Casa da base que a equipe arrastou para o lugar (e o quarteirão) certo: vale o ajuste de campo.
+    ajustes = _ajustes_oficiais()
     ruas, por_bloco, vistos, usados, fora = {}, defaultdict(list), set(), set(), 0
     for feature, p, numero, x, y in utilizaveis:
         rua = " ".join(str(p.get("street") or "").split()) or "Logradouro não informado"
@@ -401,10 +404,6 @@ def _montar_base() -> dict:
         if chave in vistos:
             continue
         vistos.add(chave)
-        posicao = bloco_do_ponto(x, y)
-        if posicao is None:
-            fora += 1
-            continue
         # O id precisa ser o mesmo a cada montagem: as visitas apontam para ele.
         cnefe = str(p.get("cnefe_id") or "")
         identificador = cnefe if cnefe and repetidos[cnefe] == 1 else str(feature.get("id") or "").removeprefix("cnefe-")
@@ -412,12 +411,19 @@ def _montar_base() -> dict:
             identificador = hashlib.sha1(repr(chave).encode()).hexdigest()[:16]
         if identificador in usados:
             identificador = identificador[:60] + "." + hashlib.sha1(repr(chave).encode()).hexdigest()[:8]
+        ajuste = ajustes.get(identificador)
+        if ajuste and ajuste[2] in posicao_do_bloco:
+            y, x, posicao = ajuste[0], ajuste[1], posicao_do_bloco[ajuste[2]]
+        else:
+            posicao = bloco_do_ponto(x, y)
+        if posicao is None:
+            fora += 1
+            continue
         usados.add(identificador)
         por_bloco[posicao].append([identificador, round(x, 6), round(y, 6),
                                    ruas.setdefault(rua, len(ruas)), numero[:20], complemento, posicao])
 
     # Imóveis que faltavam na base oficial e a equipe acrescentou em campo: fazem parte do mapa daí em diante.
-    posicao_do_bloco = {bloco["id"]: posicao for posicao, bloco in enumerate(blocos)}
     for identificador, bloco_id, rua, numero, complemento, x, y in _imoveis_campo():
         posicao = posicao_do_bloco.get(bloco_id)
         if posicao is None or identificador in usados:
@@ -1348,7 +1354,10 @@ def registrar_visitas(itens, usuario, hoje: date) -> dict:
 MOVER_ATE_M = 400
 BORDA_M = 40
 ACOES_IMOVEL_CAMPO = {"ADICIONADO": "Adicionado", "MOVIDO": "Local ajustado", "EXCLUIDO": "Excluído",
-                      "RESTAURADO": "Restaurado"}
+                      "RESTAURADO": "Restaurado", "DESFEITO": "Ajuste desfeito"}
+# Casa solta no mapa: vale o quarteirão em que ela caiu ou, na rua, o mais próximo até 15 m (meia rua).
+# Mesma regra de blocoNoPonto em static/js/casa_a_casa_model.js.
+SOLTAR_M = 15.0
 
 
 def _longe_do_bloco(bloco: dict, lat, lng) -> bool:
@@ -1381,21 +1390,124 @@ def _evento_do_imovel(imovel: str, acao: str, usuario, detalhes: dict | None = N
                      motivo=motivo or None))
 
 
-def mover_imovel_campo(imovel, lat, lng, usuario) -> dict:
-    """Ajusta no mapa o local de um imóvel acrescentado em campo."""
-    linha = _imovel_campo(imovel)
-    if linha.removido_em is not None:
-        raise ValueError("Endereço excluído: restaure antes de ajustar o local.")
+def bloco_no_ponto(lat: float, lng: float) -> dict | None:
+    """Quarteirão em que o ponto cai; na rua, o mais próximo até ``SOLTAR_M``. Fora disso, nenhum."""
+    from services.entomologia_cnefe import inside
+
+    margem = 0.0004  # ~40 m: só testa os quarteirões em volta do ponto
+    perto = []
+    for bloco in base()["blocos"]:
+        aneis = [poligono[0] for poligono in bloco["g"]]
+        xs = [x for anel in aneis for x, _y in anel]
+        ys = [y for anel in aneis for _x, y in anel]
+        if not (min(xs) - margem <= lng <= max(xs) + margem and min(ys) - margem <= lat <= max(ys) + margem):
+            continue
+        if inside([lng, lat], {"type": "MultiPolygon", "coordinates": bloco["g"]}):
+            return bloco
+        perto.append((min(_distancia_m(lng, lat, anel) for anel in aneis), bloco["id"], bloco))
+    distancia, _id, bloco = min(perto, key=lambda item: item[:2], default=(float("inf"), "", None))
+    return bloco if distancia <= SOLTAR_M else None
+
+
+def _imovel_oficial(imovel: str):
+    """Linha da base (endereço do atlas) do imóvel: ``(lat, lng, bloco)`` como está no mapa agora."""
+    dados = base()
+    for identificador, x, y, _rua, _numero, _cp, posicao in dados["imoveis"]:
+        if identificador == imovel:
+            return y, x, dados["blocos"][posicao]
+    return None
+
+
+def _ajustes_oficiais() -> dict:
+    """Local e quarteirão corrigidos em campo dos imóveis da base oficial: o último ajuste (ou desfazer) vale."""
+    from services.entomologia_service import consultar_sem_interromper
+
+    def consulta():
+        from models.entomologia import EntomologiaImovelCampoEvento as E
+        ajustes = {}
+        for evento in (E.query.filter(E.acao.in_(("MOVIDO", "DESFEITO")), ~E.imovel.like("novo-%"))
+                       .order_by(E.id).all()):
+            try:
+                detalhes = json.loads(evento.detalhes_json or "{}")
+            except ValueError:
+                continue
+            para, bloco = detalhes.get("para"), detalhes.get("bloco_para")
+            if isinstance(para, list) and len(para) == 2 and None not in para and bloco:
+                ajustes[evento.imovel] = (float(para[0]), float(para[1]), str(bloco))
+        return ajustes
+
+    return consultar_sem_interromper(consulta, {}) or {}
+
+
+def mover_imovel(imovel, lat, lng, usuario) -> dict:
+    """Arrasta no mapa qualquer imóvel (acrescentado em campo ou da base oficial) para o lugar certo.
+
+    O quarteirão passa a ser aquele em que a casa foi solta: corrige casa que a base pôs na quadra vizinha.
+    Fica no histórico (de onde, para onde, quarteirão antes e depois, quem e quando) e o administrador
+    pode desfazer. As visitas já feitas continuam no quarteirão em que foram registradas.
+    """
+    from models.entomologia import EntomologiaImovelCampo as C
+
+    imovel = str(imovel or "")
     lat, lng = _coordenada(lat, -90, 90), _coordenada(lng, -180, 180)
     if lat is None or lng is None:
         raise ValueError("Local inválido.")
-    bloco = indice()["blocos"].get(linha.bloco)
-    if bloco and _longe_do_bloco(bloco, lat, lng):
-        raise ValueError(f"O novo local fica longe demais do quarteirão {bloco['n']}. Arraste para perto dele.")
-    de = [linha.latitude, linha.longitude]
-    linha.latitude, linha.longitude = round(lat, 7), round(lng, 7)
-    _evento_do_imovel(linha.imovel, "MOVIDO", usuario, {"de": de, "para": [linha.latitude, linha.longitude]})
-    return {"imovel": linha.imovel, "lat": linha.latitude, "lng": linha.longitude}
+    linha = C.query.filter_by(imovel=imovel).first() if imovel else None
+    if linha is not None:
+        if linha.removido_em is not None:
+            raise ValueError("Endereço excluído: restaure antes de ajustar o local.")
+        de, bloco_de = [linha.latitude, linha.longitude], indice()["blocos"].get(linha.bloco)
+    else:
+        oficial = _imovel_oficial(imovel) if imovel else None
+        if oficial is None:
+            raise LookupError("Imóvel não encontrado no mapa.")
+        de, bloco_de = [oficial[0], oficial[1]], oficial[2]
+    destino = bloco_no_ponto(lat, lng)
+    if destino is None:
+        raise ValueError("Solte a casa dentro de um quarteirão.")
+    para = [round(lat, 7), round(lng, 7)]
+    detalhes = {"de": de, "para": para, "bloco_de": bloco_de["id"] if bloco_de else None, "bloco_para": destino["id"],
+                "q_de": bloco_de["n"] if bloco_de else None, "q_para": destino["n"]}
+    if linha is not None:
+        linha.latitude, linha.longitude = para
+        if destino["id"] != linha.bloco:
+            linha.bloco, linha.setor, linha.quarteirao = destino["id"], destino["s"], destino["n"]
+    _evento_do_imovel(imovel, "MOVIDO", usuario, detalhes)
+    return {"imovel": imovel, "lat": para[0], "lng": para[1], "bloco": destino["id"], "quarteirao": destino["n"],
+            "mudou_quarteirao": bool(bloco_de) and destino["id"] != bloco_de["id"]}
+
+
+mover_imovel_campo = mover_imovel  # nome antigo
+
+
+def desfazer_ajuste(evento_id, usuario) -> dict:
+    """Administrador: volta o imóvel ao local e ao quarteirão de antes do ajuste (vira outro item do histórico)."""
+    from models.entomologia import EntomologiaImovelCampo as C, EntomologiaImovelCampoEvento as E
+
+    try:
+        evento = E.query.get(int(evento_id))
+    except (TypeError, ValueError):
+        evento = None
+    if evento is None or evento.acao != "MOVIDO":
+        raise LookupError("Ajuste não encontrado.")
+    ultimo = (E.query.filter(E.imovel == evento.imovel, E.acao.in_(("MOVIDO", "DESFEITO")))
+              .order_by(E.id.desc()).first())
+    if ultimo.id != evento.id:
+        raise ValueError("Este imóvel foi ajustado de novo depois: desfaça primeiro o ajuste mais recente.")
+    detalhes = json.loads(evento.detalhes_json or "{}")
+    de, bloco_de = detalhes.get("de"), detalhes.get("bloco_de")
+    if not (isinstance(de, list) and len(de) == 2 and None not in de and bloco_de):
+        raise ValueError("Este ajuste não guardou o local anterior.")
+    linha = C.query.filter_by(imovel=evento.imovel).first()
+    if linha is not None:
+        bloco = indice()["blocos"].get(bloco_de)
+        linha.latitude, linha.longitude = de
+        if bloco:
+            linha.bloco, linha.setor, linha.quarteirao = bloco["id"], bloco["s"], bloco["n"]
+    volta = {"de": detalhes.get("para"), "para": de, "bloco_de": detalhes.get("bloco_para"), "bloco_para": bloco_de,
+             "q_de": detalhes.get("q_para"), "q_para": detalhes.get("q_de"), "desfaz": evento.id}
+    _evento_do_imovel(evento.imovel, "DESFEITO", usuario, volta)
+    return {"imovel": evento.imovel, "desfeito": evento.id}
 
 
 def excluir_imovel_campo(imovel, usuario, motivo=None) -> dict:
@@ -1421,9 +1533,17 @@ def historico_imoveis_campo(limite: int = 500) -> list[dict]:
 
     imoveis = {c.imovel: c for c in C.query.all()}
     blocos = indice()["blocos"]
-    linhas = [("ADICIONADO", c.imovel, c.criado_em, c.criado_por, None, None) for c in imoveis.values()]
-    linhas += [(e.acao, e.imovel, e.em, e.por, e.detalhes_json, e.motivo)
-               for e in E.query.order_by(E.id.desc()).limit(limite).all()]
+    dados = base()
+    # Casas da base oficial ajustadas em campo: endereço e quarteirão como estão no mapa agora.
+    oficiais = {linha[0]: linha for linha in dados["imoveis"]}
+    linhas = [("ADICIONADO", c.imovel, c.criado_em, c.criado_por, None, None, None) for c in imoveis.values()]
+    eventos = E.query.order_by(E.id.desc()).limit(limite).all()
+    linhas += [(e.acao, e.imovel, e.em, e.por, e.detalhes_json, e.motivo, e.id) for e in eventos]
+    # Só o ajuste mais recente de cada imóvel pode ser desfeito (desfazer um antigo apagaria o que veio depois).
+    ultimo_ajuste = {}
+    for e in eventos:
+        if e.acao in ("MOVIDO", "DESFEITO") and e.imovel not in ultimo_ajuste:
+            ultimo_ajuste[e.imovel] = e.id
 
     def momento(linha):
         quando = linha[2]
@@ -1432,23 +1552,34 @@ def historico_imoveis_campo(limite: int = 500) -> list[dict]:
         return quando or datetime.min.replace(tzinfo=ZoneInfo("UTC"))
 
     saida = []
-    for acao, imovel, quando, por, detalhes_json, motivo in sorted(linhas, key=momento, reverse=True)[:limite]:
+    for acao, imovel, quando, por, detalhes_json, motivo, evento_id in sorted(linhas, key=momento, reverse=True)[:limite]:
         c = imoveis.get(imovel)
-        bloco = blocos.get(c.bloco) if c else None
+        oficial = oficiais.get(imovel) if c is None else None
+        bloco = blocos.get(c.bloco) if c else (dados["blocos"][oficial[6]] if oficial else None)
         try:
             detalhes = json.loads(detalhes_json) if detalhes_json else {}
         except ValueError:
             detalhes = {}
         mapa = lambda ponto: (f"https://www.google.com/maps?q={ponto[0]:.6f},{ponto[1]:.6f}"
                               if ponto and None not in ponto else "")
+        if c:
+            endereco = f"{c.logradouro}, {c.numero}" + (f" · {c.complemento}" if c.complemento else "")
+        elif oficial:
+            endereco = f"{dados['ruas'][oficial[3]]}, {oficial[4]}" + (f" · {oficial[5]}" if oficial[5] else "")
+        else:
+            endereco = imovel
+        q_de, q_para = detalhes.get("q_de"), detalhes.get("q_para")
         saida.append({
-            "acao": acao, "acao_nome": ACOES_IMOVEL_CAMPO.get(acao, acao), "imovel": imovel,
-            "endereco": (f"{c.logradouro}, {c.numero}" + (f" · {c.complemento}" if c.complemento else "")) if c else imovel,
-            "quarteirao": bloco["n"] if bloco else (c.quarteirao if c else ""), "setor": c.setor if c else "",
+            "acao": acao, "acao_nome": ACOES_IMOVEL_CAMPO.get(acao, acao), "imovel": imovel, "evento": evento_id,
+            "endereco": endereco, "oficial": c is None,
+            "quarteirao": bloco["n"] if bloco else (c.quarteirao if c else ""),
+            "setor": c.setor if c else (bloco["s"] if bloco else ""),
             "por": por or "", "quando": _data_hora_br(quando), "motivo": motivo or "",
             "de": mapa(detalhes.get("de")), "para": mapa(detalhes.get("para")),
+            "troca": f"{q_de} → {q_para}" if q_de and q_para and q_de != q_para else "",
             "local": mapa([c.latitude, c.longitude]) if c else "",
             "excluido_agora": bool(c and c.removido_em is not None),
+            "pode_desfazer": acao == "MOVIDO" and ultimo_ajuste.get(imovel) == evento_id,
         })
     return saida
 

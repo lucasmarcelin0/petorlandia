@@ -6,7 +6,7 @@
   <meta name="robots" content="noindex,nofollow">
   <meta name="referrer" content="no-referrer">
   <meta name="theme-color" content="#0b6568">
-  <title>Endereços de campo · Casa a Casa</title>
+  <title>Endereços ajustados em campo · Casa a Casa</title>
   {# Padrão das páginas com formulário: datas no formato brasileiro em qualquer navegador. #}
   <script src="{{ url_for('static', filename='js/date_br.js', v='20260922') }}"></script>
   <style>
@@ -30,6 +30,8 @@
     .MOVIDO { color: #1864ab; background: #d0ebff; }
     .EXCLUIDO { color: #c92a2a; background: #ffe3e3; }
     .RESTAURADO { color: #e67700; background: #fff3bf; }
+    .DESFEITO { color: #5f3dc4; background: #e5dbff; }
+    .troca { display: inline-block; margin-top: .2rem; padding: .1rem .45rem; border-radius: .4rem; color: #12343b; background: #fff3bf; font-weight: 700; font-size: .85rem; }
     small { color: var(--suave); }
     a { color: var(--verde); }
     form { display: inline; }
@@ -40,14 +42,15 @@
 <body>
   <header>
     <a href="{{ voltar }}" aria-label="Voltar ao Casa a Casa">←</a>
-    <h1>🕘 Endereços acrescentados em campo</h1>
+    <h1>🕘 Endereços acrescentados e ajustados em campo</h1>
   </header>
   <main>
-    <p class="nota">Tudo o que a equipe fez com os endereços que não estavam na base oficial: quem acrescentou, ajustou o local no mapa, excluiu ou restaurou, e quando.</p>
+    <p class="nota">Tudo o que a equipe fez com os endereços: quem acrescentou, arrastou para outro local ou quarteirão, excluiu ou restaurou, e quando. O ajuste mais recente de cada casa pode ser desfeito; as visitas já feitas continuam no quarteirão em que foram registradas.</p>
     <div class="filtros" role="group" aria-label="Filtrar">
       <button type="button" data-filtro="" aria-pressed="true">Tudo</button>
       <button type="button" data-filtro="ADICIONADO" aria-pressed="false">Adições</button>
       <button type="button" data-filtro="MOVIDO" aria-pressed="false">Ajustes de local</button>
+      <button type="button" data-filtro="DESFEITO" aria-pressed="false">Desfeitos</button>
       <button type="button" data-filtro="EXCLUIDO" aria-pressed="false">Exclusões</button>
       <button type="button" data-filtro="RESTAURADO" aria-pressed="false">Restaurações</button>
     </div>
@@ -59,7 +62,17 @@
             <span class="selo {{ e.acao }}">{{ e.acao_nome }}</span>
           </div>
           <div>{{ e.por or 'equipe' }} · {{ e.quando }}</div>
-          {% if e.acao == 'MOVIDO' %}<small>Local: {% if e.de %}<a href="{{ e.de }}" target="_blank" rel="noopener">antes</a>{% else %}antes{% endif %} → <a href="{{ e.para }}" target="_blank" rel="noopener">depois</a></small>{% endif %}
+          {% if e.troca %}<div><span class="troca">Quarteirão {{ e.troca }}</span></div>{% endif %}
+          {% if e.acao in ('MOVIDO', 'DESFEITO') %}<small>Local: {% if e.de %}<a href="{{ e.de }}" target="_blank" rel="noopener">antes</a>{% else %}antes{% endif %} → <a href="{{ e.para }}" target="_blank" rel="noopener">depois</a>{% if e.oficial %} · endereço da base oficial{% endif %}</small>{% endif %}
+          {% if e.pode_desfazer %}
+            <div>
+              <form method="post" action="{{ url_for('sfa_routes.casa_a_casa_imovel_desfazer') }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf }}">
+                <input type="hidden" name="evento" value="{{ e.evento }}">
+                <button type="submit" class="botao">↩ Desfazer este ajuste</button>
+              </form>
+            </div>
+          {% endif %}
           {% if e.motivo %}<div><small>Motivo: {{ e.motivo }}</small></div>{% endif %}
           {% if e.acao == 'ADICIONADO' and e.local %}<small><a href="{{ e.local }}" target="_blank" rel="noopener">Ver no mapa</a></small>{% endif %}
           {% if e.acao == 'EXCLUIDO' and e.excluido_agora %}

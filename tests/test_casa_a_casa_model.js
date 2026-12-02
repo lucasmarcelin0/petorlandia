@@ -270,6 +270,18 @@ assert.deepEqual([concluidoReal.inicio, concluidoReal.prog.feitas], ['2026-10-10
   assert.equal(M.longeDoBloco(quadra(570), norte(640), x), true);
 }
 
+// --- casa solta no mapa: vale o quarteirão em que caiu; na rua, o mais perto até 15 m
+{
+  const y = -20.72, x = -47.88, gLat = 1 / 110540, gLng = 1 / (111320 * Math.cos(y * Math.PI / 180));
+  const quadra = (id, cx) => ({ id, c: [cx, y], g: [[[[-50, -50], [50, -50], [50, 50], [-50, 50], [-50, -50]].map(([a, b]) => [cx + a * gLng, y + b * gLat])]] });
+  const a = quadra('a', x), b = quadra('b', x + 120 * gLng);  // rua de 20 m entre as duas
+  assert.equal(M.blocoNoPonto([a, b], y, x + 10 * gLng).id, 'a');
+  assert.equal(M.blocoNoPonto([a, b], y, x + 115 * gLng).id, 'b', 'solta dentro da vizinha');
+  assert.equal(M.blocoNoPonto([a, b], y, x + 56 * gLng).id, 'a', 'na rua, mais perto de a');
+  assert.equal(M.blocoNoPonto([a, b], y, x + 64 * gLng).id, 'b', 'na rua, mais perto de b');
+  assert.equal(M.blocoNoPonto([a, b], y, x + 300 * gLng), null, 'longe de tudo');
+}
+
 // --- agenda: situação e momento de cada agendamento, e a conferência do lote antes de salvar
 {
   const plano = (d, extra) => Object.assign({ b: 'q', d, c: null, ri: 1, r: 'Ana', pt: '', nv: 0 }, extra);

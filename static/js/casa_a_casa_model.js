@@ -542,6 +542,21 @@
     }
     return menor;
   }
+  // Casa solta no mapa: o quarteirão em que ela caiu ou, na rua, o mais próximo até 15 m (meia rua).
+  // Mesma regra de bloco_no_ponto no servidor (SOLTAR_M).
+  const SOLTAR_M = 15;
+  function blocoNoPonto(blocos, lat, lng) {
+    const margem = 0.0004;
+    let melhor = null, menor = Infinity;
+    for (const bloco of blocos) {
+      const c = bloco.caixa;
+      if (c && (lng < c[0] - margem || lng > c[2] + margem || lat < c[1] - margem || lat > c[3] + margem)) continue;
+      const distancia = distanciaDoBloco(bloco, lat, lng);
+      if (distancia === 0) return bloco;
+      if (distancia < menor) { menor = distancia; melhor = bloco; }
+    }
+    return menor <= SOLTAR_M ? melhor : null;
+  }
   const longeDoBloco = (bloco, lat, lng) => distanciaDoCentro(bloco, lat, lng) > LOCAL_ATE_M && distanciaDoBloco(bloco, lat, lng) > BORDA_M;
   // Onde nasce o imóvel novo: [lat, lng] do GPS quando ele serve; senão, o centro do quarteirão.
   function localDoImovelNovo(bloco, gps, agora) {
@@ -551,7 +566,7 @@
   }
 
   const api = {
-    distanciaDoBloco, longeDoBloco, localDoImovelNovo,
+    distanciaDoBloco, longeDoBloco, localDoImovelNovo, blocoNoPonto,
     EM_ABERTO, agendamentos, contarFila, prepararAgendamento,
     siglaDoComplemento, rotuloDaCasa, juntarExtras, casasParecidas, proximoComplemento,
     SITUACOES, OPCOES, OCULTAS, CONTROLES, PRODUTOS, PARTES, NOME_PARTE, POR_ID, INSPECIONADO, PENDENCIA, LARVA, BLOCOS, XP, NIVEIS, RECENTE_DIAS,

@@ -760,9 +760,12 @@ def test_unidade_em_cima_da_casa_oficial_pode_ser_ajustada(navegador, client, ba
         assert aba.locator("#cac-mover").count() == 0  # unidade do mesmo número: fica no ponto da casa
         aba.wait_for_timeout(1000)
 
-        # Segurar (no computador, botão direito) no ponto dos dois números ajusta o acrescentado.
+        # Segurar (no computador, botão direito) no ponto dos dois números: as duas podem ser arrastadas,
+        # então pergunta qual; escolhida a unidade acrescentada, o número dela cresce para ajustar.
         x, y = _meio(aba.locator(".cac-casa span", has_text="12·F").first)
         aba.mouse.click(x, y, button="right")
+        assert aba.locator("#cac-ficha-titulo").inner_text() == "Arrastar qual imóvel?"
+        aba.locator(".cac-escolha .cac-linha-casa", has_text="Fundos").click()
         barra = aba.locator("#cac-mover")
         barra.wait_for(timeout=4000)
         assert "12·F" in barra.inner_text() and "Cancelar" in barra.inner_text()
@@ -795,6 +798,52 @@ def test_segurar_no_celular_mostra_o_numero_para_ajustar_com_o_dedo_na_tela(nave
         dx, dy = _arrastar(aba, True, 50, 40)
         assert dx > 30 and dy > 20
         assert aba.locator("#cac-mover button", has_text="Salvar local").is_enabled()
+        assert not erros, erros
+    finally:
+        contexto.close()
+
+
+# Regra protegida (02/12): segurar qualquer casa (também as da base oficial), com o dedo ou o mouse,
+# faz o número crescer para arrastar, sem depender do menu do navegador (o iPhone não manda contextmenu).
+def test_segurar_casa_da_base_arrasta_e_grava_o_ajuste(navegador, client, base):
+    from models.entomologia import EntomologiaImovelCampoEvento as Evento
+
+    contexto, aba, erros = _abrir_no_quarteirao(navegador, client, 19.5, **COMPUTADOR)
+    try:
+        x, y = _meio(aba.locator(".cac-casa span", has_text="10").first)
+        aba.mouse.move(x, y)
+        aba.mouse.down()
+        aba.locator(".cac-casa.movendo").wait_for(timeout=2500, state="attached")
+        aba.mouse.up()
+        assert aba.locator("#cac-ficha:not([hidden])").count() == 0  # segurar não abre a ficha
+        assert "Arraste o número" in aba.locator("#cac-mover").inner_text()
+        dx, dy = _arrastar(aba, False, 30, 25)
+        assert dx > 15 and dy > 10
+        salvar = aba.locator("#cac-mover button.forte")
+        assert salvar.is_enabled()
+        salvar.click()
+        aba.locator("#cac-mover").wait_for(state="detached", timeout=5000)
+        evento = Evento.query.one()
+        assert (evento.imovel, evento.acao) == ("1001", "MOVIDO")
+        assert not erros, erros
+    finally:
+        contexto.close()
+
+
+def test_segurar_com_o_dedo_sem_menu_do_navegador_tambem_arrasta(navegador, client, base):
+    """iPhone: o toque longo não manda contextmenu. Segurar ~1 s a casa da base faz o número crescer, e
+    soltar não abre a ficha; um toque comum (mesmo demorado) continua abrindo."""
+    contexto, aba, erros = _abrir_no_quarteirao(navegador, client, 19.5)
+    try:
+        x, y = _meio(aba.locator(".cac-casa span", has_text="10").first)
+        cdp = aba.context.new_cdp_session(aba)
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]})
+        aba.locator(".cac-casa.movendo").wait_for(timeout=2500, state="attached")
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        cdp.detach()
+        aba.wait_for_timeout(400)
+        assert aba.locator("#cac-ficha:not([hidden])").count() == 0
+        assert "Arraste o número" in aba.locator("#cac-mover").inner_text()
         assert not erros, erros
     finally:
         contexto.close()

@@ -818,3 +818,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 }
 .cac-moradores-lista li.conferir { background: #fff4e6; }
 .cac-moradores-lista li.conferir .cac-alerta-texto { margin-top: 0; }
+
+/* Arrastar casa para outro quarteirão: a barra pede confirmação com destaque. */
+.cac-mover.troca { box-shadow: 0 0 0 3px #f08c00, var(--cac-sombra); }
+.cac-ajustar-casa { display: block; width: 100%; margin-top: .4rem; text-align: left; }
