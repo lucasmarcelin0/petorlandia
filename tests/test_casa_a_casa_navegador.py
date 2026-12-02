@@ -830,6 +830,35 @@ def test_segurar_casa_da_base_arrasta_e_grava_o_ajuste(navegador, client, base):
         contexto.close()
 
 
+def test_segurar_no_android_cresce_no_toque_longo_do_sistema(navegador, client, base):
+    """Android: o toque longo (~0,5 s) chega como contextmenu, ou o gesto é cancelado (pointercancel) quando
+    o navegador o toma para si. Nos dois casos a casa da base cresce na hora, sem esperar o relógio de 1 s."""
+    contexto, aba, erros = _abrir_no_quarteirao(navegador, client, 19.5)
+    try:
+        x, y = _meio(aba.locator(".cac-casa span", has_text="10").first)
+        assert aba.evaluate("() => getComputedStyle(document.querySelector('.cac-casa span')).userSelect") == "none"
+        cdp = aba.context.new_cdp_session(aba)
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]})
+        aba.evaluate("""([x, y]) => document.elementFromPoint(x, y).dispatchEvent(
+            new PointerEvent('contextmenu', {bubbles: true, cancelable: true, clientX: x, clientY: y}))""", [x, y])
+        aba.locator(".cac-casa.movendo").wait_for(timeout=600, state="attached")
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        aba.locator("#cac-mover button", has_text="Cancelar").click()
+        aba.locator("#cac-mover").wait_for(state="detached")
+
+        # Gesto cancelado pelo navegador depois de meio segundo parado em cima da casa.
+        aba.wait_for_timeout(800)
+        x, y = _meio(aba.locator(".cac-casa span", has_text="10").first)
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]})
+        aba.wait_for_timeout(550)
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchCancel", "touchPoints": []})
+        cdp.detach()
+        aba.locator(".cac-casa.movendo").wait_for(timeout=600, state="attached")
+        assert not erros, erros
+    finally:
+        contexto.close()
+
+
 def test_segurar_com_o_dedo_sem_menu_do_navegador_tambem_arrasta(navegador, client, base):
     """iPhone: o toque longo não manda contextmenu. Segurar ~1 s a casa da base faz o número crescer, e
     soltar não abre a ficha; um toque comum (mesmo demorado) continua abrindo."""
