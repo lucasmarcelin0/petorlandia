@@ -570,6 +570,42 @@ def _fila_vazia(aba):
     aba.wait_for_function("() => JSON.parse(localStorage.getItem('cac:fila:v1') || '[]').length === 0", timeout=8000)
 
 
+# Regra protegida (Marcelo, 02/12, quarteirão 575): quem digita os totais e só depois anota o tipo de
+# recipiente não perde "com água" e "com larva". Antes, o tipo nascia com 1/0/0, os totais viravam a soma
+# dos tipos e a casa era gravada com larva marcada, mas nenhum recipiente com larva; ao reabrir, vinha zerada.
+def test_tipo_anotado_depois_dos_totais_herda_agua_e_larva(navegador, client, base):
+    import json
+    from models.entomologia import EntomologiaVisitaDomiciliar as V
+
+    contexto, aba, erros = _abrir_no_quarteirao(navegador, client, 19.5, **COMPUTADOR)
+    try:
+        x, y = _meio(aba.locator(".cac-casa span", has_text="10").first)
+        aba.mouse.click(x, y)
+        _ficha_aberta(aba)
+        aba.locator(".cac-situacoes button[data-id='TRABALHADO']").click()
+        totais = "#cac-ficha-corpo .cac-contador:not(.cac-tipo .cac-contador) input[aria-label='{}']"
+        for rotulo in ("Existentes", "Com água", "Com larva"):
+            aba.locator(totais.format(rotulo)).fill("1")
+        aba.locator(".cac-tipo-escolha").select_option("37")
+        tipo = aba.locator("#cac-ficha-corpo .cac-tipo input")
+        assert [tipo.nth(i).input_value() for i in range(3)] == ["1", "1", "1"]
+        assert aba.locator("#cac-larvas").is_checked()
+        aba.locator(".cac-ficha-acoes").get_by_role("button", name="Salvar", exact=True).click()
+        _fila_vazia(aba)
+        visita = V.query.one()
+        assert (visita.larvas_encontradas, visita.recipientes_agua, visita.recipientes_larva) == (True, 1, 1)
+        assert json.loads(visita.recipientes_json) == [{"t": 37, "e": 1, "a": 1, "l": 1}]
+
+        # Ao reabrir para conferir, a ficha mostra o que foi gravado.
+        x, y = _meio(aba.locator(".cac-casa span", has_text="10").first)
+        aba.mouse.click(x, y)
+        _ficha_aberta(aba)
+        assert [tipo.nth(i).input_value() for i in range(3)] == ["1", "1", "1"]
+        assert not erros, erros
+    finally:
+        contexto.close()
+
+
 @pytest.mark.parametrize("celular", [True, False], ids=["celular", "computador"])
 def test_imovel_novo_nasce_no_quarteirao_e_o_arrasto_sobrevive_a_atualizacao(navegador, client, base, celular):
     from models.entomologia import (EntomologiaImovelCampo as C, EntomologiaImovelCampoEvento as E,
