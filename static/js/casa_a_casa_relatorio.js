@@ -164,7 +164,8 @@
         return {};
       }
     }
-    const comSemVisita = () => S.relatorioSemVisita !== false;
+    // Padrão: só as casas visitadas no dia; a caixa acrescenta as sem visita na tela e na impressão.
+    const comSemVisita = () => S.relatorioSemVisita === true;
     const situacao = c => !c.situacao ? 'Sem visita' : ((M.POR_ID[c.situacao] || {}).nome || c.situacao) + (c.recuperado ? ' (recuperado)' : '');
     const controle = c => [c.mecanico ? 'M' : '', c.alternativo ? 'A' : '', c.focal ? 'F' + (c.produtos ? ` (${c.produtos})` : '') : ''].filter(Boolean).join(' · ') || '—';
 
