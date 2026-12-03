@@ -1284,3 +1284,61 @@ def test_admin_exclui_dados_de_teste_pelo_cartao_da_agenda(navegador, client, ba
         assert not erros, erros
     finally:
         contexto.close()
+
+
+# ---------------------------------------------------------------------------
+# Deslizar o dedo no painel troca de aba
+# ---------------------------------------------------------------------------
+
+_DESLIZAR = """([dx, dy, seletor]) => {
+  const alvo = document.querySelector(seletor), caixa = alvo.getBoundingClientRect();
+  const x = caixa.left + caixa.width / 2, y = caixa.top + Math.min(caixa.height / 2, 80);
+  const toque = (cx, cy) => new Touch({ identifier: 1, target: alvo, clientX: cx, clientY: cy });
+  const evento = (tipo, t, lista) => alvo.dispatchEvent(new TouchEvent(tipo, { bubbles: true, cancelable: true,
+    touches: lista ? [t] : [], targetTouches: lista ? [t] : [], changedTouches: [t] }));
+  evento('touchstart', toque(x, y), true);
+  evento('touchmove', toque(x + dx / 2, y + dy / 2), true);
+  evento('touchend', toque(x + dx, y + dy), false);
+}"""
+
+
+def _aba_escolhida(aba):
+    return aba.locator("#cac-abas [aria-selected='true']").inner_text()
+
+
+def test_deslizar_no_painel_troca_de_aba_sem_atrapalhar_a_rolagem(navegador, client, base):
+    _casa.entrar(client, _casa.agente())
+    contexto = navegador.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True,
+                                     service_workers="block")
+    contexto.add_init_script("localStorage.setItem('cac:prefs:v1', JSON.stringify({modo: 'rua', painel: true}))")
+    contexto.route("**/*", _tratar(client))
+    aba = contexto.new_page()
+    erros: list[str] = []
+    aba.on("pageerror", lambda e: erros.append(str(e)))
+    try:
+        aba.goto(ORIGEM + TELA)
+        aba.wait_for_function("() => window.CasaACasa && window.CasaACasa.estado.blocos.length > 0")
+        assert "Missão" in _aba_escolhida(aba)
+
+        aba.evaluate(_DESLIZAR, [-160, 10, "#cac-conteudo"])        # para a esquerda: a aba seguinte
+        assert "Quarteirão" in _aba_escolhida(aba)
+        aba.evaluate(_DESLIZAR, [-160, -8, "#cac-conteudo"])
+        assert "Equipe" in _aba_escolhida(aba)
+        aba.evaluate(_DESLIZAR, [-160, 0, "#cac-conteudo"])         # na última: fica (não dá a volta)
+        assert "Equipe" in _aba_escolhida(aba)
+        aba.evaluate(_DESLIZAR, [160, 0, "#cac-conteudo"])          # para a direita: volta
+        assert "Quarteirão" in _aba_escolhida(aba)
+
+        # Rolar a lista (gesto mais vertical) e um toque curto não trocam de aba.
+        aba.evaluate(_DESLIZAR, [-90, 200, "#cac-conteudo"])
+        aba.evaluate(_DESLIZAR, [-20, 0, "#cac-conteudo"])
+        assert "Quarteirão" in _aba_escolhida(aba)
+
+        # Teclado: setas nas abas.
+        aba.locator("#cac-abas [aria-selected='true']").focus()
+        aba.keyboard.press("ArrowLeft")
+        assert "Missão" in _aba_escolhida(aba)
+        assert aba.evaluate("() => document.activeElement.getAttribute('aria-selected')") == "true"
+        assert not erros, erros
+    finally:
+        contexto.close()

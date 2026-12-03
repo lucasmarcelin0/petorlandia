@@ -2200,6 +2200,65 @@ Salvar a sua visita também? As duas ficam no histórico.`)) return;
     escritorio: [['plano', '🗓️ Agenda'], ['aovivo', '📡 Ao vivo'], ['relatorio', '📊 Relatório'], ['quarteirao', '🏘️ Quarteirão']],
   };
 
+  /* Passa para a aba ao lado (passo -1 ou +1), sem dar a volta na primeira ou na última. Deslizar o dedo no
+     painel e as setas do teclado nas abas usam o mesmo caminho do toque na aba. */
+  function trocarAba(passo) {
+    const abas = ABAS[S.prefs.modo].map(([id]) => id);
+    const destino = abas[abas.indexOf(S.aba) + passo];
+    if (!destino) return false;
+    S.aba = destino;
+    abrirPainel(true);
+    desenhar();
+    const conteudo = $('cac-conteudo');
+    conteudo.classList.remove('cac-vem-da-direita', 'cac-vem-da-esquerda');
+    void conteudo.offsetWidth;            // reinicia a animação num deslize logo depois do outro
+    conteudo.classList.add(passo > 0 ? 'cac-vem-da-direita' : 'cac-vem-da-esquerda');
+    return true;
+  }
+
+  /* Celular: deslizar o dedo para o lado no conteúdo do painel troca de aba (Missão, Quarteirão e Equipe; no
+     Escritório, as abas dele). Só conta o gesto claramente horizontal e rápido: rolar a lista, arrastar a
+     gaveta, mexer no mapa, num campo ou numa faixa que rola para o lado continua como antes. Começando na
+     borda da tela, o gesto é do celular (voltar), não da aba. */
+  function ligarDeslizeDasAbas() {
+    const area = $('cac-conteudo');
+    let gesto = null;
+    const rolaParaOLado = alvo => {
+      for (let no = alvo; no && no !== area; no = no.parentElement) {
+        if (no.scrollWidth > no.clientWidth + 2 && /(auto|scroll)/.test(getComputedStyle(no).overflowX)) return true;
+      }
+      return false;
+    };
+    area.addEventListener('touchstart', evento => {
+      gesto = null;
+      if (evento.touches.length !== 1 || !$('cac-ficha').hidden) return;
+      const toque = evento.touches[0];
+      if (toque.clientX < 24 || toque.clientX > window.innerWidth - 24) return;
+      const alvo = evento.target;
+      if (alvo.closest && alvo.closest('input, textarea, select, [contenteditable="true"], .leaflet-container')) return;
+      if (rolaParaOLado(alvo)) return;
+      gesto = { x: toque.clientX, y: toque.clientY, inicio: Date.now() };
+    }, { passive: true });
+    area.addEventListener('touchmove', evento => { if (evento.touches.length > 1) gesto = null; }, { passive: true });
+    area.addEventListener('touchcancel', () => { gesto = null; }, { passive: true });
+    area.addEventListener('touchend', evento => {
+      if (!gesto || !evento.changedTouches.length) return;
+      const toque = evento.changedTouches[0];
+      const dx = toque.clientX - gesto.x, dy = toque.clientY - gesto.y, tempo = Date.now() - gesto.inicio;
+      gesto = null;
+      if (tempo > 800 || Math.abs(dx) < Math.max(60, area.clientWidth * 0.18) || Math.abs(dx) < Math.abs(dy) * 1.8) return;
+      if (window.getSelection && String(window.getSelection())) return;      // estava selecionando texto
+      if (trocarAba(dx < 0 ? 1 : -1) && navigator.vibrate) navigator.vibrate(8);
+    }, { passive: true });
+    area.addEventListener('animationend', () => area.classList.remove('cac-vem-da-direita', 'cac-vem-da-esquerda'));
+    // Teclado: as setas trocam de aba quando o foco está numa delas (padrão de abas acessíveis).
+    $('cac-abas').addEventListener('keydown', evento => {
+      if (!['ArrowLeft', 'ArrowRight'].includes(evento.key) || !evento.target.closest('[role="tab"]')) return;
+      evento.preventDefault();
+      if (trocarAba(evento.key === 'ArrowRight' ? 1 : -1)) $('cac-abas').querySelector('[aria-selected="true"]')?.focus();
+    });
+  }
+
   function abrirPainel(aberto) {
     S.prefs.painel = aberto;
     salvarLocal(PREFS, S.prefs);
@@ -2603,6 +2662,7 @@ Salvar a sua visita também? As duas ficam no histórico.`)) return;
     }));
     $('cac-puxador').addEventListener('click', () => abrirPainel(!S.prefs.painel));
     ligarArraste();
+    ligarDeslizeDasAbas();
     $('cac-conexao').addEventListener('click', () => { if (S.precisaEntrar && cfg.urls.entrar) location.href = cfg.urls.entrar; else ciclo(); });
     $('cac-menu-abrir').addEventListener('click', evento => { evento.stopPropagation(); if ($('cac-menu').hidden) abrirMenu(); else fecharMenu(); });
     document.addEventListener('click', evento => { if (!$('cac-menu').hidden && !$('cac-menu').contains(evento.target)) fecharMenu(); });
