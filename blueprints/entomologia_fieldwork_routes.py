@@ -267,7 +267,9 @@ def register(bp, require_access):
             elif acao == 'remover':
                 feitos = servico.desplanejar(blocos, dia)
             elif acao == 'concluir':
-                feitos = servico.concluir(blocos, hoje, current_user)
+                # Conclusão guardada sem internet leva o dia e a hora em que foi feita (aparelhos antigos não
+                # mandam: vale hoje, como antes).
+                feitos = servico.concluir(blocos, hoje, current_user, dia=pedido.get('data'), momento=pedido.get('em'))
             elif acao == 'reabrir':
                 feitos = servico.reabrir(blocos, hoje)
             else:

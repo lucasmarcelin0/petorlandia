@@ -534,10 +534,11 @@ def estado(hoje: date, desde: int = 0, revisao: int | None = None) -> dict:
     if desde:
         visitas = na_janela.filter(V.id > desde).order_by(V.id).limit(5000).all()
     else:
-        ultimas = {}
-        for visita in na_janela.order_by(V.id).all():
-            ultimas[visita.imovel] = visita
-        visitas = sorted(ultimas.values(), key=lambda visita: visita.id)
+        # A última visita de cada imóvel é escolhida no banco: carregar todas as da janela (60 dias) a cada
+        # abertura da tela pesaria na memória do servidor e no prazo de 30 s do Heroku com o volume crescendo.
+        ultimas = (db.session.query(func.max(V.id))
+                   .filter(V.excluido_em.is_(None), V.data_visita >= inicio).group_by(V.imovel))
+        visitas = V.query.filter(V.id.in_(ultimas.scalar_subquery())).order_by(V.id).all()
     hoje_sim = case((V.data_visita == hoje, 1), else_=0)
     agentes = {}
     for agente_id, nome, total, do_dia, recuperadas, ultima in (
@@ -995,25 +996,60 @@ def _plano_aberto(bloco_id: str, ate: date, usuario_id=None):
                 abertos[0] if abertos else None)
 
 
-def concluir(blocos, hoje: date, usuario) -> int:
-    """Conclui o quarteirão; dividido em L, quem tem um L conclui só o seu."""
-    from extensions import db
-    from models.entomologia import EntomologiaQuarteiraoTrabalho as Q
+def _dia_da_conclusao(valor, hoje: date) -> date:
+    """Dia em que a conclusão foi feita no aparelho. Sem data (aparelho desatualizado), com data inválida, no
+    futuro ou fora da janela: vale hoje, como antes."""
+    try:
+        dia = date.fromisoformat(str(valor)[:10]) if valor else hoje
+    except ValueError:
+        return hoje
+    return dia if hoje - timedelta(days=JANELA_DIAS) <= dia <= hoje else hoje
+
+
+def _momento_da_conclusao(dia: date, hoje: date, momento) -> datetime:
+    """Quando a conclusão foi feita. A guardada sem internet traz o instante do aparelho: vale se for do mesmo
+    dia e não estiver no futuro; senão, agora (hoje) ou o fim daquele dia (conclusão de um dia anterior)."""
+    from datetime import timezone
     from time_utils import utcnow
 
+    agora = utcnow()
+    try:
+        quando = datetime.fromisoformat(str(momento or "").replace("Z", "+00:00"))
+        if quando.tzinfo is None:
+            quando = quando.replace(tzinfo=FUSO)
+    except ValueError:
+        quando = None
+    if quando is not None and quando <= agora + timedelta(minutes=5) and quando.astimezone(FUSO).date() == dia:
+        return min(quando, agora).astimezone(timezone.utc)
+    if dia >= hoje:
+        return agora
+    return datetime(dia.year, dia.month, dia.day, 23, 59, tzinfo=FUSO).astimezone(timezone.utc)
+
+
+def concluir(blocos, hoje: date, usuario, dia=None, momento=None) -> int:
+    """Conclui o quarteirão; dividido em L, quem tem um L conclui só o seu.
+
+    ``dia`` e ``momento`` vêm da conclusão guardada no aparelho sem internet e enviada depois: ela fecha o plano
+    daquele dia, não um agendado para depois. Sem eles (ou fora da janela), vale hoje, como antes.
+    """
+    from extensions import db
+    from models.entomologia import EntomologiaQuarteiraoTrabalho as Q
+
+    dia = _dia_da_conclusao(dia, hoje)
+    quando = _momento_da_conclusao(dia, hoje, momento)
     feitos, nome = 0, nome_da_conta(usuario)
     for bloco in _blocos_validos(blocos):
-        abertos = _abertos(bloco["id"], hoje)
+        abertos = _abertos(bloco["id"], dia)
         if not abertos:
-            if _linhas_do_dia(bloco["id"], hoje) or _concluido_desde(bloco["id"], hoje):
-                continue            # já concluído hoje
-            linha = Q(bloco=bloco["id"], setor=bloco["s"], quarteirao=bloco["n"], data=hoje, criado_por=nome,
+            if _linhas_do_dia(bloco["id"], dia) or _concluido_desde(bloco["id"], dia):
+                continue            # já concluído nesse dia (ou reenvio da mesma conclusão)
+            linha = Q(bloco=bloco["id"], setor=bloco["s"], quarteirao=bloco["n"], data=dia, criado_por=nome,
                       responsavel_id=usuario.id, responsavel=nome, parte="")
             db.session.add(linha)
             abertos = [linha]
         meus = [linha for linha in abertos if linha.responsavel_id == usuario.id]
         for linha in (meus if meus and len(abertos) > 1 else abertos):
-            linha.concluido_em, linha.concluido_por, linha.concluido_por_id = utcnow(), nome, usuario.id
+            linha.concluido_em, linha.concluido_por, linha.concluido_por_id = quando, nome, usuario.id
         feitos += 1
     return feitos
 

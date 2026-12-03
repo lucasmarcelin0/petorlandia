@@ -89,6 +89,24 @@
   const eu = () => cfg.usuario;
   // Tudo o que espera internet para subir: visitas, mudanças de plano, solicitações e tipos de problema novos.
   const pendentesTotal = () => S.fila.length + S.acoes.length + S.solicitacoes.length + lerLocal('cac:categorias:v1', []).filter(c => c.pendente).length;
+  /* Celular compartilhado: cada registro guardado leva quem anotou e só sobe com a conta dessa pessoa. Os
+     guardados antes desta versão (sem dono) sobem com quem estiver na tela, como sempre. */
+  const dono = () => (eu() ? { por: eu().id, por_nome: eu().nome || '' } : {});
+  const daMinhaConta = item => !item || item.por === undefined || item.por === null || !eu() || item.por === eu().id;
+  const semDono = ({ por, por_nome, ...resto }) => resto;
+  const deOutraConta = () => S.fila.concat(S.acoes, S.solicitacoes).filter(item => !daMinhaConta(item));
+  // O que esta conta ainda tem para enviar (o de outra conta espera a dona entrar).
+  const pendentesMeus = () => Math.max(0, pendentesTotal() - deOutraConta().length);
+  /* Tela aberta de um dia para o outro e sem internet: o dia vira pelo relógio do celular (com internet, vale o
+     do servidor). Celular com a data errada (o servidor já mostrou a diferença) mantém o dia que veio dele. */
+  function virouODia() {
+    const agora = hojeNoAparelho();
+    if (!S.base || agora <= S.hoje || S.relogioConfere === false) return false;
+    S.hoje = agora;
+    for (const [chave, v] of S.doDia) if (v.d !== S.hoje) S.doDia.delete(chave);
+    S.completo = false;      // a próxima resposta do servidor traz tudo de novo
+    return true;
+  }
   // Tipos de recipiente da ficha do SISAWEB (1 a 40), vindos do servidor com a página.
   const GRUPOS_RECIPIENTE = cfg.recipientes || [];
   const TIPO_RECIPIENTE = new Map(GRUPOS_RECIPIENTE.flatMap(grupo => grupo.tipos.map(([numero, nome]) => [numero, { g: grupo.g, grupo: grupo.nome, nome }])));
@@ -238,6 +256,12 @@
 
   function aplicarEstado(dados) {
     if (dados.csrf) S.csrf = dados.csrf;
+    // Relógio do celular conferido com o do servidor: sem internet, é ele que diz o dia das visitas. Vale o
+    // mesmo dia ou a mesma hora (com folga): perto da meia-noite um dos dois pode diferir por segundos.
+    const agoraNoServidor = Date.parse(dados.agora || '');
+    if (Number.isFinite(agoraNoServidor) && dados.hoje && !dados.guardado) {
+      S.relogioConfere = dados.hoje === hojeNoAparelho() || Math.abs(agoraNoServidor - Date.now()) < 2 * 3600 * 1000;
+    }
     if (dados.revisao < S.revisao) return false;
     if (dados.revisao > S.revisao) {
       S.revisao = dados.revisao;
@@ -363,19 +387,19 @@
   }
 
   async function enviarPendentes() {
-    if (!cfg.registra || S.enviando || !pendentesTotal()) return;
+    if (!cfg.registra || S.enviando || !pendentesMeus()) return;
     S.enviando = true;
     desenharConexao();
     try {
       for (;;) {
         S.fila = lerLocal(FILA, []);  // o que outra aba aberta guardou também sobe
         // O imóvel novo espera a pessoa escolher o lugar dele no mapa: a visita já sobe com o local certo.
-        const lote = S.fila.filter(visita => !esperandoLocal(visita)).slice(0, S.tamanhoLote || 100);
+        const lote = S.fila.filter(visita => !esperandoLocal(visita) && daMinhaConta(visita)).slice(0, S.tamanhoLote || 100);
         if (!lote.length) break;
         S.lote = new Set(lote.map(visita => visita.uuid));
         let resposta;
         try {
-          resposta = await pedir(cfg.urls.visitas, { visitas: lote });
+          resposta = await pedir(cfg.urls.visitas, { visitas: lote.map(semDono) });
         } catch (erro) {
           // Lote grande demais para o servidor (muitas observações longas): manda em partes menores.
           if (erro.status === 413 && lote.length > 1) { S.tamanhoLote = Math.ceil(lote.length / 2); continue; }
@@ -404,10 +428,10 @@
       // Concluir só depois da visita que espera o local: no servidor, ela chegaria com o quarteirão fechado.
       while (!S.fila.some(esperandoLocal)) {
         S.acoes = lerLocal(ACOES, []);
-        const acao = S.acoes[0];
+        const acao = S.acoes.find(daMinhaConta);
         if (!acao) break;
         try {
-          await pedir(cfg.urls.plano, acao);
+          await pedir(cfg.urls.plano, semDono(acao));
         } catch (erro) {
           // Recusada (quarteirão que saiu da malha, por exemplo): fica guardada à parte, para a pessoa ver, e
           // não segura as outras conclusões nem as solicitações que vêm depois.
@@ -431,7 +455,7 @@
       }
       while (cfg.urls.solicitacao) {
         S.solicitacoes = lerLocal(SOLICITACOES, []);
-        const registro = S.solicitacoes[0];
+        const registro = S.solicitacoes.find(daMinhaConta);
         if (!registro) break;
         const resultado = await enviarSolicitacao(registro);
         if (resultado.repetir) break;
@@ -461,23 +485,37 @@
     }
   }
 
+  /* Chamado pelo relógio, pela volta do sinal, pelo retorno à tela e por "Enviar agora". Chamado no meio de
+     outro, não começa um segundo (cada um deixaria o seu relógio e o celular consultaria o servidor cada vez
+     mais vezes): marca para rodar de novo assim que o atual terminar. */
   async function ciclo() {
+    if (S.semBase) return;
+    if (S.ciclando) { S.cicloDeNovo = true; return; }
+    S.ciclando = true;
     clearTimeout(S.relogio);
-    if (navigator.onLine) {
-      const tinha = pendentesTotal();
-      await enviarPendentes();
-      await atualizar();
-      if (tinha && !pendentesTotal() && S.aoVivo) {
-        if (S.ficouFora) avisar(`${plural(tinha, 'registro enviado', 'registros enviados')} para a equipe ✔`, 'bom');
-        S.ficouFora = false;
-        recalcular(); desenhar();
+    try {
+      if ((!S.aoVivo || !navigator.onLine) && virouODia()) { recalcular(); desenhar(); }
+      if (navigator.onLine) {
+        const tinha = pendentesMeus();
+        await enviarPendentes();
+        await atualizar();
+        if (tinha && !pendentesMeus() && S.aoVivo) {
+          if (S.ficouFora) avisar(`${plural(tinha, 'registro enviado', 'registros enviados')} para a equipe ✔`, 'bom');
+          S.ficouFora = false;
+          recalcular(); desenhar();
+        }
+      } else {
+        S.aoVivo = false;
       }
-    } else {
-      S.aoVivo = false;
+      if (!S.aoVivo && pendentesMeus()) S.ficouFora = true;
+      desenharConexao();
+    } finally {
+      S.ciclando = false;
+      clearTimeout(S.relogio);
+      const deNovo = S.cicloDeNovo;
+      S.cicloDeNovo = false;
+      S.relogio = setTimeout(ciclo, deNovo ? 0 : (document.hidden ? 45000 : (S.aoVivo ? 8000 : 15000)));
     }
-    if (!S.aoVivo && pendentesTotal()) S.ficouFora = true;
-    desenharConexao();
-    S.relogio = setTimeout(ciclo, document.hidden ? 45000 : (S.aoVivo ? 8000 : 15000));
   }
 
   // ---------------------------------------------------------------- mapa
@@ -1198,6 +1236,7 @@
   }
 
   function concluirBloco(bloco) {
+    if (!S.aoVivo && virouODia()) recalcular();
     // Dividido em L, cada pessoa conclui o seu L (o servidor só fecha a parte de quem envia).
     const prog = M.progresso(casasDoMeuL(bloco), S.ultimas, bloco.estado.inicio), faltam = prog.total - prog.feitas;
     const onde = casasDoMeuL(bloco).length !== casasDe(bloco).length ? 'no seu L de ' + nomeDoBloco(bloco) : 'em ' + nomeDoBloco(bloco);
@@ -1210,7 +1249,8 @@
         return;
       }
     }
-    const acoes = mudarGuardado(ACOES, lista => lista.concat({ acao: 'concluir', blocos: [bloco.id] }));
+    // Leva o dia e a hora em que foi feita: enviada no dia seguinte, o servidor fecha o plano certo.
+    const acoes = mudarGuardado(ACOES, lista => lista.concat(Object.assign({ acao: 'concluir', blocos: [bloco.id], data: S.hoje, em: new Date().toISOString() }, dono())));
     if (!acoes) { avisar('Não foi possível guardar a conclusão. Libere espaço no aparelho e tente de novo.', 'ruim'); return; }
     S.acoes = acoes;
     recalcular(); desenhar();
@@ -1301,14 +1341,15 @@
   }
 
   function registrar(casa, dados, seguir, escolherLocal) {
+    if (!S.aoVivo && virouODia()) recalcular();
     const bloco = casa.bloco;
     const anterior = S.ultimas.get(casa.id);
     const minhas = () => M.progresso(casasDoMeuL(bloco), S.ultimas, bloco.estado.inicio);
     const feitasAntes = minhas().feitas;
     const plano = meuPlano(bloco);
-    const visita = M.novaVisita(Object.assign({}, dados, {
+    const visita = Object.assign(M.novaVisita(Object.assign({}, dados, {
       atividade: plano && plano.at ? plano.at : '', bloco: bloco.id, imovel: casa.id, data: S.hoje, logradouro: casa.rua, numero: casa.n, complemento: casa.cp, lat: casa.y, lng: casa.x,
-    }));
+    })), dono());
     const fila = mudarGuardado(FILA, atual => atual.concat(visita));
     if (!fila) { avisar('Não foi possível guardar a visita: o aparelho está sem espaço. Mantenha a ficha aberta e libere espaço para tentar de novo.', 'ruim'); return; }
     S.fila = fila;
@@ -1813,8 +1854,11 @@ Salvar a sua visita também? As duas ficam no histórico.`)) return;
 
   // Envia uma solicitação guardada no aparelho; a que chegou entra na lista do imóvel (vale sem internet depois).
   async function enviarSolicitacao(registro) {
-    const { foto, ...dados } = registro;
-    const resultado = await postarComFoto(cfg.urls.solicitacao, dados, foto ? await lerFoto(registro.uuid) : null);
+    const { foto, por, por_nome, ...dados } = registro;
+    const blob = foto ? await lerFoto(registro.uuid) : null;
+    // A foto sumiu do aparelho (o navegador liberou espaço): a solicitação vai sem ela, mas a pessoa fica sabendo.
+    if (foto && !blob) avisar(`A foto da solicitação em ${registro.logradouro || 'imóvel'}, ${registro.numero || 's/n'} não estava mais guardada neste aparelho. Ela foi enviada sem foto: anexe a foto numa correção.`, 'ruim');
+    const resultado = await postarComFoto(cfg.urls.solicitacao, dados, blob);
     const nova = resultado.ok && resultado.json.solicitacao;
     if (nova && S.solicitacoesDoImovel.has(registro.imovel)) {
       S.solicitacoesDoImovel.set(registro.imovel, [nova].concat(S.solicitacoesDoImovel.get(registro.imovel).filter(s => s.id !== nova.id)));
@@ -2086,7 +2130,10 @@ Salvar a sua visita também? As duas ficam no histórico.`)) return;
         const registro = S.solicitacoes.find(r => r.uuid === editando.item.uuid);
         if (!registro) { avisar('Esta solicitação já foi enviada. Abra a ficha de novo para corrigi-la.', 'ruim'); limpar(); return; }
         Object.assign(registro, campos);
-        if (foto) { await guardarFoto(registro.uuid, foto); registro.foto = true; }
+        if (foto) {
+          if (!(await guardarFoto(registro.uuid, foto))) avisar('O aparelho está sem espaço para a foto: ela se perde se esta tela fechar antes de enviar.', 'ruim');
+          registro.foto = true;
+        }
         else if (fotoRemovida) { apagarFoto(registro.uuid); registro.foto = false; }
         S.solicitacoes = mudarGuardado(SOLICITACOES, lista => lista.map(r => (r.uuid === registro.uuid ? registro : r))) || S.solicitacoes;
         avisar('Correção guardada ✔', 'bom');
@@ -2097,13 +2144,15 @@ Salvar a sua visita também? As duas ficam no histórico.`)) return;
       const registro = Object.assign({
         uuid: M.uuid(), bloco: casa.bloco.id, imovel: casa.id, logradouro: casa.rua, numero: casa.n, complemento: casa.cp || '',
         lat: ponto.lat, lng: ponto.lng, precisao: ponto.precisao || null, horario: new Date().toISOString(), foto: Boolean(foto),
-      }, campos);
-      if (foto) await guardarFoto(registro.uuid, foto);
+      }, campos, dono());
+      // Sem espaço para guardar a foto, ela fica só na memória: a pessoa precisa saber antes de fechar a tela.
+      const fotoSoNaMemoria = foto && !(await guardarFoto(registro.uuid, foto));
       const fila = mudarGuardado(SOLICITACOES, lista => lista.concat(registro));
       if (!fila) { apagarFoto(registro.uuid); avisar('Não foi possível guardar a solicitação: o aparelho está sem espaço.', 'ruim'); return; }
       S.solicitacoes = fila;
-      avisar(foto ? 'Solicitação guardada com a foto. Vai para o escritório e para o mapa da Prefeitura integrada assim que houver internet ✔'
-        : 'Solicitação guardada. Vai para o escritório assim que houver internet; com foto, vai também para o mapa da Prefeitura integrada ✔', 'bom');
+      if (fotoSoNaMemoria) avisar('A solicitação foi guardada, mas o aparelho está sem espaço para a foto: ela se perde se esta tela fechar antes de enviar. Libere espaço ou envie com internet.', 'ruim');
+      else avisar(foto ? 'Solicitação guardada com a foto. Vai para o escritório e para o mapa da Prefeitura integrada assim que houver internet ✔'
+        : 'Solicitação guardada (sem foto). Vai para o escritório e para o mapa da Prefeitura integrada assim que houver internet ✔', 'bom');
       limpar();
       desenharConexao();
       ciclo();
@@ -2353,7 +2402,7 @@ Salvar a sua visita também? As duas ficam no histórico.`)) return;
   }
 
   function desenharConexao() {
-    const botao = $('cac-conexao'), pendentes = pendentesTotal();
+    const botao = $('cac-conexao'), pendentes = pendentesMeus();
     let texto, classe;
     if (S.precisaEntrar) { texto = '🔑 Entrar de novo'; classe = 'alerta'; }
     else if (S.enviando) { texto = '⬆️ Enviando…'; classe = 'envio'; }
@@ -2375,6 +2424,15 @@ Salvar a sua visita também? As duas ficam no histórico.`)) return;
           S.conferir = restantes || [];
           desenharConexao();
         } }, 'Entendi'))));
+    }
+    if (S.relogioConfere === false) {
+      avisos.push(h('div', { class: 'cac-recusadas cac-conferir' }, h('p', {}, h('strong', {}, 'A data ou a hora deste celular está errada. '),
+        'Acerte o relógio nas configurações do aparelho: sem internet, as visitas são anotadas com a data dele.')));
+    }
+    const outros = deOutraConta();
+    if (outros.length) {
+      const nomes = [...new Set(outros.map(item => primeiroNome(item.por_nome)).filter(nome => nome !== 'Sem nome'))];
+      avisos.push(h('p', {}, `${plural(outros.length, 'registro guardado', 'registros guardados')} neste aparelho ${outros.length === 1 ? 'é' : 'são'} de outra conta${nomes.length ? ' (' + nomes.join(', ') + ')' : ''}: ${outros.length === 1 ? 'sobe' : 'sobem'} quando essa pessoa entrar aqui.`));
     }
     if (S.recusadas.length) {
       avisos.push(h('div', { class: 'cac-recusadas' },
@@ -2567,7 +2625,8 @@ Salvar a sua visita também? As duas ficam no histórico.`)) return;
     $('cac-onde').addEventListener('click', ondeEstou);
     $('cac-ruas').addEventListener('click', alternarRuas);
     $('cac-cidade').addEventListener('click', verCidade);
-    window.addEventListener('online', ciclo);
+    // Primeira abertura sem internet: o sinal voltou, recarrega para baixar o mapa.
+    window.addEventListener('online', () => { if (S.semBase) location.reload(); else ciclo(); });
     // Outra aba aberta guardou ou enviou algo: esta passa a mostrar o mesmo (e não regrava por cima).
     window.addEventListener('storage', evento => {
       if (evento.key !== null && ![FILA, ACOES, SOLICITACOES, RECUSADAS, CATEGORIAS, CONFERIR].includes(evento.key)) return;
@@ -2598,11 +2657,12 @@ Salvar a sua visita também? As duas ficam no histórico.`)) return;
     if (!base) {
       $('cac-conteudo').replaceChildren(h('section', { class: 'cac-cartao cac-vazio' }, h('p', {}, 'Para abrir pela primeira vez neste aparelho é preciso internet. Conecte e recarregue a página.')));
       desenharConexao();
-      S.relogio = setTimeout(() => location.reload(), 20000);
+      S.semBase = true;
+      S.recarga = setTimeout(() => location.reload(), 20000);
       return;
     }
     prepararBase(base);
-    if (guardado) aplicarEstado(Object.assign({ parcial: false }, guardado, { hoje: guardado.hoje === S.hoje ? guardado.hoje : S.hoje, csrf: null }));
+    if (guardado) aplicarEstado(Object.assign({ parcial: false }, guardado, { hoje: guardado.hoje === S.hoje ? guardado.hoje : S.hoje, csrf: null, guardado: true }));
     S.completo = false;      // o que veio do aparelho serve para abrir; a primeira resposta do servidor traz tudo
     montarQuarteiroes();
     recalcular();
