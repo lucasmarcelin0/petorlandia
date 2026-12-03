@@ -107,6 +107,11 @@ a.cac-icone { color: inherit; text-decoration: none; }
 .cac-abas button { flex: 1 1 0; padding: .45rem .3rem; border: 1px solid var(--cac-linha); border-radius: .7rem; background: #fff; font-size: .84rem; font-weight: 700; white-space: nowrap; }
 .cac-abas button[aria-selected="true"] { border-color: var(--cac-verde); color: #fff; background: var(--cac-verde); }
 .cac-conteudo { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 0 .6rem calc(.8rem + env(safe-area-inset-bottom)); overscroll-behavior: contain; }
+/* Troca de aba deslizando o dedo: o conteúdo novo entra pelo lado de onde veio o gesto. */
+.cac-conteudo.cac-vem-da-direita { animation: cac-vem-da-direita .18s ease-out; }
+.cac-conteudo.cac-vem-da-esquerda { animation: cac-vem-da-esquerda .18s ease-out; }
+@keyframes cac-vem-da-direita { from { opacity: .4; transform: translateX(28px); } to { opacity: 1; transform: none; } }
+@keyframes cac-vem-da-esquerda { from { opacity: .4; transform: translateX(-28px); } to { opacity: 1; transform: none; } }
 /* Celular: o título sai para caber modo, conexão e menu; o zoom é com os dedos. */
 @media (max-width: 899px) {
   .cac-titulo { display: none; }
@@ -322,6 +327,7 @@ a.cac-icone { color: inherit; text-decoration: none; }
   .cac-festa { display: none; }
   .cac-aviso, .cac-folha, .cac-casa.nova > span { animation: none; }
   .cac-barra > span, .cac-painel { transition: none; }
+  .cac-conteudo.cac-vem-da-direita, .cac-conteudo.cac-vem-da-esquerda { animation: none; }
 }
 
 /* Agenda e roteiro: alvos grandes, seleção visível e carga da equipe. */
