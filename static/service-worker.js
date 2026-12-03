@@ -67,18 +67,29 @@ self.addEventListener('fetch', event => {
   // cachear a resposta (páginas são dinâmicas e dependem de autenticação).
   if (event.request.mode === 'navigate' && new URL(event.request.url).pathname === CASA_A_CASA) {
     // Com rede, a página vem do servidor e a cópia guardada é renovada; sem rede, abre a cópia.
-    event.respondWith(
-      fetch(event.request).then(response => {
-        const semToken = !new URL(event.request.url).search.includes('token=');
-        if (response.ok && !response.redirected && semToken) {
-          const copia = response.clone();
-          caches.open(CACHES_CASA_A_CASA[0]).then(cache => cache.put(CASA_A_CASA, copia)).catch(() => {});
-        }
-        return response;
-      }).catch(() => caches.open(CACHES_CASA_A_CASA[0])
-        .then(cache => cache.match(CASA_A_CASA, { ignoreSearch: true, ignoreVary: true }))
-        .then(cached => cached || caches.match('/static/offline.html')))
-    );
+    // Servidor com erro (500/503, Heroku reiniciando) ou sinal que trava (nada chega em 8 s): abre a cópia
+    // guardada, para o agente continuar trabalhando em vez de ficar na página de erro ou carregando sem fim.
+    const guardada = () => caches.open(CACHES_CASA_A_CASA[0])
+      .then(cache => cache.match(CASA_A_CASA, { ignoreSearch: true, ignoreVary: true }))
+      .catch(() => null);
+    const pedido = fetch(event.request).then(response => {
+      const semToken = !new URL(event.request.url).search.includes('token=');
+      if (response.ok && !response.redirected && semToken) {
+        const copia = response.clone();
+        caches.open(CACHES_CASA_A_CASA[0]).then(cache => cache.put(CASA_A_CASA, copia)).catch(() => {});
+      }
+      if (response.status >= 500) return guardada().then(cached => cached || response);
+      return response;
+    });
+    const semRede = () => guardada().then(cached => cached || caches.match('/static/offline.html'));
+    event.respondWith(new Promise(resolver => {
+      let respondido = false;
+      const responder = resposta => { if (!respondido) { respondido = true; resolver(resposta); } };
+      // Passado o prazo, só troca pela cópia se houver uma; senão continua esperando a rede.
+      const prazo = setTimeout(() => { guardada().then(cached => { if (cached) responder(cached); }); }, 8000);
+      pedido.then(resposta => { clearTimeout(prazo); responder(resposta); },
+        () => { clearTimeout(prazo); semRede().then(responder, () => responder(Response.error())); });
+    }));
     return;
   }
 
