@@ -220,7 +220,7 @@ def test_toque_no_numero_sobrevive_a_atualizacao_da_equipe_no_meio_do_toque(nave
 # Relatório casa por casa
 # ---------------------------------------------------------------------------
 # Regra protegida: no escritório, o quarteirão do relatório abre uma linha por casa, e a impressão
-# sai com a mesma lista (com ou sem as casas sem visita, conforme a caixa marcada).
+# sai com a mesma lista (com ou sem as casas sem visita, conforme a caixa marcada; por padrão, sem).
 
 def test_relatorio_do_quarteirao_abre_e_imprime_casa_por_casa(navegador, client, base):
     _casa.entrar(client, _casa.agente())
@@ -241,6 +241,11 @@ def test_relatorio_do_quarteirao_abre_e_imprime_casa_por_casa(navegador, client,
         aba.locator(".cac-ver-casas").click()
         linhas = aba.locator(".cac-casas-abertas tbody tr:not(.total)")
         linhas.first.wait_for()
+        # Padrão: a caixa das casas sem visita começa desmarcada, só as visitadas aparecem.
+        caixa = aba.locator(".cac-sem-visita input")
+        assert not caixa.is_checked()
+        assert linhas.count() == 2 and aba.locator(".cac-casas-abertas tr.sem-visita").count() == 0
+        caixa.check()
         assert linhas.count() == 4 and aba.locator(".cac-casas-abertas tr.sem-visita").count() == 2
         assert "2 com visita · 2 sem visita" in aba.locator(".cac-casas-abertas tr.total").inner_text()
         # O relatório na tela mostra o morador cadastrado embaixo do endereço (sem o telefone).

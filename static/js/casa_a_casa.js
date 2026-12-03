@@ -81,7 +81,7 @@
     aba: null, blocoAtivo: null, diaPlano: null, responsavelPlano: undefined, planejando: false,
     selecionados: new Set(), marcados: new Set(), salvandoPlano: false, erroPlano: '', agendaMomento: null, agendaPessoa: 'todos', diaAgenda: null, buscaPlano: '', setorPlano: '', filtroCasas: 'todas',
     atividadePlano: 'VI_ROTINA', relatorio: null, relatorioInicio: null, relatorioFim: null,
-    relatorioCasas: null, relatorioSemVisita: true, relatorioImprimindo: false,
+    relatorioCasas: null, relatorioSemVisita: false, relatorioImprimindo: false,
     aoVivo: false, enviando: false, precisaEntrar: false, pronto: false, novas: new Set(), historicos: new Map(),
     mapa: null, tela: null, poligonos: new Map(), camadaRotulos: null, camadaCasas: null, camadaRuas: null, camadaVias: null, eu: null,
   };
