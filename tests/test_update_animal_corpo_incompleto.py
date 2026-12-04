@@ -118,6 +118,18 @@ def test_cabecalho_da_consulta_nao_exibe_none(client, monkeypatch):
         assert 'None' not in cabecalho
 
 
+
+def test_cabecalho_da_consulta_leva_a_ficha_do_tutor(client, monkeypatch):
+    with flask_app.app_context():
+        _preparar(monkeypatch)
+        animal = db.session.get(Animal, 1)
+        resp = client.get('/consulta/1', headers={'Accept': 'text/html'})
+        assert resp.status_code == 200
+        html = resp.get_data(as_text=True)
+        link = html[html.index('id="tutor-link"'):][:200]
+        assert f'href="/ficha_tutor/{animal.user_id}"' in link
+        assert animal.owner.name in link
+
 def _carregar_migracao():
     caminho = Path(__file__).resolve().parents[1] / 'migrations' / 'versions' / 'c7e1a9b3d5f2_restaurar_nome_animal_vazio.py'
     spec = importlib.util.spec_from_file_location('mig_restaurar_nome', caminho)

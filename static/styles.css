@@ -2719,6 +2719,19 @@ body {
   font-weight: 600;
 }
 
+.consultation-tutor-link {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: rgba(13, 110, 253, 0.35);
+  text-underline-offset: 3px;
+}
+
+.consultation-tutor-link:hover,
+.consultation-tutor-link:focus-visible {
+  color: var(--bs-primary, #0d6efd);
+  text-decoration-color: currentColor;
+}
+
 .consultation-hero__avatar {
   width: 88px;
   height: 88px;
