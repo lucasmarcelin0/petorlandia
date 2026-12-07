@@ -113,12 +113,13 @@ def test_compra_com_ouro_producao_e_perda_de_vida():
     _colocar(sala, a, "8")   # produz 1 ouro
     _colocar(sala, b, "9")   # produz 1 saúde
     ja, jb = sala["jogadores"][a], sala["jogadores"][b]
-    sala["ordens"][a], erro = g.validar_ordem(sala, a, {"compras": {"soldados": 1}})
+    sala["ordens"][a], erro = g.validar_ordem(sala, a, {"compras": {"soldados": 1}, "defesa": {"8": 4}})
     assert erro is None
-    sala["ordens"][b] = {"compras": {}, "ataque": None}
+    sala["ordens"][b] = {"compras": {}, "defesa": {}, "ataques": []}
     g.resolver_turno(sala)
     # 3 de ouro - 2 do soldado + 1 produzido; a saúde guardada evita perder vida.
-    assert ja["recursos"]["ouro"] == 2 and ja["recursos"]["soldados"] == 4
+    assert ja["recursos"]["ouro"] == 2 and ja["recursos"]["soldados"] == 4 + g.RECRUTAMENTO_POR_TURNO
+    assert sala["guarnicao"]["8"] == 4
     assert ja["recursos"]["saude"] == 1 and ja["vida"] == g.VIDA_INICIAL
     assert jb["recursos"]["saude"] == 2  # +1 produzido, -1 gasto
 
@@ -145,49 +146,96 @@ def test_ouro_nao_compra_alem_do_que_tem():
     assert "Ouro insuficiente" in erro
 
 
-def test_conquista_neutro_so_com_mais_soldados_que_a_defesa():
+def _ordem(sala, token, **dados):
+    ordem, erro = g.validar_ordem(sala, token, dados)
+    assert erro is None, erro
+    sala["ordens"][token] = ordem
+
+
+def test_conquista_fica_com_a_diferenca_e_emboscada_mata_quem_ataca():
     sala, (a, b) = _sala_pronta()
     _colocar(sala, a, "8")
     _colocar(sala, b, "15")
-    assert "2" in g.alvos_possiveis(sala, a)  # vizinho do anel 1, defesa 3
-    sala["ordens"][a], erro = g.validar_ordem(sala, a, {"ataque": {"alvo": "2", "soldados": 3}})
-    assert erro is None
-    sala["ordens"][b] = {"compras": {}, "ataque": None}
+    ja = sala["jogadores"][a]
+    ja["recursos"]["soldados"] = 6
+    assert "2" in g.alvos_possiveis(sala, a)  # anel 1, defesa 3
+    # 3 contra 3: empate fica com quem defende e os 3 atacantes caem.
+    _ordem(sala, a, defesa={"8": 3}, ataques=[{"alvo": "2", "soldados": 3}])
+    _ordem(sala, b, defesa={"15": 3})
     g.resolver_turno(sala)
     assert sala["dono"]["2"] is None
-    assert sala["jogadores"][a]["recursos"]["soldados"] == 0
+    assert ja["recursos"]["soldados"] == 6 - 3 + g.RECRUTAMENTO_POR_TURNO
+    rel = sala["relatorio"]["batalhas"][0]
+    assert rel["resultado"] == "falhou" and "empate" in rel["motivo"]
 
-    sala["jogadores"][a]["recursos"]["soldados"] = 5
-    sala["ordens"][a], _ = g.validar_ordem(sala, a, {"ataque": {"alvo": "2", "soldados": 5}})
-    sala["ordens"][b] = {"compras": {}, "ataque": None}
+    # 4 contra 3: conquista e fica 1 guardando o território.
+    ja["recursos"]["soldados"] = 4
+    _ordem(sala, a, ataques=[{"alvo": "2", "soldados": 4}])
+    _ordem(sala, b, defesa={"15": 3})
     g.resolver_turno(sala)
     assert sala["dono"]["2"] == a
-    # Sobreviventes voltam: 5 - 3, mais 0 produzidos (8 e 2 produzem ouro).
-    assert sala["jogadores"][a]["recursos"]["soldados"] == 2
+    assert sala["guarnicao"]["2"] == 1
+    assert ja["recursos"]["soldados"] == 1 + g.RECRUTAMENTO_POR_TURNO
 
 
-def test_ataque_a_outro_reino_enfrenta_os_soldados_que_ficaram_em_casa():
+def test_varios_ataques_no_mesmo_turno_e_todos_aparecem_no_relatorio():
+    sala, (a, b) = _sala_pronta()
+    _colocar(sala, a, "3")
+    _colocar(sala, b, "15")
+    sala["jogadores"][a]["recursos"]["soldados"] = 10
+    _ordem(sala, a, defesa={"3": 1}, ataques=[
+        {"alvo": "11", "soldados": 2}, {"alvo": "10", "soldados": 2}, {"alvo": "4", "soldados": 2},
+    ])
+    _ordem(sala, b, defesa={"15": 3})
+    g.resolver_turno(sala)
+    assert sala["dono"]["11"] == a and sala["dono"]["10"] == a
+    assert sala["dono"]["4"] is None  # defesa 3 contra 2
+    batalhas = sala["relatorio"]["batalhas"]
+    assert {x["alvo"] for x in batalhas} == {"11", "10", "4"}
+    assert all(x["motivo"] for x in batalhas)
+
+
+def test_defesa_e_a_guarnicao_do_territorio_atacado():
     sala, (a, b) = _sala_pronta()
     _colocar(sala, a, "8")
     _colocar(sala, b, "9")
-    sala["jogadores"][a]["recursos"]["soldados"] = 6
-    sala["jogadores"][b]["recursos"]["soldados"] = 4
-    # B manda 3 para longe; em casa ficam 1 + muralha = 2.
     sala["dono"]["10"] = b
-    sala["ordens"][b], erro = g.validar_ordem(sala, b, {"ataque": {"alvo": "11", "soldados": 3}})
-    assert erro is None
-    sala["ordens"][a], erro = g.validar_ordem(sala, a, {"ataque": {"alvo": "9", "soldados": 3}})
-    assert erro is None
+    sala["jogadores"][a]["recursos"]["soldados"] = 5
+    sala["jogadores"][b]["recursos"]["soldados"] = 6
+    # B põe 5 no 10 e só 1 no 9: o ataque de 3 ao 9 entra, sobram 2.
+    _ordem(sala, b, defesa={"9": 1, "10": 5})
+    _ordem(sala, a, defesa={"8": 2}, ataques=[{"alvo": "9", "soldados": 3}])
     g.resolver_turno(sala)
     assert sala["dono"]["9"] == a
+    assert sala["guarnicao"]["9"] == 2
+    assert sala["jogadores"][b]["recursos"]["soldados"] == 6 - 1 + g.RECRUTAMENTO_POR_TURNO + 1  # +1 do 10 (soldados)
+
+
+def test_nao_aloca_mais_guerreiros_do_que_tem():
+    sala, (a, _b) = _sala_pronta()
+    meu = g._territorios_de(sala, a)[0]
+    alvo = g.alvos_possiveis(sala, a)[0]
+    _ordem_ok, erro = g.validar_ordem(sala, a, {"defesa": {meu: 2}, "ataques": [{"alvo": alvo, "soldados": 2}]})
+    assert "seu exército tem 3" in erro
+    # Comprar guerreiros libera mais no mesmo turno.
+    ordem, erro = g.validar_ordem(sala, a, {"compras": {"soldados": 1}, "defesa": {meu: 2}, "ataques": [{"alvo": alvo, "soldados": 2}]})
+    assert erro is None
+
+
+def test_ataque_a_territorio_sem_fronteira_e_recusado_com_motivo():
+    sala, (a, b) = _sala_pronta()
+    _colocar(sala, a, "8")
+    _colocar(sala, b, "15")
+    _o, erro = g.validar_ordem(sala, a, {"ataques": [{"alvo": "13", "soldados": 1}]})
+    assert "não faz fronteira" in erro
 
 
 def test_quem_domina_o_mar_desembarca_em_qualquer_costa_dele():
     sala, (a, b) = _sala_pronta()
-    _colocar(sala, a, "L")
+    _colocar(sala, a, "21")
     _colocar(sala, b, "15")
     alvos = g.alvos_possiveis(sala, a)
-    costas = [v for v in g.MAPA["L"]["vizinhos"] if g.MAPA[v]["tipo"] == "terra"]
+    costas = [v for v in g.MAPA["21"]["vizinhos"] if g.MAPA[v]["tipo"] == "terra"]
     assert set(costas) <= set(alvos)
     # E daqui não chega ao interior sem passar por uma costa.
     assert g.COROA not in alvos
@@ -213,7 +261,7 @@ def test_robo_da_ordem_sozinho_e_a_partida_anda(app):
     assert estado["fase"] == "ordens" and estado["turno"] == 1
     robo = next(j for j in estado["jogadores"] if j["bot"])
     assert robo["pronto"]
-    host.emit("ordem", {"compras": {}, "ataque": None}, namespace=NS)
+    host.emit("ordem", {"compras": {}, "defesa": {}, "ataques": []}, namespace=NS)
     estado = _ultimo(host)
     assert estado["turno"] == 2
     assert estado["relatorio"]["turno"] == 1
@@ -228,17 +276,17 @@ def test_ordem_fica_secreta_e_o_espiao_ve_antes_de_decidir(app):
         cli.get_received(NS)
     sala = ilha_salas["SPY"]
     alvo_b = g.alvos_possiveis(sala, "tb")[0]
-    b.emit("ordem", {"compras": {"soldados": 1}, "ataque": {"alvo": alvo_b, "soldados": 2}}, namespace=NS)
+    b.emit("ordem", {"compras": {"soldados": 1}, "defesa": {}, "ataques": [{"alvo": alvo_b, "soldados": 2}]}, namespace=NS)
     # C não espiou: vê só que B está pronto, nunca a ordem.
     estado_c = _ultimo(c)
     assert estado_c["espionados"] == []
-    assert "ataque" not in str(estado_c)
+    assert "nome_alvo" not in str(estado_c)
     assert next(j for j in estado_c["jogadores"] if j["id"] == 2)["pronto"]
     # A gasta 1 de saber e passa a ver a ordem de B antes de confirmar a sua.
     a.get_received(NS)
     a.emit("espiar", {"alvo": 2}, namespace=NS)
     estado_a = _ultimo(a)
-    assert estado_a["espionados"][0]["ordem"]["ataque"]["alvo"] == alvo_b
+    assert estado_a["espionados"][0]["ordem"]["ataques"][0]["alvo"] == alvo_b
     eu = next(j for j in estado_a["jogadores"] if j["id"] == estado_a["meu_id"])
     assert eu["recursos"]["saber"] == g.RECURSOS_INICIAIS["saber"] - g.CUSTO_ESPIAR
     # Sem saber, não espia de novo.
