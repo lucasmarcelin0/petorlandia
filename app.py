@@ -1068,6 +1068,16 @@ from palitinho_game import (  # noqa: E402,F401
 
 registrar_handlers_palitinho(socketio)
 
+# Ilha dos Reinos (territórios na ilha): namespace próprio, separado dos outros.
+from ilha_game import (  # noqa: E402,F401
+    ILHA_NAMESPACE,
+    ilha_salas,
+    ilha_sessoes,
+    registrar_handlers_ilha,
+)
+
+registrar_handlers_ilha(socketio)
+
 
 def _call_room_from_request() -> str:
     room = (request.args.get("sala", "") or request.args.get("room", "") or "").strip()
