@@ -169,6 +169,8 @@ def secret_game_static(filename: str):
         "ireverse.html", "ireverse-core.js", "ireverse-app.js",
         # Desafio dos Palitos 2: cliente e servidor precisam andar juntos.
         "palitinho.html", "palitinho.js",
+        # Ilha dos Reinos: cliente e servidor também andam juntos.
+        "ilha.html", "ilha.js",
     }:
         # A chamada muda rapidamente e uma versao antiga pode remover TURN,
         # chat ou permissoes. Nunca deixe o navegador reutilizar estes dois

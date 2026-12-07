@@ -150,6 +150,16 @@
     }
     .card--palitinho:hover { border-color: rgba(250,204,21,.45); }
 
+    /* Card 1c – Ilha dos Reinos */
+    .card--ilha {
+      --card-glow: radial-gradient(ellipse at 20% 0%, rgba(212,162,76,.15) 0%, transparent 65%);
+      --tag-bg: rgba(212,162,76,.15);
+      --tag-color: #e9c46a;
+      --btn-bg: linear-gradient(135deg,#d4a24c,#0e7490);
+      --btn-shadow: rgba(212,162,76,.3);
+    }
+    .card--ilha:hover { border-color: rgba(212,162,76,.45); }
+
     /* Card 2 – Prática Musical */
     .card--music {
       --card-glow: radial-gradient(ellipse at 20% 0%, rgba(245,158,11,.12) 0%, transparent 65%);
@@ -360,6 +370,24 @@
           <span class="card-chip">👥 Jogadores ilimitados</span>
           <span class="card-chip">🌐 Online</span>
           <span class="card-chip">🎲 Palpite</span>
+        </div>
+        <span class="card-btn">Criar sala →</span>
+      </a>
+
+      <!-- Jogo 1c: Ilha dos Reinos (territórios, turnos simultâneos) -->
+      <a class="card card--ilha" href="/surpresa/ilha.html">
+        <span class="ribbon">NOVO</span>
+        <span class="card-icon">🏰</span>
+        <span class="card-tag">Estratégia · Online</span>
+        <div class="card-title">Ilha dos Reinos</div>
+        <p class="card-desc">
+          Cada reino começa num canto sorteado da ilha. Produza ouro, saber, saúde e soldados,
+          conquiste territórios por terra e por mar e sobreviva à peste. Todos decidem ao mesmo tempo!
+        </p>
+        <div class="card-meta">
+          <span class="card-chip">👥 2 a 6 reinos</span>
+          <span class="card-chip">🤖 Robôs</span>
+          <span class="card-chip">🗺️ Territórios</span>
         </div>
         <span class="card-btn">Criar sala →</span>
       </a>

@@ -1,0 +1,856 @@
+"""Ilha dos Reinos: disputa de territórios numa ilha, online via Socket.IO.
+
+Regras da primeira versão, a partir dos esboços:
+
+- o tabuleiro é uma ilha de territórios hexagonais cercada por poucas zonas
+  de mar; cada jogador começa num território sorteado;
+- cada território produz um recurso por turno: ouro (o dinheiro, que compra
+  todos os outros), saber (inteligência), saúde ou soldados; o Castelo da
+  Coroa, no centro, é o melhor recurso e produz um pouco de tudo;
+- todo turno o reino perde vida (fome, frio). A saúde guardada é gasta para
+  evitar essa perda, e o hospital protege nos turnos de peste;
+- soldados conquistam territórios vizinhos, neutros ou de outros jogadores.
+  Quem domina uma zona de mar pode atacar qualquer costa banhada por ela;
+- todos decidem ao mesmo tempo, sem ver a decisão dos outros. A exceção é o
+  saber: gastando 1, você espia um jogador e vê a ordem dele assim que ele a
+  confirmar, antes de confirmar a sua.
+
+Namespace próprio (``/ilha``), separado do Nim, do palitinho e da Sala a
+Dois, para que um jogo nunca interfira no outro. As ordens ficam só no
+servidor; cada jogador recebe um estado próprio.
+"""
+
+from __future__ import annotations
+
+import math
+import random
+import secrets
+import threading
+import time
+from typing import Dict
+
+from flask import request
+from flask_socketio import emit, join_room, leave_room
+
+ILHA_NAMESPACE = "/ilha"
+TAMANHO_MAXIMO_NOME = 24
+MAXIMO_JOGADORES = 6
+SALA_ABANDONADA_SEGUNDOS = 2 * 60 * 60
+
+FASE_LOBBY = "lobby"
+FASE_ORDENS = "ordens"
+FASE_FIM = "fim"
+
+RECURSOS = ("ouro", "saber", "saude", "soldados")
+RECURSOS_INICIAIS = {"ouro": 3, "saber": 1, "saude": 2, "soldados": 3}
+VIDA_INICIAL = 10
+TURNOS_MAXIMOS = 20
+PERDA_POR_TURNO = 1
+PESTE_A_CADA = 5
+PERDA_NA_PESTE = 3
+HOSPITAL_PROTEGE = 2
+MURALHA = 1
+CUSTO_ESPIAR = 1
+# Preço em ouro de cada compra.
+PRECOS = {"soldados": 2, "saude": 2, "saber": 3, "hospital": 6}
+MAXIMO_COMPRA = 50
+CORES = ("#ef4444", "#3b82f6", "#22c55e", "#eab308", "#a855f7", "#f97316")
+
+# ------------------------------------------------------------------ mapa
+
+_DIRECOES = ((1, 0), (1, -1), (0, -1), (-1, 0), (-1, 1), (0, 1))
+_NOMES_TERRA = (
+    "Castelo da Coroa",
+    "Vale do Trigo", "Forte da Ponte", "Fonte Clara", "Mina Velha", "Mosteiro", "Quartel do Rei",
+    "Porto do Norte", "Bosque Alto", "Pedreira", "Ermida", "Vila do Moinho", "Torre do Vigia",
+    "Baía Funda", "Colinas", "Pântano", "Abadia", "Charneca", "Penhasco",
+)
+_ANEL_1 = ("ouro", "soldados", "saude", "ouro", "saber", "soldados")
+_ANEL_2 = ("ouro", "saude", "soldados", "saber")
+MARES = (
+    ("N", "Mar do Norte"),
+    ("L", "Mar do Leste"),
+    ("S", "Mar do Sul"),
+    ("O", "Mar do Oeste"),
+)
+
+
+def _anel(q: int, r: int) -> int:
+    return max(abs(q), abs(r), abs(q + r))
+
+
+def _gerar_mapa() -> dict:
+    hexes = [
+        (q, r)
+        for r in range(-2, 3)
+        for q in range(-2, 3)
+        if _anel(q, r) <= 2
+    ]
+    # Centro primeiro, depois o anel 1 e o anel 2, cada anel em volta.
+    def ordem(pos):
+        q, r = pos
+        x = math.sqrt(3) * (q + r / 2)
+        y = 1.5 * r
+        return (_anel(q, r), (math.degrees(math.atan2(y, x)) + 90) % 360)
+
+    hexes.sort(key=ordem)
+    mapa: dict = {}
+    por_pos = {}
+    cont = {1: 0, 2: 0}
+    for numero, (q, r) in enumerate(hexes, start=1):
+        tid = str(numero)
+        anel = _anel(q, r)
+        if anel == 0:
+            producao = {"ouro": 2, "saber": 1, "saude": 1, "soldados": 1}
+            defesa = 6
+        elif anel == 1:
+            producao = {_ANEL_1[cont[1] % len(_ANEL_1)]: 2}
+            defesa = 3
+        else:
+            producao = {_ANEL_2[cont[2] % len(_ANEL_2)]: 1}
+            defesa = 1
+        if anel:
+            cont[anel] += 1
+        mapa[tid] = {
+            "id": tid,
+            "nome": _NOMES_TERRA[numero - 1],
+            "tipo": "terra",
+            "q": q,
+            "r": r,
+            "producao": producao,
+            "defesa": defesa,
+            "vizinhos": [],
+            "mar": None,
+        }
+        por_pos[(q, r)] = tid
+
+    for (q, r), tid in por_pos.items():
+        for dq, dr in _DIRECOES:
+            viz = por_pos.get((q + dq, r + dr))
+            if viz:
+                mapa[tid]["vizinhos"].append(viz)
+
+    for mid, nome in MARES:
+        mapa[mid] = {
+            "id": mid, "nome": nome, "tipo": "mar", "producao": {"ouro": 1},
+            "defesa": 2, "vizinhos": [], "mar": None,
+        }
+    # Cada costa (anel 2) é banhada pelo mar do seu quadrante.
+    for tid, t in list(mapa.items()):
+        if t["tipo"] != "terra" or _anel(t["q"], t["r"]) != 2:
+            continue
+        x = math.sqrt(3) * (t["q"] + t["r"] / 2)
+        y = 1.5 * t["r"]
+        angulo = math.degrees(math.atan2(y, x))  # y para baixo na tela
+        if -135 < angulo <= -45:
+            mid = "N"
+        elif -45 < angulo <= 45:
+            mid = "L"
+        elif 45 < angulo <= 135:
+            mid = "S"
+        else:
+            mid = "O"
+        t["mar"] = mid
+        t["vizinhos"].append(mid)
+        mapa[mid]["vizinhos"].append(tid)
+    # Os mares se ligam em volta da ilha.
+    for a, b in (("N", "L"), ("L", "S"), ("S", "O"), ("O", "N")):
+        mapa[a]["vizinhos"].append(b)
+        mapa[b]["vizinhos"].append(a)
+    return mapa
+
+
+MAPA = _gerar_mapa()
+COROA = "1"
+
+# ---------------------------------------------------------------- estado
+
+_trava = threading.RLock()
+ilha_salas: Dict[str, dict] = {}
+ilha_sessoes: Dict[str, tuple[str, str]] = {}
+
+
+def _nova_sala(codigo: str) -> dict:
+    return {
+        "codigo": codigo,
+        "fase": FASE_LOBBY,
+        "jogadores": {},
+        "proximo_id": 1,
+        "proximo_bot": 1,
+        "na_partida": [],
+        "turno": 0,
+        "dono": {},
+        "defesa_neutra": {},
+        "ordens": {},
+        "espioes": {},
+        "relatorio": None,
+        "vencedor": None,
+        "placar": None,
+        "aviso": None,
+        "rng": random.Random(),
+        "atualizado_em": time.time(),
+    }
+
+
+def _sanitizar_sala(valor) -> str:
+    texto = str(valor or "").strip()
+    limpo = "".join(ch for ch in texto if ch.isalnum() or ch in {"_", "-"})
+    return limpo[:32].upper() or "ILHA"
+
+
+def _sanitizar_token(valor) -> str:
+    texto = str(valor or "").strip()
+    limpo = "".join(ch for ch in texto if ch.isalnum() or ch in {"_", "-"})
+    return limpo[:64]
+
+
+def _sanitizar_nome(valor, padrao: str) -> str:
+    nome = " ".join(str(valor or "").split())[:TAMANHO_MAXIMO_NOME]
+    return nome or padrao
+
+
+def _inteiro(valor) -> int | None:
+    if isinstance(valor, bool):
+        return None
+    try:
+        numero = int(valor)
+    except (TypeError, ValueError):
+        return None
+    if isinstance(valor, float) and valor != numero:
+        return None
+    return numero
+
+
+def _online(jogador: dict) -> bool:
+    return jogador.get("bot") or bool(jogador["sids"])
+
+
+def _anfitriao(sala: dict) -> str | None:
+    for token, jogador in sala["jogadores"].items():
+        if not jogador.get("bot") and jogador["sids"]:
+            return token
+    return None
+
+
+def _vivos(sala: dict) -> list[str]:
+    return [t for t in sala["na_partida"] if sala["jogadores"][t]["vivo"]]
+
+
+def _territorios_de(sala: dict, token: str) -> list[str]:
+    return [tid for tid, dono in sala["dono"].items() if dono == token]
+
+
+def alvos_possiveis(sala: dict, token: str) -> list[str]:
+    """Territórios que o jogador pode atacar a partir do que domina hoje."""
+    meus = set(_territorios_de(sala, token))
+    alvos = set()
+    for tid in meus:
+        t = MAPA[tid]
+        for viz in t["vizinhos"]:
+            alvos.add(viz)
+        if t["tipo"] == "mar":
+            # Do mar dá para desembarcar em qualquer costa banhada por ele.
+            alvos.update(v for v in t["vizinhos"] if MAPA[v]["tipo"] == "terra")
+    return sorted(alvos - meus, key=lambda x: (not x.isdigit(), int(x) if x.isdigit() else 0, x))
+
+
+def _defesa_de(sala: dict, tid: str) -> int:
+    dono = sala["dono"].get(tid)
+    if dono is None:
+        return sala["defesa_neutra"].get(tid, MAPA[tid]["defesa"])
+    return sala["jogadores"][dono]["recursos"]["soldados"] + MURALHA
+
+
+def _perda_do_turno(turno: int, hospital: bool) -> int:
+    if turno % PESTE_A_CADA == 0:
+        return max(0, PERDA_NA_PESTE - (HOSPITAL_PROTEGE if hospital else 0))
+    return PERDA_POR_TURNO
+
+
+def _sortear_inicios(sala: dict, quantidade: int) -> list[str]:
+    rng = sala["rng"]
+    candidatos = [tid for tid, t in MAPA.items() if t["tipo"] == "terra" and tid != COROA]
+    melhor = None
+    for _ in range(200):
+        escolha = rng.sample(candidatos, quantidade)
+        encostados = sum(
+            1
+            for i, a in enumerate(escolha)
+            for b in escolha[i + 1:]
+            if b in MAPA[a]["vizinhos"]
+        )
+        if melhor is None or encostados < melhor[0]:
+            melhor = (encostados, escolha)
+        if encostados == 0:
+            break
+    return melhor[1]
+
+
+# ---------------------------------------------------------------- ordens
+
+
+def validar_ordem(sala: dict, token: str, dados) -> tuple[dict | None, str | None]:
+    if not isinstance(dados, dict):
+        return None, "Ordem inválida."
+    jogador = sala["jogadores"][token]
+    recursos = jogador["recursos"]
+    compras_brutas = dados.get("compras") or {}
+    if not isinstance(compras_brutas, dict):
+        return None, "Compras inválidas."
+    compras = {}
+    custo = 0
+    for item in ("soldados", "saude", "saber", "hospital"):
+        qtd = _inteiro(compras_brutas.get(item, 0))
+        if qtd is None or qtd < 0 or qtd > MAXIMO_COMPRA:
+            return None, "Quantidade de compra inválida."
+        if item == "hospital":
+            if qtd > 1:
+                return None, "Só dá para ter um hospital."
+            if qtd and jogador["hospital"]:
+                return None, "Você já tem um hospital."
+        if qtd:
+            compras[item] = qtd
+            custo += qtd * PRECOS[item]
+    if custo > recursos["ouro"]:
+        return None, f"Ouro insuficiente: as compras custam {custo} e você tem {recursos['ouro']}."
+
+    ataque = None
+    ataque_bruto = dados.get("ataque")
+    if ataque_bruto:
+        if not isinstance(ataque_bruto, dict):
+            return None, "Ataque inválido."
+        alvo = str(ataque_bruto.get("alvo") or "")
+        n = _inteiro(ataque_bruto.get("soldados"))
+        if alvo not in alvos_possiveis(sala, token):
+            return None, "Esse território não é vizinho de nenhum dos seus."
+        disponiveis = recursos["soldados"] + compras.get("soldados", 0)
+        if n is None or not 1 <= n <= disponiveis:
+            return None, f"Envie de 1 a {disponiveis} soldados."
+        ataque = {"alvo": alvo, "soldados": n}
+    return {"compras": compras, "ataque": ataque}, None
+
+
+def ordem_do_robo(sala: dict, token: str) -> dict:
+    jogador = sala["jogadores"][token]
+    ouro = jogador["recursos"]["ouro"]
+    compras = {}
+    if jogador["recursos"]["saude"] < 2 and ouro >= PRECOS["saude"]:
+        compras["saude"] = 1
+        ouro -= PRECOS["saude"]
+    if not jogador["hospital"] and ouro >= PRECOS["hospital"] + 2 and sala["turno"] >= 3:
+        compras["hospital"] = 1
+        ouro -= PRECOS["hospital"]
+    if ouro >= PRECOS["soldados"]:
+        compras["soldados"] = ouro // PRECOS["soldados"]
+    soldados = jogador["recursos"]["soldados"] + compras.get("soldados", 0)
+    ataque = None
+    opcoes = []
+    for alvo in alvos_possiveis(sala, token):
+        defesa = _defesa_de(sala, alvo)
+        if soldados > defesa:
+            valor = sum(MAPA[alvo]["producao"].values())
+            opcoes.append((defesa - valor, alvo, defesa))
+    if opcoes:
+        opcoes.sort()
+        _, alvo, defesa = opcoes[0]
+        ataque = {"alvo": alvo, "soldados": min(soldados, defesa + 2)}
+    return {"compras": compras, "ataque": ataque}
+
+
+# -------------------------------------------------------------- resolução
+
+
+def _eliminar(sala: dict, token: str, motivo: str, eventos: list) -> None:
+    jogador = sala["jogadores"][token]
+    if not jogador["vivo"]:
+        return
+    jogador["vivo"] = False
+    for tid in _territorios_de(sala, token):
+        sala["dono"][tid] = None
+        sala["defesa_neutra"][tid] = 1
+    eventos.append(f"☠️ {jogador['nome']} {motivo}.")
+
+
+def _pontos(sala: dict, token: str) -> int:
+    jogador = sala["jogadores"][token]
+    terrs = _territorios_de(sala, token)
+    return len(terrs) * 3 + (5 if COROA in terrs else 0) + max(0, jogador["vida"])
+
+
+def resolver_turno(sala: dict) -> None:
+    jogadores = sala["jogadores"]
+    vivos = _vivos(sala)
+    eventos: list[str] = []
+    batalhas: list[dict] = []
+    turno = sala["turno"]
+
+    # 1. Compras.
+    for t in vivos:
+        ordem = sala["ordens"].get(t) or {"compras": {}, "ataque": None}
+        rec = jogadores[t]["recursos"]
+        for item, qtd in ordem["compras"].items():
+            rec["ouro"] -= qtd * PRECOS[item]
+            if item == "hospital":
+                jogadores[t]["hospital"] = True
+                eventos.append(f"🏥 {jogadores[t]['nome']} construiu um hospital.")
+            else:
+                rec[item] += qtd
+
+    # 2. Ataques: os soldados saem de casa ao mesmo tempo; quem fica defende.
+    ataques = []
+    for t in vivos:
+        ordem = sala["ordens"].get(t)
+        if ordem and ordem["ataque"]:
+            n = min(ordem["ataque"]["soldados"], jogadores[t]["recursos"]["soldados"])
+            if n > 0:
+                jogadores[t]["recursos"]["soldados"] -= n
+                ataques.append({"token": t, "alvo": ordem["ataque"]["alvo"], "n": n, "desempate": sala["rng"].random()})
+    ataques.sort(key=lambda a: (-a["n"], a["desempate"]))
+    for a in ataques:
+        t, alvo, n = a["token"], a["alvo"], a["n"]
+        atacante = jogadores[t]
+        nome_alvo = MAPA[alvo]["nome"]
+        dono = sala["dono"].get(alvo)
+        if dono == t:
+            atacante["recursos"]["soldados"] += n
+            continue
+        if dono is None:
+            defesa = sala["defesa_neutra"].get(alvo, MAPA[alvo]["defesa"])
+            if n > defesa:
+                sala["dono"][alvo] = t
+                atacante["recursos"]["soldados"] += n - defesa
+                resultado = "conquistou"
+                eventos.append(f"⚔️ {atacante['nome']} conquistou {nome_alvo} ({n} contra {defesa}).")
+            else:
+                resultado = "falhou"
+                eventos.append(f"🛡️ {nome_alvo} resistiu a {atacante['nome']} ({n} contra {defesa}).")
+            batalhas.append({"atacante": atacante["id"], "defensor": None, "alvo": alvo, "enviados": n, "defesa": defesa, "resultado": resultado})
+            continue
+        defensor = jogadores[dono]
+        guarnicao = defensor["recursos"]["soldados"]
+        defesa = guarnicao + MURALHA
+        if n > defesa:
+            sala["dono"][alvo] = t
+            defensor["recursos"]["soldados"] = 0
+            atacante["recursos"]["soldados"] += n - defesa
+            resultado = "conquistou"
+            eventos.append(f"⚔️ {atacante['nome']} tomou {nome_alvo} de {defensor['nome']} ({n} contra {defesa}).")
+        else:
+            defensor["recursos"]["soldados"] = max(0, guarnicao - n // 2)
+            resultado = "falhou"
+            eventos.append(f"🛡️ {defensor['nome']} defendeu {nome_alvo} de {atacante['nome']} ({n} contra {defesa}).")
+        batalhas.append({"atacante": atacante["id"], "defensor": defensor["id"], "alvo": alvo, "enviados": n, "defesa": defesa, "resultado": resultado})
+
+    for t in vivos:
+        if not _territorios_de(sala, t):
+            _eliminar(sala, t, "perdeu todos os territórios", eventos)
+
+    # 3. Produção.
+    for tid, dono in sala["dono"].items():
+        if dono and jogadores[dono]["vivo"]:
+            for rec, qtd in MAPA[tid]["producao"].items():
+                jogadores[dono]["recursos"][rec] += qtd
+
+    # 4. Perda de vida: a saúde guardada é gasta primeiro.
+    peste = turno % PESTE_A_CADA == 0
+    if peste:
+        eventos.append("🦠 Peste na ilha! Todos perdem mais vida neste turno.")
+    for t in _vivos(sala):
+        j = jogadores[t]
+        perda = _perda_do_turno(turno, j["hospital"])
+        usa = min(j["recursos"]["saude"], perda)
+        j["recursos"]["saude"] -= usa
+        j["vida"] -= perda - usa
+        if j["vida"] <= 0:
+            j["vida"] = 0
+            _eliminar(sala, t, "ficou sem vida", eventos)
+
+    sala["relatorio"] = {"turno": turno, "eventos": eventos, "batalhas": batalhas, "peste": peste}
+    sala["ordens"] = {}
+    sala["espioes"] = {}
+
+    vivos = _vivos(sala)
+    if len(vivos) <= 1 or turno >= TURNOS_MAXIMOS:
+        _encerrar(sala, vivos)
+        return
+    sala["turno"] += 1
+    _ordens_dos_robos(sala)
+
+
+def _encerrar(sala: dict, vivos: list[str]) -> None:
+    jogadores = sala["jogadores"]
+    sala["fase"] = FASE_FIM
+    placar = sorted(
+        (
+            {"id": jogadores[t]["id"], "nome": jogadores[t]["nome"], "pontos": _pontos(sala, t) if jogadores[t]["vivo"] else 0,
+             "territorios": len(_territorios_de(sala, t)), "vida": jogadores[t]["vida"], "vivo": jogadores[t]["vivo"]}
+            for t in sala["na_partida"]
+        ),
+        key=lambda p: (-p["pontos"], -p["vida"]),
+    )
+    sala["placar"] = placar
+    sala["vencedor"] = placar[0]["id"] if placar and placar[0]["vivo"] else None
+
+
+def _ordens_dos_robos(sala: dict) -> None:
+    for t in _vivos(sala):
+        if sala["jogadores"][t].get("bot") and t not in sala["ordens"]:
+            sala["ordens"][t] = ordem_do_robo(sala, t)
+    _resolver_se_pronto(sala)
+
+
+def _resolver_se_pronto(sala: dict) -> None:
+    if sala["fase"] == FASE_ORDENS and all(t in sala["ordens"] for t in _vivos(sala)):
+        resolver_turno(sala)
+
+
+def iniciar_partida(sala: dict, participantes: list[str]) -> None:
+    jogadores = sala["jogadores"]
+    sala["na_partida"] = list(participantes)
+    sala["dono"] = {tid: None for tid in MAPA}
+    sala["defesa_neutra"] = {tid: t["defesa"] for tid, t in MAPA.items()}
+    for i, t in enumerate(participantes):
+        j = jogadores[t]
+        j["recursos"] = dict(RECURSOS_INICIAIS)
+        j["vida"] = VIDA_INICIAL
+        j["hospital"] = False
+        j["vivo"] = True
+        j["cor"] = CORES[i % len(CORES)]
+    for t, tid in zip(participantes, _sortear_inicios(sala, len(participantes))):
+        sala["dono"][tid] = t
+        jogadores[t]["inicio"] = tid
+    sala["fase"] = FASE_ORDENS
+    sala["turno"] = 1
+    sala["ordens"] = {}
+    sala["espioes"] = {}
+    sala["relatorio"] = None
+    sala["vencedor"] = None
+    sala["placar"] = None
+    sala["aviso"] = None
+    _ordens_dos_robos(sala)
+
+
+def _tirar_da_partida(sala: dict, token: str) -> None:
+    if token not in sala["na_partida"]:
+        return
+    eventos: list[str] = []
+    _eliminar(sala, token, "saiu da partida", eventos)
+    sala["ordens"].pop(token, None)
+    if sala["fase"] == FASE_ORDENS:
+        vivos = _vivos(sala)
+        humanos = [t for t in vivos if not sala["jogadores"][t].get("bot")]
+        if len(vivos) <= 1 or not humanos:
+            _encerrar(sala, vivos)
+            return
+        _resolver_se_pronto(sala)
+
+
+# ------------------------------------------------------------ transmissão
+
+
+def _ordem_publica(sala: dict, ordem: dict | None) -> dict | None:
+    if not ordem:
+        return None
+    ataque = ordem["ataque"]
+    return {
+        "compras": ordem["compras"],
+        "ataque": {"alvo": ataque["alvo"], "nome_alvo": MAPA[ataque["alvo"]]["nome"], "soldados": ataque["soldados"]} if ataque else None,
+    }
+
+
+def _estado_para(sala: dict, token: str) -> dict:
+    jogadores = sala["jogadores"]
+    eu = jogadores.get(token)
+    anfitriao = _anfitriao(sala)
+    ids = {t: j["id"] for t, j in jogadores.items()}
+    em_jogo = sala["fase"] != FASE_LOBBY
+    lista = []
+    for t, j in jogadores.items():
+        na_partida = t in sala["na_partida"] and em_jogo
+        lista.append({
+            "id": j["id"],
+            "nome": j["nome"],
+            "bot": bool(j.get("bot")),
+            "online": _online(j),
+            "anfitriao": t == anfitriao,
+            "na_partida": na_partida,
+            "cor": j.get("cor") if na_partida else None,
+            "vivo": j.get("vivo") if na_partida else None,
+            "vida": j.get("vida") if na_partida else None,
+            "recursos": j.get("recursos") if na_partida else None,
+            "hospital": j.get("hospital") if na_partida else None,
+            "territorios": len(_territorios_de(sala, t)) if na_partida else 0,
+            "pronto": t in sala["ordens"],
+        })
+    mapa = []
+    if em_jogo:
+        for tid, t in MAPA.items():
+            dono = sala["dono"].get(tid)
+            mapa.append({
+                "id": tid,
+                "dono": ids.get(dono) if dono else None,
+                "defesa": sala["defesa_neutra"].get(tid, t["defesa"]) if dono is None else None,
+            })
+    espionados = []
+    for alvo in sorted(sala["espioes"].get(token, ()), key=lambda x: ids.get(x, 0)):
+        if alvo in jogadores:
+            espionados.append({
+                "id": ids[alvo],
+                "nome": jogadores[alvo]["nome"],
+                "ordem": _ordem_publica(sala, sala["ordens"].get(alvo)),
+            })
+    no_jogo = token in sala["na_partida"] and em_jogo and bool(eu and eu.get("vivo"))
+    return {
+        "sala": sala["codigo"],
+        "fase": sala["fase"],
+        "turno": sala["turno"],
+        "turnos_maximos": TURNOS_MAXIMOS,
+        "peste_neste_turno": sala["turno"] % PESTE_A_CADA == 0,
+        "meu_id": eu["id"] if eu else None,
+        "sou_anfitriao": token == anfitriao,
+        "no_jogo": no_jogo,
+        "minha_ordem": _ordem_publica(sala, sala["ordens"].get(token)),
+        "meus_alvos": alvos_possiveis(sala, token) if no_jogo else [],
+        "espionados": espionados,
+        "jogadores": lista,
+        "mapa": mapa,
+        "relatorio": sala["relatorio"],
+        "vencedor": sala["vencedor"],
+        "placar": sala["placar"],
+        "aviso": sala["aviso"],
+        "maximo_jogadores": MAXIMO_JOGADORES,
+    }
+
+
+def mapa_publico() -> list[dict]:
+    return [
+        {k: t[k] for k in ("id", "nome", "tipo", "producao", "defesa", "vizinhos", "mar")}
+        | ({"q": t["q"], "r": t["r"]} if t["tipo"] == "terra" else {})
+        for t in MAPA.values()
+    ]
+
+
+def _transmitir(codigo: str) -> None:
+    sala = ilha_salas.get(codigo)
+    if not sala:
+        return
+    sala["atualizado_em"] = time.time()
+    for token, jogador in sala["jogadores"].items():
+        if jogador.get("bot"):
+            continue
+        estado = _estado_para(sala, token)
+        for sid in list(jogador["sids"]):
+            emit("estado", estado, to=sid, namespace=ILHA_NAMESPACE)
+
+
+def _erro(mensagem: str) -> None:
+    emit("erro", {"mensagem": mensagem})
+
+
+def _limpar_salas_abandonadas(agora: float) -> None:
+    for codigo, sala in list(ilha_salas.items()):
+        vazia = not any(j["sids"] for j in sala["jogadores"].values())
+        if vazia and agora - sala["atualizado_em"] > SALA_ABANDONADA_SEGUNDOS:
+            ilha_salas.pop(codigo, None)
+
+
+def _sessao_atual():
+    sessao = ilha_sessoes.get(request.sid)
+    if not sessao:
+        return None
+    codigo, token = sessao
+    sala = ilha_salas.get(codigo)
+    if not sala or token not in sala["jogadores"]:
+        return None
+    return sala, token, sala["jogadores"][token]
+
+
+# ---------------------------------------------------------------- handlers
+
+
+def ilha_connect():
+    codigo = _sanitizar_sala(request.args.get("sala"))
+    token = _sanitizar_token(request.args.get("jogador")) or secrets.token_hex(12)
+    with _trava:
+        _limpar_salas_abandonadas(time.time())
+        sala = ilha_salas.get(codigo)
+        if sala is None:
+            sala = ilha_salas[codigo] = _nova_sala(codigo)
+        jogador = sala["jogadores"].get(token)
+        if jogador is None:
+            numero = sala["proximo_id"]
+            sala["proximo_id"] += 1
+            jogador = sala["jogadores"][token] = {
+                "id": numero,
+                "nome": _sanitizar_nome(request.args.get("nome"), f"Reino {numero}"),
+                "sids": set(),
+                "vivo": False,
+            }
+        jogador["sids"].add(request.sid)
+        ilha_sessoes[request.sid] = (codigo, token)
+        join_room(codigo)
+        emit("mapa", {"territorios": mapa_publico()})
+        _transmitir(codigo)
+
+
+def ilha_disconnect():
+    with _trava:
+        sessao = ilha_sessoes.pop(request.sid, None)
+        if not sessao:
+            return
+        codigo, token = sessao
+        leave_room(codigo)
+        sala = ilha_salas.get(codigo)
+        if not sala or token not in sala["jogadores"]:
+            return
+        jogador = sala["jogadores"][token]
+        jogador["sids"].discard(request.sid)
+        if not jogador["sids"] and token not in sala["na_partida"]:
+            sala["jogadores"].pop(token, None)
+        if not any(j["sids"] for j in sala["jogadores"].values()):
+            # Sem humanos conectados, os robôs não ficam ocupando a sala.
+            for t in [t for t, j in sala["jogadores"].items() if j.get("bot") and t not in sala["na_partida"]]:
+                sala["jogadores"].pop(t, None)
+        _transmitir(codigo)
+
+
+def ilha_nome(data):
+    with _trava:
+        atual = _sessao_atual()
+        if not atual or not isinstance(data, dict):
+            return
+        sala, _token, jogador = atual
+        jogador["nome"] = _sanitizar_nome(data.get("nome"), jogador["nome"])
+        _transmitir(sala["codigo"])
+
+
+def ilha_robo(data=None):
+    """O anfitrião põe ou tira um robô da sala (para testar ou completar a mesa)."""
+    with _trava:
+        atual = _sessao_atual()
+        if not atual:
+            return
+        sala, token, _jogador = atual
+        if token != _anfitriao(sala):
+            return _erro("Só o anfitrião mexe nos robôs.")
+        if sala["fase"] == FASE_ORDENS:
+            return _erro("Espere a partida acabar para mexer nos robôs.")
+        acao = (data or {}).get("acao") if isinstance(data, dict) else None
+        if acao == "tirar":
+            robos = [t for t, j in sala["jogadores"].items() if j.get("bot")]
+            if robos:
+                sala["jogadores"].pop(robos[-1], None)
+                if robos[-1] in sala["na_partida"]:
+                    sala["na_partida"].remove(robos[-1])
+        else:
+            if len(sala["jogadores"]) >= MAXIMO_JOGADORES:
+                return _erro(f"A ilha comporta no máximo {MAXIMO_JOGADORES} reinos.")
+            n = sala["proximo_bot"]
+            sala["proximo_bot"] += 1
+            numero = sala["proximo_id"]
+            sala["proximo_id"] += 1
+            sala["jogadores"][f"bot-{n}"] = {
+                "id": numero, "nome": f"Robô {n}", "sids": set(), "bot": True, "vivo": False,
+            }
+        _transmitir(sala["codigo"])
+
+
+def ilha_iniciar(_data=None):
+    with _trava:
+        atual = _sessao_atual()
+        if not atual:
+            return
+        sala, token, _jogador = atual
+        if sala["fase"] == FASE_ORDENS:
+            return _erro("Já há uma partida em andamento.")
+        if token != _anfitriao(sala):
+            return _erro("Só o anfitrião começa a partida.")
+        for t, j in list(sala["jogadores"].items()):
+            if not _online(j):
+                sala["jogadores"].pop(t, None)
+        participantes = list(sala["jogadores"].keys())[:MAXIMO_JOGADORES]
+        if len(participantes) < 2:
+            return _erro("São necessários pelo menos dois reinos (chame alguém ou ponha um robô).")
+        iniciar_partida(sala, participantes)
+        _transmitir(sala["codigo"])
+
+
+def ilha_ordem(data):
+    with _trava:
+        atual = _sessao_atual()
+        if not atual:
+            return
+        sala, token, jogador = atual
+        if sala["fase"] != FASE_ORDENS or token not in _vivos(sala):
+            return _erro("Agora não é hora de dar ordens.")
+        if token in sala["ordens"]:
+            return _erro("Sua ordem deste turno já foi confirmada.")
+        ordem, erro = validar_ordem(sala, token, data)
+        if erro:
+            return _erro(erro)
+        sala["ordens"][token] = ordem
+        _resolver_se_pronto(sala)
+        _transmitir(sala["codigo"])
+
+
+def ilha_espiar(data):
+    with _trava:
+        atual = _sessao_atual()
+        if not atual or not isinstance(data, dict):
+            return
+        sala, token, jogador = atual
+        if sala["fase"] != FASE_ORDENS or token not in _vivos(sala):
+            return _erro("Agora não é hora de espiar.")
+        if token in sala["ordens"]:
+            return _erro("Você já confirmou sua ordem; espiar não adianta mais.")
+        alvo_id = _inteiro(data.get("alvo"))
+        alvo = next((t for t in _vivos(sala) if sala["jogadores"][t]["id"] == alvo_id), None)
+        if alvo is None or alvo == token:
+            return _erro("Escolha outro reino para espiar.")
+        espiados = sala["espioes"].setdefault(token, set())
+        if alvo in espiados:
+            return _erro("Você já está espiando esse reino.")
+        if jogador["recursos"]["saber"] < CUSTO_ESPIAR:
+            return _erro("Você precisa de saber (inteligência) para espiar.")
+        jogador["recursos"]["saber"] -= CUSTO_ESPIAR
+        espiados.add(alvo)
+        _transmitir(sala["codigo"])
+
+
+def ilha_remover_ausentes(_data=None):
+    with _trava:
+        atual = _sessao_atual()
+        if not atual:
+            return
+        sala, token, _jogador = atual
+        if token != _anfitriao(sala):
+            return _erro("Só o anfitrião pode tirar reinos ausentes.")
+        ausentes = [t for t in sala["na_partida"] if not _online(sala["jogadores"][t])]
+        for t in ausentes:
+            _tirar_da_partida(sala, t)
+            sala["jogadores"].pop(t, None)
+            sala["na_partida"].remove(t)
+        _transmitir(sala["codigo"])
+
+
+def ilha_sair(_data=None):
+    with _trava:
+        atual = _sessao_atual()
+        if not atual:
+            return
+        sala, token, _jogador = atual
+        _tirar_da_partida(sala, token)
+        _transmitir(sala["codigo"])
+
+
+def registrar_handlers_ilha(socketio) -> None:
+    ns = ILHA_NAMESPACE
+    socketio.on("connect", namespace=ns)(ilha_connect)
+    socketio.on("disconnect", namespace=ns)(ilha_disconnect)
+    socketio.on("nome", namespace=ns)(ilha_nome)
+    socketio.on("robo", namespace=ns)(ilha_robo)
+    socketio.on("iniciar", namespace=ns)(ilha_iniciar)
+    socketio.on("ordem", namespace=ns)(ilha_ordem)
+    socketio.on("espiar", namespace=ns)(ilha_espiar)
+    socketio.on("remover_ausentes", namespace=ns)(ilha_remover_ausentes)
+    socketio.on("sair", namespace=ns)(ilha_sair)

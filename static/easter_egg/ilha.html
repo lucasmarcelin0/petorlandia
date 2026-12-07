@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PetOrlândia · Ilha dos Reinos</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --bg: #0f172a;
+      --surface: rgba(30,41,59,.8);
+      --surface-2: rgba(15,23,42,.6);
+      --border: rgba(148,163,184,.22);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #d4a24c;
+      --ok: #4ade80;
+      --danger: #f87171;
+    }
+    html, body { min-height: 100%; background: var(--bg); color: var(--text); font-family: 'Poppins', sans-serif; }
+    body {
+      background:
+        radial-gradient(ellipse at 15% 0%, rgba(212,162,76,.12) 0%, transparent 55%),
+        radial-gradient(ellipse at 90% 100%, rgba(14,165,233,.12) 0%, transparent 55%),
+        var(--bg);
+      min-height: 100vh;
+    }
+    .wrap { width: min(1100px, 100%); margin: 0 auto; padding: 16px 16px 40px; display: flex; flex-direction: column; gap: 14px; }
+    header { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .back-btn {
+      display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px;
+      background: var(--surface); color: rgba(226,232,240,.9); font-size: .82rem; font-weight: 600;
+      text-decoration: none; border: 1px solid var(--border);
+    }
+    h1 { flex: 1 1 auto; font-size: clamp(1.1rem, 4vw, 1.6rem); font-weight: 700; }
+    h1 small { display: block; font-size: .75rem; font-weight: 500; color: var(--muted); }
+    .panel {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 20px;
+      padding: 16px; backdrop-filter: blur(10px); box-shadow: 0 18px 48px rgba(15,23,42,.45);
+    }
+    .panel h2 { font-size: .95rem; font-weight: 600; margin-bottom: 10px; color: #e2e8f0; }
+    .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .invite code {
+      flex: 1 1 160px; min-width: 0; padding: 6px 10px; border-radius: 10px; background: var(--surface-2);
+      font-size: .8rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    label.small { font-size: .78rem; color: var(--muted); }
+    input[type=text], input[type=number] {
+      flex: 1 1 160px; min-width: 0; padding: 9px 12px; border-radius: 12px; border: 1px solid var(--border);
+      background: var(--surface-2); color: var(--text); font: inherit; font-size: 1rem;
+    }
+    input[type=number] { flex: 0 0 90px; }
+    input:focus { outline: 2px solid rgba(212,162,76,.6); outline-offset: 1px; }
+    button {
+      font: inherit; font-weight: 600; border: none; border-radius: 999px; cursor: pointer;
+      padding: 10px 18px; color: #fff; background: rgba(148,163,184,.18);
+      box-shadow: inset 0 0 0 1px rgba(148,163,184,.35);
+      transition: transform .15s, filter .15s;
+    }
+    button:hover:not(:disabled) { transform: translateY(-1px); filter: brightness(1.08); }
+    button:disabled { opacity: .45; cursor: not-allowed; }
+    .btn-primary { background: linear-gradient(135deg,#d4a24c,#b45309); color: #1c1306; box-shadow: 0 10px 24px rgba(212,162,76,.25); }
+    .btn-small { padding: 6px 12px; font-size: .8rem; }
+    .btn-danger { background: transparent; color: var(--danger); box-shadow: inset 0 0 0 1px rgba(248,113,113,.5); }
+    .status { font-size: 1.05rem; font-weight: 600; line-height: 1.4; }
+    .status small { display: block; font-size: .82rem; font-weight: 400; color: var(--muted); margin-top: 4px; }
+    .warn { color: #fde68a; font-size: .85rem; margin-top: 8px; }
+    .err { color: var(--danger); font-size: .85rem; min-height: 1.2em; margin-top: 8px; }
+    .hidden { display: none !important; }
+
+    .layout { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 14px; align-items: start; }
+    .side { display: flex; flex-direction: column; gap: 14px; }
+
+    /* Mapa */
+    .map-panel { padding: 10px; }
+    #mapa { width: 100%; height: auto; display: block; touch-action: manipulation; user-select: none; }
+    .terr { cursor: pointer; transition: filter .15s; }
+    .terr:hover { filter: brightness(1.15); }
+    .terr .hex { stroke: rgba(15,23,42,.85); stroke-width: 2; }
+    .terr.alvo .hex { stroke: #fde047; stroke-width: 3.5; stroke-dasharray: 6 4; }
+    .terr.selecionado .hex, .terr.selecionado .sea { stroke: #fff; stroke-width: 4; stroke-dasharray: none; }
+    .terr .sea { stroke: rgba(15,23,42,.6); stroke-width: 2; }
+    .terr.alvo .sea { stroke: #fde047; stroke-width: 3.5; stroke-dasharray: 8 5; }
+    .terr text { pointer-events: none; text-anchor: middle; dominant-baseline: central; }
+    .t-icon { font-size: 20px; }
+    .t-num { font-size: 10px; font-weight: 700; fill: rgba(15,23,42,.85); }
+    .t-def { font-size: 10px; font-weight: 600; fill: #0f172a; }
+    .t-sea { font-size: 13px; font-weight: 600; fill: rgba(226,232,240,.9); }
+    .legend { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: .75rem; color: var(--muted); padding: 6px 6px 0; }
+
+    .info { font-size: .86rem; line-height: 1.5; }
+    .info b { color: #fff; }
+
+    /* Recursos */
+    .res { display: grid; grid-template-columns: repeat(5, minmax(0,1fr)); gap: 6px; }
+    .res div { background: var(--surface-2); border-radius: 12px; padding: 6px 4px; text-align: center; font-size: .72rem; color: var(--muted); }
+    .res b { display: block; font-size: 1.05rem; color: #fff; }
+
+    .buy { display: grid; grid-template-columns: 1fr auto auto auto; gap: 6px 8px; align-items: center; font-size: .86rem; }
+    .buy .qty { min-width: 26px; text-align: center; font-weight: 700; }
+    .buy .price { font-size: .74rem; color: var(--muted); }
+    .total { margin-top: 8px; font-size: .85rem; color: var(--muted); }
+    .total b { color: #fff; }
+
+    .players { list-style: none; display: flex; flex-direction: column; gap: 8px; }
+    .player { padding: 9px 12px; border-radius: 14px; background: var(--surface-2); border: 1px solid transparent; font-size: .8rem; }
+    .player.me { border-color: rgba(212,162,76,.55); }
+    .player.dead { opacity: .5; }
+    .player .top { display: flex; align-items: center; gap: 8px; }
+    .swatch { width: 12px; height: 12px; border-radius: 4px; background: #64748b; flex: 0 0 auto; }
+    .pname { font-weight: 600; font-size: .9rem; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tag { font-size: .68rem; font-weight: 600; color: var(--muted); }
+    .pline { color: var(--muted); margin-top: 3px; }
+    .spy-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+    .spy-item { background: rgba(212,162,76,.1); box-shadow: inset 0 0 0 1px rgba(212,162,76,.4); border-radius: 12px; padding: 8px 10px; font-size: .82rem; }
+    .report { list-style: none; display: flex; flex-direction: column; gap: 4px; font-size: .84rem; }
+    .rules { font-size: .82rem; color: var(--muted); line-height: 1.6; padding-left: 18px; }
+    .winner { text-align: center; padding: 6px 0; }
+    .winner .big { font-size: 2.4rem; }
+    table.placar { width: 100%; border-collapse: collapse; font-size: .85rem; margin-top: 8px; }
+    table.placar th, table.placar td { padding: 5px 4px; text-align: left; border-bottom: 1px solid var(--border); }
+    table.placar th { font-size: .7rem; color: var(--muted); text-transform: uppercase; }
+
+    @media (max-width: 820px) {
+      .layout { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 480px) {
+      .wrap { padding: 12px 10px 32px; }
+      .panel { padding: 13px; border-radius: 18px; }
+      .map-panel { padding: 4px; }
+    }
+  </style>
+  <script src="/surpresa/socket.io.min.js"></script>
+  <script defer src="/surpresa/ilha.js?v=20261207a"></script>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <a class="back-btn" href="/surpresa" aria-label="Voltar ao Arcade">← Arcade</a>
+      <h1>Ilha dos Reinos <small>Conquiste territórios, sobreviva e prospere · 2 a 6 reinos</small></h1>
+    </header>
+
+    <section class="panel invite">
+      <h2>Convide a turma</h2>
+      <div class="row">
+        <code id="inviteLink">…</code>
+        <button type="button" class="btn-small" id="copyBtn">Copiar convite</button>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <label class="small" for="nameInput">Seu reino</label>
+        <input type="text" id="nameInput" maxlength="24" autocomplete="nickname" placeholder="Nome do seu reino">
+        <button type="button" class="btn-small" id="nameBtn">Salvar</button>
+      </div>
+    </section>
+
+    <section class="panel" aria-live="polite">
+      <div class="status" id="status">Conectando…</div>
+      <div class="warn hidden" id="notice"></div>
+      <div id="lobbyBox" class="hidden" style="margin-top:12px">
+        <div class="winner hidden" id="winnerBox">
+          <div class="big">👑</div>
+          <div class="status" id="winnerText"></div>
+          <table class="placar"><thead><tr><th>Reino</th><th>Pontos</th><th>Territórios</th><th>Vida</th></tr></thead><tbody id="placarRows"></tbody></table>
+        </div>
+        <div class="row" style="margin-top:10px">
+          <button type="button" class="btn-primary" id="startBtn">Começar partida</button>
+          <button type="button" class="btn-small" id="addBotBtn">+ Robô</button>
+          <button type="button" class="btn-small" id="delBotBtn">− Robô</button>
+        </div>
+      </div>
+      <div class="err" id="error" role="alert"></div>
+    </section>
+
+    <div class="layout">
+      <div class="side">
+        <section class="panel map-panel">
+          <svg id="mapa" viewBox="-250 -215 500 430" role="img" aria-label="Mapa da ilha"></svg>
+          <div class="legend">
+            <span>🪙 ouro</span><span>📜 saber</span><span>🌿 saúde</span><span>⚔️ soldados</span><span>👑 coroa (tudo)</span><span>🛡 defesa neutra</span><span style="color:#fde047">tracejado = dá para atacar</span>
+          </div>
+        </section>
+        <section class="panel hidden" id="infoBox">
+          <h2 id="infoTitle">Território</h2>
+          <div class="info" id="infoText"></div>
+          <div class="row hidden" id="attackRow" style="margin-top:10px">
+            <label class="small" for="attackN">Soldados</label>
+            <input type="number" id="attackN" min="1" value="1">
+            <button type="button" class="btn-small btn-primary" id="attackBtn">Atacar este</button>
+          </div>
+        </section>
+      </div>
+
+      <div class="side">
+        <section class="panel hidden" id="meBox">
+          <h2>Seu reino</h2>
+          <div class="res" id="myRes"></div>
+        </section>
+
+        <section class="panel hidden" id="orderBox">
+          <h2>Ordens do turno</h2>
+          <div class="buy" id="buyGrid"></div>
+          <div class="total" id="buyTotal"></div>
+          <div class="info" id="attackSummary" style="margin-top:10px"></div>
+          <div class="row" style="margin-top:12px">
+            <button type="button" class="btn-primary" id="confirmBtn">Confirmar ordem</button>
+            <button type="button" class="btn-small hidden" id="clearAttackBtn">Não atacar</button>
+          </div>
+          <div class="info hidden" id="lockedText" style="margin-top:10px"></div>
+        </section>
+
+        <section class="panel hidden" id="spyBox">
+          <h2>📜 Espionagem</h2>
+          <div class="info" style="color:var(--muted)">Gaste 1 de saber para ver a ordem de outro reino assim que ele confirmar, antes de confirmar a sua.</div>
+          <div class="row" id="spyButtons" style="margin-top:8px"></div>
+          <div class="spy-list" id="spyList"></div>
+        </section>
+
+        <section class="panel hidden" id="reportBox">
+          <h2 id="reportTitle">Último turno</h2>
+          <ul class="report" id="reportList"></ul>
+        </section>
+
+        <section class="panel">
+          <div class="row" style="justify-content:space-between;margin-bottom:10px">
+            <h2 style="margin:0">Reinos</h2>
+            <div class="row">
+              <button type="button" class="btn-small hidden" id="kickBtn">Tirar ausentes</button>
+              <button type="button" class="btn-small btn-danger hidden" id="leaveBtn">Desistir</button>
+            </div>
+          </div>
+          <ul class="players" id="players"></ul>
+        </section>
+      </div>
+    </div>
+
+    <section class="panel">
+      <h2>Como jogar</h2>
+      <ol class="rules">
+        <li>Cada reino começa num território sorteado da ilha, com 10 de vida, 3 🪙, 3 ⚔️, 2 🌿 e 1 📜.</li>
+        <li>Todo turno, cada território seu produz o recurso dele. O Castelo da Coroa, no centro, produz um pouco de tudo, mas é bem defendido.</li>
+        <li>Todos dão as ordens ao mesmo tempo, sem ver as dos outros: compras com ouro e, se quiser, um ataque a um território vizinho.</li>
+        <li>Ouro compra tudo: ⚔️ 2, 🌿 2, 📜 3 e 🏥 hospital 6.</li>
+        <li>Ataque com mais soldados que a defesa para conquistar. Neutros têm a defesa 🛡 marcada; um reino se defende com os soldados que ficaram em casa, mais 1 da muralha.</li>
+        <li>Quem domina uma zona de mar pode desembarcar em qualquer costa banhada por ela, mesmo do outro lado da ilha.</li>
+        <li>Todo turno o reino perde 1 de vida, e a cada 5 turnos vem a peste (perde 3). A saúde guardada é gasta antes da vida; o hospital tira 2 da peste.</li>
+        <li>📜 Saber: gaste 1 para espiar um reino e ver a ordem dele antes de confirmar a sua.</li>
+        <li>Fica sem vida ou sem territórios, está fora. Vence o último reino de pé ou, no turno 20, quem tiver mais pontos (3 por território, 5 pela Coroa, mais a vida).</li>
+      </ol>
+    </section>
+  </div>
+</body>
+</html>
