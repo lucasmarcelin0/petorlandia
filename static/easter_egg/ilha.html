@@ -110,6 +110,23 @@
     .mural-x { padding: 2px 9px; }
     .warn-inline { color: #fca5a5; font-size: .76rem; }
     .report li.mine { font-weight: 600; color: #fff; }
+    .medals { display: flex; gap: 6px; margin-bottom: 6px; }
+    .medal { font-size: 1.6rem; filter: grayscale(1) opacity(.35); }
+    .medal.on { filter: none; }
+    .t-medal { font-size: 13px; }
+    .ship { cursor: pointer; }
+    .ship .ship-hit { stroke: rgba(15,23,42,.8); stroke-width: 2; fill-opacity: .9; }
+    .ship.alvo .ship-hit { stroke: #fde047; stroke-width: 3.5; stroke-dasharray: 6 4; }
+    .ship.atacado .ship-hit { stroke: #f43f5e; stroke-width: 4; stroke-dasharray: none; }
+    .ship.selecionado .ship-hit { stroke: #fff; stroke-width: 4; stroke-dasharray: none; }
+    .t-ship { font-size: 20px; }
+    .t-ship-n { font-size: 10px; font-weight: 700; fill: #fff; }
+    .t-fig-boat { font-size: 13px; }
+    .t-viking { font-size: 12px; font-weight: 700; fill: #fff; pointer-events: none; text-anchor: middle; dominant-baseline: central; }
+    .viking-badge { fill: #1e293b; stroke: #fca5a5; stroke-width: 2.5; }
+    .sea-row { padding: 8px 6px 0; gap: 6px; }
+    .sea-btn { padding: 7px 11px; }
+    .sea-btn--on { background: rgba(255,255,255,.22); }
     .terr text { pointer-events: none; text-anchor: middle; dominant-baseline: central; }
     .t-icon { font-size: 20px; }
     .t-num { font-size: 10px; font-weight: 700; fill: rgba(15,23,42,.85); }
@@ -160,7 +177,7 @@
     }
   </style>
   <script src="/surpresa/socket.io.min.js"></script>
-  <script defer src="/surpresa/ilha.js?v=20261207b"></script>
+  <script defer src="/surpresa/ilha.js?v=20261207c"></script>
 </head>
 <body>
   <div class="wrap">
@@ -189,7 +206,7 @@
         <div class="winner hidden" id="winnerBox">
           <div class="big">👑</div>
           <div class="status" id="winnerText"></div>
-          <table class="placar"><thead><tr><th>Reino</th><th>Pontos</th><th>Territórios</th><th>Vida</th></tr></thead><tbody id="placarRows"></tbody></table>
+          <table class="placar"><thead><tr><th>Reino</th><th>Pontos</th><th>Territórios</th><th>Medalhas</th></tr></thead><tbody id="placarRows"></tbody></table>
         </div>
         <div class="row" style="margin-top:10px">
           <button type="button" class="btn-primary" id="startBtn">Começar partida</button>
@@ -203,10 +220,15 @@
     <div class="layout">
       <div class="side">
         <section class="panel map-panel">
-          <svg id="mapa" viewBox="-250 -215 500 430" role="img" aria-label="Mapa da ilha"></svg>
+          <svg id="mapa" viewBox="-250 -232 500 464" role="img" aria-label="Mapa da ilha"></svg>
+          <div class="row sea-row" id="seaBtns"></div>
           <div class="legend">
-            <span>🪙 ouro</span><span>📜 saber</span><span>🌿 saúde</span><span>⚔️ guerreiros</span><span>👑 coroa (tudo)</span><span>🛡 defesa neutra</span><span>💂 guerreiros guardando</span><span style="color:#fde047">tracejado = dá para atacar</span><span style="color:#fda4af">vermelho = ataque marcado</span>
+            <span>🪙 ouro</span><span>📜 saber</span><span>⚔️ guerreiros</span><span>🏅 medalha</span><span>👑 coroa (tudo + medalha)</span><span>⛵ mar</span><span>🪓 vikings</span><span>🛡 defesa neutra</span><span>💂 guerreiros guardando</span><span style="color:#fde047">tracejado = dá para atacar</span><span style="color:#fda4af">vermelho = ataque marcado</span>
           </div>
+        </section>
+        <section class="panel hidden" id="vikingBox">
+          <h2>🪓 Vikings neste turno</h2>
+          <ul class="report" id="vikingList"></ul>
         </section>
         <section class="panel hidden" id="infoBox">
           <h2 id="infoTitle">Território</h2>
@@ -224,8 +246,8 @@
       <div class="side">
         <section class="panel hidden" id="meBox">
           <h2>Seu reino</h2>
-          <div class="life" id="lifeBar"><span id="lifeFill"></span></div>
-          <div class="life-text" id="lifeText"></div>
+          <div class="medals" id="medalSlots"></div>
+          <div class="life-text" id="medalText"></div>
           <div class="res" id="myRes"></div>
         </section>
 
@@ -274,16 +296,16 @@
     <section class="panel">
       <h2>Como jogar</h2>
       <ol class="rules">
-        <li>Cada reino começa num território sorteado, com 10 de vida, 3 🪙, 3 ⚔️ guerreiros, 2 🌿 e 1 📜. Todos os territórios são numerados: terra de 1 a 19, mares de 20 a 23.</li>
-        <li>Todo turno, cada território seu produz o recurso dele, e o reino ganha 1 guerreiro novo. O Castelo da Coroa (1), no centro, produz um pouco de tudo.</li>
+        <li>Cada reino começa num território sorteado, com 3 🪙, 3 ⚔️ guerreiros e 1 📜. Todos os territórios são numerados: terra de 1 a 19, mares de 20 a 23 (os navios ⛵).</li>
+        <li>Todo turno, cada território seu produz o recurso dele e o reino recruta 1 guerreiro novo, mais os guerreiros que os territórios ⚔️ produzem.</li>
+        <li>🏅 Medalhas: alguns territórios (e o Castelo da Coroa, no 1) guardam uma medalha. Com 2 medalhas, seus recrutas do turno dobram; com 3 ou mais, triplicam.</li>
         <li>Todos dão as ordens ao mesmo tempo: em qual território cada guerreiro fica defendendo, quais territórios atacar (quantos quiser) e o que comprar. O 📋 mural mostra tudo o que você já marcou e quantos guerreiros ainda estão livres.</li>
         <li>Para tomar um território, ataque com mais guerreiros que a defesa dele. Empate fica com quem defende. Quem vence fica com a diferença (4 contra 3 deixa 1 guardando) e a defesa cai inteira. Quem perde o ataque cai numa emboscada e perde os guerreiros que mandou.</li>
         <li>Se dois reinos atacarem o mesmo alvo, só o maior ataque luta; os outros caem. Ataques iguais se anulam.</li>
-        <li>Ouro compra tudo: ⚔️ 2, 🌿 2, 📜 3 e 🏥 hospital 6. Guerreiro comprado já pode ser usado no mesmo turno.</li>
-        <li>Quem domina uma zona de mar pode atacar qualquer costa banhada por ela, mesmo do outro lado da ilha.</li>
-        <li>Todo turno o reino perde 1 de vida, e a cada 5 turnos vem a peste (perde 3). A saúde guardada é gasta antes da vida; o hospital tira 2 da peste. A barra de vida fica amarela e depois vermelha quando a situação aperta.</li>
-        <li>📜 Saber: gaste 1 para espiar um reino e ver a ordem dele antes de confirmar a sua.</li>
-        <li>Fica sem vida ou sem territórios, está fora. Vence o último reino de pé ou, no turno 20, quem tiver mais pontos (3 por território, 5 pela Coroa, mais a vida).</li>
+        <li>⛵ Quem domina um mar pode atacar qualquer costa banhada por ele, mesmo do outro lado da ilha. Toque no navio do mar (ou nos botões embaixo do mapa) para defender ou atacar.</li>
+        <li>🪓 A partir do 3º turno, vikings saem de um território sem dono e atacam um território de cada reino no fim do turno. O ataque e o número de vikings aparecem já no começo do turno: deixe esse número ou mais defendendo para segurar. Se eles vencerem, o território fica sem dono.</li>
+        <li>Ouro compra: ⚔️ guerreiro 2 e 📜 saber 3. 📜 Saber: gaste 1 para espiar um reino e ver a ordem dele antes de confirmar a sua.</li>
+        <li>Quem fica sem territórios está fora. Vence o último reino de pé ou, no turno 20, quem tiver mais pontos (3 por território, 2 por medalha e 5 pela Coroa).</li>
       </ol>
     </section>
   </div>

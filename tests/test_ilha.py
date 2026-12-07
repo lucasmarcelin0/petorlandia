@@ -90,7 +90,9 @@ def test_mapa_tem_menos_mares_que_terras_e_coroa_no_centro():
     terras = [t for t in g.MAPA.values() if t["tipo"] == "terra"]
     mares = [t for t in g.MAPA.values() if t["tipo"] == "mar"]
     assert len(mares) < len(terras)
-    assert len(g.MAPA[g.COROA]["producao"]) == 4
+    assert len(g.MAPA[g.COROA]["producao"]) == 3 and g.MAPA[g.COROA]["medalha"]
+    assert sum(1 for t in terras if t["medalha"]) == 5
+    assert all(t["id"] in {"20", "21", "22", "23"} for t in mares)
     # Cada mar banha algumas costas e a vizinhança é sempre de mão dupla.
     for m in mares:
         assert any(g.MAPA[v]["tipo"] == "terra" for v in m["vizinhos"])
@@ -108,36 +110,43 @@ def test_inicio_sorteado_fora_da_coroa_um_territorio_por_reino():
         assert g._territorios_de(sala, t) == [sala["jogadores"][t]["inicio"]]
 
 
-def test_compra_com_ouro_producao_e_perda_de_vida():
+def test_compra_com_ouro_e_producao():
     sala, (a, b) = _sala_pronta()
     _colocar(sala, a, "8")   # produz 1 ouro
-    _colocar(sala, b, "9")   # produz 1 saúde
+    _colocar(sala, b, "19")  # produz 1 saber
     ja, jb = sala["jogadores"][a], sala["jogadores"][b]
     sala["ordens"][a], erro = g.validar_ordem(sala, a, {"compras": {"soldados": 1}, "defesa": {"8": 4}})
     assert erro is None
     sala["ordens"][b] = {"compras": {}, "defesa": {}, "ataques": []}
     g.resolver_turno(sala)
-    # 3 de ouro - 2 do soldado + 1 produzido; a saúde guardada evita perder vida.
+    # 3 de ouro - 2 do guerreiro + 1 produzido.
     assert ja["recursos"]["ouro"] == 2 and ja["recursos"]["soldados"] == 4 + g.RECRUTAMENTO_POR_TURNO
     assert sala["guarnicao"]["8"] == 4
-    assert ja["recursos"]["saude"] == 1 and ja["vida"] == g.VIDA_INICIAL
-    assert jb["recursos"]["saude"] == 2  # +1 produzido, -1 gasto
+    assert jb["recursos"]["saber"] == g.RECURSOS_INICIAIS["saber"] + 1
+    assert "saude" not in ja["recursos"] and "vida" not in ja
 
 
-def test_sem_saude_perde_vida_e_peste_com_hospital_perde_menos():
+def test_vida_e_saude_sairam_do_jogo():
+    assert "saude" not in g.RECURSOS and "hospital" not in g.PRECOS
+    sala, (a, _b) = _sala_pronta()
+    _o, erro = g.validar_ordem(sala, a, {"compras": {"saude": 1}})
+    assert erro is None and _o["compras"] == {}
+
+
+def test_medalhas_multiplicam_os_recrutas():
     sala, (a, b) = _sala_pronta()
-    ja, jb = sala["jogadores"][a], sala["jogadores"][b]
-    for j in (ja, jb):
-        j["recursos"]["saude"] = 0
-    _colocar(sala, a, "8")
-    _colocar(sala, b, "19")
-    g.resolver_turno(sala)
-    assert ja["vida"] == g.VIDA_INICIAL - g.PERDA_POR_TURNO
-    sala["turno"] = g.PESTE_A_CADA
-    jb["hospital"] = True
-    g.resolver_turno(sala)
-    assert ja["vida"] == g.VIDA_INICIAL - g.PERDA_POR_TURNO - g.PERDA_NA_PESTE
-    assert jb["vida"] == g.VIDA_INICIAL - g.PERDA_POR_TURNO - (g.PERDA_NA_PESTE - g.HOSPITAL_PROTEGE)
+    _colocar(sala, b, "15")
+    ja = sala["jogadores"][a]
+    for medalhas, mult in ((["9"], 1), (["9", "13"], 2), (["9", "13", "17"], 3)):
+        _colocar(sala, a, "8")
+        for tid in medalhas:
+            sala["dono"][tid] = a
+        antes = ja["recursos"]["soldados"]
+        sala["turno"] = 1  # sem vikings
+        sala["vikings"] = []
+        g.resolver_turno(sala)
+        assert ja["recursos"]["soldados"] == antes + g.RECRUTAMENTO_POR_TURNO * mult
+    assert g.multiplicador_de_medalhas(5) == 3
 
 
 def test_ouro_nao_compra_alem_do_que_tem():
@@ -241,16 +250,61 @@ def test_quem_domina_o_mar_desembarca_em_qualquer_costa_dele():
     assert g.COROA not in alvos
 
 
-def test_reino_sem_vida_sai_e_o_ultimo_vence():
+def test_ataque_pelo_mar_conquista_o_mar_e_depois_a_costa_do_outro_lado():
     sala, (a, b) = _sala_pronta()
-    sala["jogadores"][b]["vida"] = 1
-    sala["jogadores"][b]["recursos"]["saude"] = 0
+    _colocar(sala, a, "8")    # costa do mar 20
     _colocar(sala, b, "15")
+    sala["jogadores"][a]["recursos"]["soldados"] = 10
+    assert "20" in g.alvos_possiveis(sala, a)
+    _ordem(sala, a, ataques=[{"alvo": "20", "soldados": 3}])
+    _ordem(sala, b, defesa={"15": 3})
+    g.resolver_turno(sala)
+    assert sala["dono"]["20"] == a and sala["guarnicao"]["20"] == 1
+    # Do mar 20 chega ao 21 e, do 21, às costas do leste.
+    assert "21" in g.alvos_possiveis(sala, a)
+    assert "9" in g.alvos_possiveis(sala, a) and "19" in g.alvos_possiveis(sala, a)
+
+
+def test_reino_sem_territorios_sai_e_o_ultimo_vence():
+    sala, (a, b) = _sala_pronta()
+    _colocar(sala, b, "9")
     _colocar(sala, a, "8")
+    sala["jogadores"][a]["recursos"]["soldados"] = 5
+    _ordem(sala, a, ataques=[{"alvo": "9", "soldados": 5}])
+    _ordem(sala, b, defesa={"9": 2})
     g.resolver_turno(sala)
     assert sala["fase"] == g.FASE_FIM
     assert sala["vencedor"] == sala["jogadores"][a]["id"]
+
+
+def test_vikings_sao_anunciados_a_partir_do_3o_turno_e_atacam():
+    sala, (a, b) = _sala_pronta()
+    _colocar(sala, a, "8")
+    _colocar(sala, b, "15")
+    sala["turno"] = 2
+    g.preparar_vikings(sala)
+    assert sala["vikings"] == []
+    sala["turno"] = 3
+    g.preparar_vikings(sala)
+    assert {r["token"] for r in sala["vikings"]} == {a, b}
+    raid_a = next(r for r in sala["vikings"] if r["token"] == a)
+    assert raid_a["alvo"] == "8" and sala["dono"][raid_a["origem"]] is None
+    n = raid_a["vikings"]
+    assert n == g.VIKINGS_INICIAIS
+    # O número já aparece no estado de todos antes do ataque.
+    estado = g._estado_para(sala, b)
+    assert any(v["alvo"] == "8" and v["vikings"] == n for v in estado["vikings"])
+    # A segura com o mesmo número (empate fica com quem defende); B não defende e perde.
+    sala["jogadores"][a]["recursos"]["soldados"] = n
+    sala["jogadores"][b]["recursos"]["soldados"] = 0
+    _ordem(sala, a, defesa={"8": n})
+    _ordem(sala, b)
+    g.resolver_turno(sala)
+    assert sala["dono"]["8"] == a
     assert sala["dono"]["15"] is None
+    assert sala["defesa_neutra"]["15"] == n
+    vikings = [x for x in sala["relatorio"]["batalhas"] if x.get("viking")]
+    assert len(vikings) == 2 and all(x["motivo"] for x in vikings)
 
 
 def test_robo_da_ordem_sozinho_e_a_partida_anda(app):
