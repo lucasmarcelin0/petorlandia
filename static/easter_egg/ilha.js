@@ -29,8 +29,8 @@
   [
     "inviteLink", "copyBtn", "nameInput", "nameBtn", "status", "notice", "error", "lobbyBox", "winnerBox",
     "winnerText", "placarRows", "startBtn", "addBotBtn", "delBotBtn", "mapa", "infoBox", "infoTitle",
-    "infoText", "allocRow", "allocLabel", "allocMinus", "allocNum", "allocPlus", "allocMax", "meBox", "lifeBar",
-    "lifeFill", "lifeText", "myRes", "orderBox", "armyLine", "buyGrid", "buyTotal", "mural", "spreadBtn",
+    "infoText", "allocRow", "allocLabel", "allocMinus", "allocNum", "allocPlus", "allocMax", "meBox", "medalSlots",
+    "medalText", "vikingBox", "vikingList", "seaBtns", "myRes", "orderBox", "armyLine", "buyGrid", "buyTotal", "mural", "spreadBtn",
     "confirmBtn", "lockedText", "spyBox", "spyButtons", "spyList", "reportBox", "reportTitle", "reportList",
     "players", "kickBtn", "leaveBtn", "replayBtn",
   ].forEach((id) => { el[id] = $(id); });
@@ -40,15 +40,14 @@
   const show = (node, visible) => node.classList.toggle("hidden", !visible);
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
-  const ICONES = { ouro: "🪙", saber: "📜", saude: "🌿", soldados: "⚔️" };
-  const NOMES_REC = { ouro: "ouro", saber: "saber", saude: "saúde", soldados: "guerreiros" };
+  const ICONES = { ouro: "🪙", saber: "📜", soldados: "⚔️" };
+  const NOMES_REC = { ouro: "ouro", saber: "saber", soldados: "guerreiros" };
   // Neutros em tom de pergaminho: a cor forte fica só para os reinos.
   const COR_NEUTRA = "#e7dcc0";
   const COR_COROA_NEUTRA = "#f5e3a3";
-  const PRECOS = { soldados: 2, saude: 2, saber: 3, hospital: 6 };
-  const COMPRAS = [
-    ["soldados", "⚔️ Guerreiro"], ["saude", "🌿 Saúde"], ["saber", "📜 Saber"], ["hospital", "🏥 Hospital"],
-  ];
+  const PRECOS = { soldados: 2, saber: 3 };
+  const COMPRAS = [["soldados", "⚔️ Guerreiro"], ["saber", "📜 Saber"]];
+  const MULT = (m) => (m >= 3 ? 3 : m >= 2 ? 2 : 1);
 
   if (typeof window.io !== "function") {
     el.status.textContent = "Não foi possível carregar a conexão em tempo real. Recarregue a página.";
@@ -64,7 +63,7 @@
   let ultimoRelatorioAnimado = null;
   let animando = false;
 
-  const novoRascunho = () => ({ compras: { soldados: 0, saude: 0, saber: 0, hospital: 0 }, defesa: {}, ataques: {} });
+  const novoRascunho = () => ({ compras: { soldados: 0, saber: 0 }, defesa: {}, ataques: {} });
 
   // ------------------------------------------------------------------ util
   const jogadorPorId = (id) => (estado ? estado.jogadores.find((j) => j.id === id) : null);
@@ -72,7 +71,8 @@
   const dinDe = (tid) => (estado && estado.mapa ? estado.mapa.find((m) => m.id === tid) || null : null);
   const terr = (tid) => (mapa ? mapa.find((m) => m.id === tid) : null);
   const meuTerritorio = (tid) => { const d = dinDe(tid); return !!(d && estado && d.dono === estado.meu_id); };
-  const producaoTexto = (p) => Object.entries(p).map(([k, v]) => `${ICONES[k]} +${v}`).join(" ");
+  const producaoTexto = (p) => Object.entries(p).map(([k, v]) => `${ICONES[k]} +${v}`).join(" ") || "nada";
+  const vikingsEm = (tid) => (estado && estado.vikings ? estado.vikings.find((v) => v.alvo === tid) : null);
   const custoCompras = () => Object.entries(rascunho.compras).reduce((s, [k, v]) => s + v * PRECOS[k], 0);
   const exercito = () => { const me = eu(); return me && me.recursos ? me.recursos.soldados + rascunho.compras.soldados : 0; };
   const usados = () => Object.values(rascunho.defesa).reduce((a, b) => a + b, 0)
@@ -88,12 +88,13 @@
   // ----------------------------------------------------------------- mapa
   const SVGNS = "http://www.w3.org/2000/svg";
   const S = 44;
-  const W = 250, H = 215;
+  const W = 250, H = 232;
   const MAR_FORMA = {
     20: [[-W, -H], [W, -H], [0, 0]], 21: [[W, -H], [W, H], [0, 0]],
     22: [[W, H], [-W, H], [0, 0]], 23: [[-W, H], [-W, -H], [0, 0]],
   };
-  const MAR_ROTULO = { 20: [0, -194], 21: [224, 0], 22: [0, 194], 23: [-224, 0] };
+  // Cada mar tem um navio grande e fácil de tocar.
+  const MAR_ROTULO = { 20: [0, -204], 21: [221, -6], 22: [0, 204], 23: [-221, -6] };
   const centroDe = (tid) => {
     const t = terr(tid);
     if (!t) return [0, 0];
@@ -126,6 +127,8 @@
     const grupoMar = no("g", {}, svg);
     const grupoAreia = no("g", {}, svg);
     const grupoTerra = no("g", {}, svg);
+    const grupoNavios = no("g", {}, svg);
+    const grupoVikings = no("g", {}, svg);
     const rascunhoAtivo = emOrdens() && rascunho;
 
     mapa.forEach((t) => {
@@ -142,7 +145,8 @@
       const ataque = rascunhoAtivo ? rascunho.ataques[t.id] : null;
 
       if (t.tipo === "mar") {
-        const g = no("g", { class: classes.join(" "), "data-id": t.id }, grupoMar);
+        // O destaque (alvo, ataque, seleção) fica no navio; o mar só pinta a cor do dono.
+        const g = no("g", { class: "terr", "data-id": t.id }, grupoMar);
         no("polygon", {
           class: "sea",
           points: MAR_FORMA[t.id].map((p) => p.join(",")).join(" "),
@@ -150,29 +154,33 @@
           "fill-opacity": dono ? 0.45 : 0.55,
         }, g);
         const [x, y] = MAR_ROTULO[t.id];
-        // Nos mares laterais o texto vai em linhas, para não sair da tela.
-        const linhas = [`🌊 ${t.id}`];
-        if (din && din.defesa != null) linhas.push(`🛡${din.defesa}`);
-        if (guarda != null) linhas.push(`💂${guarda}`);
-        const lateral = t.id === "21" || t.id === "23";
-        const txt = no("text", { class: "t-sea", x, y: lateral ? y - 8 * (linhas.length - 1) : y }, g);
-        if (lateral) {
-          linhas.forEach((l, i) => { no("tspan", { x, dy: i ? 16 : 0 }, txt).textContent = l; });
-        } else {
-          txt.textContent = linhas.join(" ");
+        const navio = no("g", { class: classes.join(" ") + " ship", "data-id": t.id }, grupoNavios);
+        no("circle", { class: "ship-hit", cx: x, cy: y, r: 24, fill: dono ? dono.cor : "#0b4f66" }, navio);
+        no("text", { class: "t-ship", x, y: y - 3 }, navio).textContent = "⛵";
+        no("text", { class: "t-ship-n", x, y: y + 13 }, navio).textContent = t.id;
+        let info = "";
+        if (din && din.defesa != null) info = `🛡${din.defesa}`;
+        if (guarda != null) info = `💂${guarda}`;
+        if (info) no("text", { class: "t-sea", x, y: y + (y < 0 ? 36 : -34) }, navio).textContent = info;
+        if (ataque) {
+          no("circle", { cx: x + 22, cy: y - 20, r: 13, class: "atk-badge" }, navio);
+          no("text", { class: "t-atk-n", x: x + 22, y: y - 20 }, navio).textContent = `⚔${ataque}`;
         }
-        if (ataque) no("text", { class: "t-atk", x, y: y + (y < 0 ? 18 : -18) }, g).textContent = `⚔️${ataque}`;
+        navio.addEventListener("click", () => selecionar(t.id));
         g.addEventListener("click", () => selecionar(t.id));
         return;
       }
       const [cx, cy] = centroDe(t.id);
       no("polygon", { points: hexPontos(cx, cy, S + 7), fill: "#d6c08a" }, grupoAreia);
       const g = no("g", { class: classes.join(" "), "data-id": t.id }, grupoTerra);
-      const principal = Object.keys(t.producao).length > 1 ? null : Object.keys(t.producao)[0];
-      const fill = dono ? dono.cor : (principal ? COR_NEUTRA : COR_COROA_NEUTRA);
+      const chaves = Object.keys(t.producao);
+      const principal = chaves.length === 1 ? chaves[0] : null;
+      const coroa = chaves.length > 1;
+      const fill = dono ? dono.cor : (coroa ? COR_COROA_NEUTRA : COR_NEUTRA);
       no("polygon", { class: "hex", points: hexPontos(cx, cy, S - 1), fill }, g);
       no("text", { class: "t-num", x: cx, y: cy - 25 }, g).textContent = t.id;
-      no("text", { class: "t-icon", x: cx, y: cy - 5 }, g).textContent = principal ? ICONES[principal] : "👑";
+      no("text", { class: "t-icon", x: cx, y: cy - 5 }, g).textContent = coroa ? "👑" : (principal ? ICONES[principal] : "🏅");
+      if (coroa) no("text", { class: "t-medal", x: cx + 22, y: cy - 4 }, g).textContent = "🏅";
       if (din && din.defesa != null) {
         no("text", { class: "t-def", x: cx, y: cy + 18 }, g).textContent = `🛡${din.defesa}`;
       } else if (guarda != null) {
@@ -184,13 +192,25 @@
       }
       g.addEventListener("click", () => selecionar(t.id));
     });
+    // Vikings anunciados: machado com o número sobre o alvo.
+    ((estado && estado.vikings) || []).forEach((v) => {
+      const [x, y] = centroDe(v.alvo);
+      const dx = terr(v.alvo).tipo === "mar" ? -24 : -26;
+      no("circle", { cx: x + dx, cy: y - 20, r: 16, class: "viking-badge" }, grupoVikings);
+      no("text", { class: "t-viking", x: x + dx, y: y - 20 }, grupoVikings).textContent = `🪓${v.vikings}`;
+    });
     camadaAnimacao = no("g", { class: "anim" }, svg);
   };
 
   const selecionar = (tid) => {
     selecionado = tid;
     renderInfo();
-    desenharMapa();
+    renderMares();
+    if (!animando) desenharMapa();
+    // No celular o painel fica embaixo do mapa: traz ele para a vista.
+    if (window.innerWidth < 820 && el.infoBox.scrollIntoView) {
+      el.infoBox.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
   };
 
   // ---------------------------------------------------- painel do território
@@ -210,7 +230,16 @@
     } else {
       html += `Defesa inicial 🛡 <b>${t.defesa}</b>.`;
     }
-    if (t.tipo === "mar") html += "<br>Quem domina este mar pode atacar qualquer costa dele.";
+    if (t.medalha) html += `<br>🏅 Guarda uma medalha: com 2 medalhas seus recrutas dobram, com 3 ou mais triplicam.`;
+    if (t.tipo === "mar") {
+      const costas = t.vizinhos.filter((v) => terr(v) && terr(v).tipo === "terra");
+      html += `<br>⛵ Quem domina este mar pode atacar qualquer costa dele: ${costas.join(", ")}.`;
+    }
+    const vk = vikingsEm(t.id);
+    if (vk) {
+      const alvoDono = jogadorPorId(vk.dono);
+      html += `<br><b style="color:#fca5a5">🪓 ${vk.vikings} vikings vão atacar aqui no fim deste turno</b>, vindos do ${esc(rotulo(vk.origem))}. Para segurar, deixe ${vk.vikings} ou mais defendendo (empate fica com quem defende).${alvoDono && alvoDono.id !== estado.meu_id ? ` Alvo de ${esc(alvoDono.nome)}.` : ""}`;
+    }
 
     modoAloc = null;
     if (emOrdens()) {
@@ -275,7 +304,7 @@
       const restaOuro = (me && me.recursos ? me.recursos.ouro : 0) - custoCompras();
       // Tirar um guerreiro comprado que já está alocado deixaria a conta negativa.
       menos.disabled = rascunho.compras[item] <= 0 || (item === "soldados" && sobra() <= 0);
-      mais.disabled = restaOuro < PRECOS[item] || (item === "hospital" && (rascunho.compras.hospital >= 1 || (me && me.hospital)));
+      mais.disabled = restaOuro < PRECOS[item];
       menos.addEventListener("click", () => { rascunho.compras[item] -= 1; render(); });
       mais.addEventListener("click", () => { rascunho.compras[item] += 1; render(); });
       el.buyGrid.append(nome, menos, qtd, mais);
@@ -299,11 +328,17 @@
       linhas.push(linhaMural("⚔️", `<b>${n}</b> atacando o <b>${esc(rotulo(tid))}</b>${aviso}`, "ataque", tid));
     });
     Object.entries(rascunho.compras).forEach(([k, v]) => {
-      if (v) linhas.push(linhaMural("🛒", k === "hospital" ? "compra do hospital" : `compra de ${v} ${NOMES_REC[k]}`, null, null));
+      if (v) linhas.push(linhaMural("🛒", `compra de ${v} ${NOMES_REC[k]}`, null, null));
+    });
+    (estado.vikings || []).filter((v) => v.dono === estado.meu_id).forEach((v) => {
+      const def = rascunho.defesa[v.alvo] || 0;
+      linhas.push(def >= v.vikings
+        ? `<li><span>🪓 ${v.vikings} vikings no <b>${esc(rotulo(v.alvo))}</b>: ${def} defendendo, segura ✅</span></li>`
+        : `<li class="mural-free"><span>🪓 ${v.vikings} vikings vêm no <b>${esc(rotulo(v.alvo))}</b> e só ${def} defendem: ponha ${v.vikings} ou mais.</span></li>`);
     });
     const s = sobra();
-    if (s > 0) linhas.push(`<li class="mural-free">⚠️ <b>${s}</b> guerreiro${s > 1 ? "s" : ""} sem lugar: não defende${s > 1 ? "m" : ""} nada. Toque num território seu para posicionar.</li>`);
-    if (!linhas.length) linhas.push(`<li class="mural-free">Nada marcado ainda.</li>`);
+    if (s > 0) linhas.push(`<li class="mural-free"><span>⚠️ <b>${s}</b> guerreiro${s > 1 ? "s" : ""} sem lugar: não defende${s > 1 ? "m" : ""} nada. Toque num território seu para posicionar.</span></li>`);
+    if (!linhas.length) linhas.push(`<li class="mural-free"><span>Nada marcado ainda.</span></li>`);
     el.mural.innerHTML = linhas.join("");
     el.mural.querySelectorAll(".mural-x").forEach((b) => b.addEventListener("click", () => {
       const tabela = b.dataset.tipo === "defesa" ? rascunho.defesa : rascunho.ataques;
@@ -335,17 +370,13 @@
     const itens = [];
     Object.keys(ordem.defesa || {}).sort((a, b) => a - b).forEach((tid) => itens.push(`💂 ${ordem.defesa[tid]} defendendo o ${esc(rotulo(tid))}`));
     (ordem.ataques || []).forEach((a) => itens.push(`⚔️ ${a.soldados} atacando o ${esc(rotulo(a.alvo))}`));
-    Object.entries(ordem.compras || {}).forEach(([k, v]) => itens.push(k === "hospital" ? "🛒 hospital" : `🛒 ${v} ${NOMES_REC[k]}`));
+    Object.entries(ordem.compras || {}).forEach(([k, v]) => itens.push(`🛒 ${v} ${NOMES_REC[k] || k}`));
     if (!itens.length) itens.push("não fez nada");
     return comoLista ? itens.map((i) => `<li>${i}</li>`).join("") : itens.join(" · ");
   };
 
   // ---------------------------------------------------------------- render
-  const corVida = (pct) => (pct > 0.6 ? "#22c55e" : pct > 0.3 ? "#eab308" : "#ef4444");
-  const barraVida = (vida, max) => {
-    const pct = Math.max(0, Math.min(1, vida / max));
-    return `<span class="mini-life"><span style="width:${pct * 100}%;background:${corVida(pct)}"></span></span>`;
-  };
+  const medalhasTexto = (j) => (j.medalhas ? `🏅 ${j.medalhas}${j.multiplicador > 1 ? ` (×${j.multiplicador})` : ""}` : "🏅 0");
 
   const renderStatus = () => {
     const me = eu();
@@ -358,7 +389,9 @@
       sub = `${n} reino${n === 1 ? "" : "s"} na sala (máximo ${estado.maximo_jogadores}).`;
     } else if (fase === "ordens") {
       titulo = `Turno ${estado.turno} de ${estado.turnos_maximos}`;
-      if (estado.peste_neste_turno) titulo += " · 🦠 peste neste turno!";
+      const meusVikings = (estado.vikings || []).filter((v) => v.dono === estado.meu_id);
+      if (meusVikings.length) titulo += ` · 🪓 ${meusVikings[0].vikings} vikings vêm no ${meusVikings[0].alvo}!`;
+      else if (estado.turno === estado.vikings_a_partir_do_turno - 1) titulo += " · 🪓 vikings a partir do próximo turno";
       if (!estado.no_jogo) sub = me && me.na_partida ? "Seu reino caiu. Você está assistindo." : "Você entra na próxima partida.";
       else if (estado.minha_ordem) sub = "Ordem confirmada. Esperando os outros.";
       else sub = "Toque nos seus territórios para posicionar a defesa e nos tracejados para atacar. Pode atacar vários de uma vez.";
@@ -368,7 +401,7 @@
       sub = estado.sou_anfitriao ? "Você pode começar outra." : "Esperando o anfitrião começar outra.";
       el.winnerText.textContent = v ? `${v.nome} governa a ilha!` : "A ilha ficou sem rei.";
       el.placarRows.innerHTML = (estado.placar || []).map((p) =>
-        `<tr><td>${esc(p.nome)}${p.vivo ? "" : " ☠️"}</td><td>${p.pontos}</td><td>${p.territorios}</td><td>${p.vida}</td></tr>`).join("");
+        `<tr><td>${esc(p.nome)}${p.vivo ? "" : " ☠️"}</td><td>${p.pontos}</td><td>${p.territorios}</td><td>${p.medalhas}</td></tr>`).join("");
     }
     el.status.innerHTML = `${esc(titulo)}<small>${esc(sub)}</small>`;
     show(el.notice, !!estado.aviso);
@@ -385,17 +418,15 @@
     const ativo = me && me.na_partida && me.recursos;
     show(el.meBox, !!ativo);
     if (!ativo) return;
-    const max = estado.vida_maxima || 10;
-    const pct = Math.max(0, Math.min(1, me.vida / max));
-    el.lifeFill.style.width = `${pct * 100}%`;
-    el.lifeFill.style.background = corVida(pct);
-    el.lifeBar.classList.toggle("critico", pct <= 0.3);
-    let alerta = pct <= 0.3 ? " · CRÍTICA: junte 🌿 saúde!" : pct <= 0.6 ? " · atenção" : "";
-    if (estado.peste_neste_turno && estado.fase === "ordens") alerta += " · 🦠 a peste deste turno tira 3";
-    el.lifeText.textContent = `❤️ Vida ${me.vida} de ${max}${alerta}`;
+    const m = me.medalhas || 0;
+    el.medalSlots.innerHTML = [0, 1, 2].map((i) => `<span class="medal${i < m ? " on" : ""}">🏅</span>`).join("")
+      + (m > 3 ? `<span class="medal on">+${m - 3}</span>` : "");
+    const mult = MULT(m);
+    el.medalText.textContent = mult > 1
+      ? `${m} medalhas: seus recrutas valem ×${mult} por turno.`
+      : (m === 1 ? "1 medalha. Com 2, seus recrutas dobram; com 3, triplicam." : "Nenhuma medalha. Domine territórios 🏅: com 2 os recrutas dobram, com 3 triplicam.");
     const itens = Object.keys(ICONES).map((k) => [ICONES[k], NOMES_REC[k], me.recursos[k]]);
-    el.myRes.innerHTML = itens.map(([i, n, v]) => `<div>${i} ${n}<b>${v}</b></div>`).join("")
-      + (me.hospital ? `<div style="grid-column:1/-1">🏥 Hospital construído: a peste tira 2 a menos</div>` : "");
+    el.myRes.innerHTML = itens.map(([i, n, v]) => `<div>${i} ${n}<b>${v}</b></div>`).join("");
   };
 
   const renderEspionagem = () => {
@@ -415,6 +446,34 @@
     });
     el.spyList.innerHTML = estado.espionados.map((e) =>
       `<div class="spy-item">👁 <b>${esc(e.nome)}</b>: ${e.ordem ? descreverOrdem(e.ordem) : "ainda decidindo…"}</div>`).join("");
+  };
+
+  const renderVikings = () => {
+    const lista = (estado && estado.fase === "ordens" && estado.vikings) || [];
+    show(el.vikingBox, lista.length > 0);
+    el.vikingList.innerHTML = lista.map((v) => {
+      const dono = jogadorPorId(v.dono);
+      const meu = v.dono === estado.meu_id;
+      return `<li class="${meu ? "mine" : ""}">🪓 <b>${v.vikings}</b> vikings saem do ${esc(rotulo(v.origem))} e atacam o <b>${esc(rotulo(v.alvo))}</b>${dono ? ` de ${esc(meu ? "você" : dono.nome)}` : ""}.</li>`;
+    }).join("");
+  };
+
+  const renderMares = () => {
+    if (!mapa) return;
+    el.seaBtns.innerHTML = "";
+    mapa.filter((t) => t.tipo === "mar").forEach((t) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "btn-small sea-btn";
+      const d = dinDe(t.id);
+      const dono = d && d.dono ? jogadorPorId(d.dono) : null;
+      const alvo = estado && (estado.meus_alvos || []).includes(t.id);
+      b.textContent = `⛵ ${t.id} ${t.nome.replace("Mar do ", "")}${alvo ? " ⚔" : ""}`;
+      if (dono) b.style.boxShadow = `inset 0 0 0 2px ${dono.cor}`;
+      if (selecionado === t.id) b.classList.add("sea-btn--on");
+      b.addEventListener("click", () => selecionar(t.id));
+      el.seaBtns.appendChild(b);
+    });
   };
 
   const renderRelatorio = () => {
@@ -445,7 +504,7 @@
       let linha = "";
       if (j.na_partida && j.recursos) {
         linha = j.vivo
-          ? `${barraVida(j.vida, estado.vida_maxima || 10)} ❤️ ${j.vida} · 🗺 ${j.territorios} · ⚔️ ${j.recursos.soldados} · 🪙 ${j.recursos.ouro} · 📜 ${j.recursos.saber} · 🌿 ${j.recursos.saude}${j.hospital ? " · 🏥" : ""}`
+          ? `${medalhasTexto(j)} · 🗺 ${j.territorios} · ⚔️ ${j.recursos.soldados} · 🪙 ${j.recursos.ouro} · 📜 ${j.recursos.saber}`
           : "☠️ fora do jogo";
       }
       li.innerHTML = `<div class="top"><span class="swatch" style="background:${j.cor || "#64748b"}"></span>`
@@ -491,8 +550,10 @@
     renderOrdens();
     renderEspionagem();
     renderRelatorio();
+    renderVikings();
     renderJogadores();
     renderInfo();
+    renderMares();
     if (!animando) desenharMapa();
   };
 
@@ -508,8 +569,11 @@
     for (const b of batalhas.slice(0, 12)) {
       const camada = camadaAnimacao;
       if (!camada) break;
-      const atacante = jogadorPorId(b.atacante);
-      const cor = atacante ? atacante.cor : "#fff";
+      if (b.resultado === "sumiu") continue;
+      const atacante = b.viking ? null : jogadorPorId(b.atacante);
+      const cor = b.viking ? "#334155" : (atacante ? atacante.cor : "#fff");
+      const naval = (terr(b.alvo) || {}).tipo === "mar" || (b.origem && (terr(b.origem) || {}).tipo === "mar");
+      const iconeAtaque = b.viking ? "🪓" : (naval ? "⛵" : "🗡");
       const [tx, ty] = centroDe(b.alvo);
       const [ox, oy] = b.origem ? centroDe(b.origem) : [tx * 1.35, ty * 1.35 + 40];
       const grupo = no("g", {}, camada);
@@ -520,7 +584,7 @@
         const dy = Math.floor(i / 3) * 15 - 6;
         const f = no("g", { transform: `translate(${ox + dx},${oy + dy})` }, grupo);
         no("circle", { r: 10, fill: cor, stroke: "#0f172a", "stroke-width": 2 }, f);
-        no("text", { class: "t-fig", y: 1 }, f).textContent = "🗡";
+        no("text", { class: naval ? "t-fig t-fig-boat" : "t-fig", y: 1 }, f).textContent = iconeAtaque;
         figuras.push({ f, dx, dy });
       }
       const defs = [];
@@ -560,7 +624,8 @@
       // Resultado: quem perdeu some.
       const venceu = b.resultado === "conquistou";
       (venceu ? defs : figuras.map((x) => x.f)).forEach((f) => f.setAttribute("opacity", "0.15"));
-      rotuloLuta.textContent = venceu ? `🏳 ${atacante ? atacante.nome : ""} venceu` : "🛡 defesa venceu";
+      if (b.viking) rotuloLuta.textContent = venceu ? "🪓 vikings saquearam" : "🛡 vikings expulsos";
+      else rotuloLuta.textContent = venceu ? `🏳 ${atacante ? atacante.nome : ""} venceu` : "🛡 defesa venceu";
       await esperar(650);
       grupo.remove();
     }
