@@ -84,6 +84,32 @@
     .terr.selecionado .hex, .terr.selecionado .sea { stroke: #fff; stroke-width: 4; stroke-dasharray: none; }
     .terr .sea { stroke: rgba(15,23,42,.6); stroke-width: 2; }
     .terr.alvo .sea { stroke: #fde047; stroke-width: 3.5; stroke-dasharray: 8 5; }
+    .terr.atacado .hex, .terr.atacado .sea { stroke: #f43f5e; stroke-width: 4; stroke-dasharray: none; }
+    .atk-badge { fill: #f43f5e; stroke: #0f172a; stroke-width: 2; }
+    .t-atk-n { font-size: 10px; font-weight: 700; fill: #fff; }
+    .t-atk { font-size: 13px; font-weight: 700; fill: #fecdd3; }
+    .t-guard { font-size: 12px; font-weight: 700; }
+    .t-fig { font-size: 11px; }
+    .t-fight { font-size: 14px; font-weight: 700; fill: #fff; paint-order: stroke; stroke: #0f172a; stroke-width: 4px; }
+    .t-boom { font-size: 34px; }
+    .alloc { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 12px; padding: 10px 12px;
+      border-radius: 14px; background: rgba(212,162,76,.12); box-shadow: inset 0 0 0 1px rgba(212,162,76,.4); }
+    .alloc .num { min-width: 34px; text-align: center; font-size: 1.4rem; font-weight: 700; }
+    .alloc button.round { width: 42px; height: 42px; padding: 0; font-size: 1.3rem; }
+    .life { height: 16px; border-radius: 999px; background: rgba(148,163,184,.2); overflow: hidden; margin-bottom: 6px; }
+    .life span { display: block; height: 100%; border-radius: 999px; transition: width .5s, background .5s; }
+    .life.critico { animation: pulso 1s ease-in-out infinite; }
+    @keyframes pulso { 50% { box-shadow: 0 0 0 4px rgba(239,68,68,.45); } }
+    .life-text { font-size: .85rem; font-weight: 600; margin-bottom: 10px; }
+    .mini-life { display: inline-block; width: 46px; height: 7px; border-radius: 999px; background: rgba(148,163,184,.25); overflow: hidden; vertical-align: middle; }
+    .mini-life span { display: block; height: 100%; }
+    .army { font-size: .86rem; margin-bottom: 8px; }
+    .mural { list-style: none; display: flex; flex-direction: column; gap: 6px; margin: 6px 0 4px; font-size: .84rem; }
+    .mural li { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 10px; background: var(--surface-2); }
+    .mural li.mural-free { color: #fde68a; }
+    .mural-x { padding: 2px 9px; }
+    .warn-inline { color: #fca5a5; font-size: .76rem; }
+    .report li.mine { font-weight: 600; color: #fff; }
     .terr text { pointer-events: none; text-anchor: middle; dominant-baseline: central; }
     .t-icon { font-size: 20px; }
     .t-num { font-size: 10px; font-weight: 700; fill: rgba(15,23,42,.85); }
@@ -95,7 +121,7 @@
     .info b { color: #fff; }
 
     /* Recursos */
-    .res { display: grid; grid-template-columns: repeat(5, minmax(0,1fr)); gap: 6px; }
+    .res { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 6px; }
     .res div { background: var(--surface-2); border-radius: 12px; padding: 6px 4px; text-align: center; font-size: .72rem; color: var(--muted); }
     .res b { display: block; font-size: 1.05rem; color: #fff; }
 
@@ -134,7 +160,7 @@
     }
   </style>
   <script src="/surpresa/socket.io.min.js"></script>
-  <script defer src="/surpresa/ilha.js?v=20261207a"></script>
+  <script defer src="/surpresa/ilha.js?v=20261207b"></script>
 </head>
 <body>
   <div class="wrap">
@@ -179,16 +205,18 @@
         <section class="panel map-panel">
           <svg id="mapa" viewBox="-250 -215 500 430" role="img" aria-label="Mapa da ilha"></svg>
           <div class="legend">
-            <span>🪙 ouro</span><span>📜 saber</span><span>🌿 saúde</span><span>⚔️ soldados</span><span>👑 coroa (tudo)</span><span>🛡 defesa neutra</span><span style="color:#fde047">tracejado = dá para atacar</span>
+            <span>🪙 ouro</span><span>📜 saber</span><span>🌿 saúde</span><span>⚔️ guerreiros</span><span>👑 coroa (tudo)</span><span>🛡 defesa neutra</span><span>💂 guerreiros guardando</span><span style="color:#fde047">tracejado = dá para atacar</span><span style="color:#fda4af">vermelho = ataque marcado</span>
           </div>
         </section>
         <section class="panel hidden" id="infoBox">
           <h2 id="infoTitle">Território</h2>
           <div class="info" id="infoText"></div>
-          <div class="row hidden" id="attackRow" style="margin-top:10px">
-            <label class="small" for="attackN">Soldados</label>
-            <input type="number" id="attackN" min="1" value="1">
-            <button type="button" class="btn-small btn-primary" id="attackBtn">Atacar este</button>
+          <div class="alloc hidden" id="allocRow">
+            <span id="allocLabel" style="font-weight:600">💂 Defendendo aqui</span>
+            <button type="button" class="round" id="allocMinus" aria-label="Menos um">−</button>
+            <span class="num" id="allocNum">0</span>
+            <button type="button" class="round" id="allocPlus" aria-label="Mais um">+</button>
+            <button type="button" class="btn-small" id="allocMax">+ todos que sobram</button>
           </div>
         </section>
       </div>
@@ -196,17 +224,21 @@
       <div class="side">
         <section class="panel hidden" id="meBox">
           <h2>Seu reino</h2>
+          <div class="life" id="lifeBar"><span id="lifeFill"></span></div>
+          <div class="life-text" id="lifeText"></div>
           <div class="res" id="myRes"></div>
         </section>
 
         <section class="panel hidden" id="orderBox">
-          <h2>Ordens do turno</h2>
+          <h2>📋 Mural do turno</h2>
+          <div class="army" id="armyLine"></div>
+          <ul class="mural" id="mural"></ul>
+          <button type="button" class="btn-small" id="spreadBtn" style="margin:4px 0 12px">Espalhar os livres pelos meus territórios</button>
+          <h2 style="margin-top:6px">🛒 Compras</h2>
           <div class="buy" id="buyGrid"></div>
           <div class="total" id="buyTotal"></div>
-          <div class="info" id="attackSummary" style="margin-top:10px"></div>
           <div class="row" style="margin-top:12px">
             <button type="button" class="btn-primary" id="confirmBtn">Confirmar ordem</button>
-            <button type="button" class="btn-small hidden" id="clearAttackBtn">Não atacar</button>
           </div>
           <div class="info hidden" id="lockedText" style="margin-top:10px"></div>
         </section>
@@ -219,7 +251,10 @@
         </section>
 
         <section class="panel hidden" id="reportBox">
-          <h2 id="reportTitle">Último turno</h2>
+          <div class="row" style="justify-content:space-between;margin-bottom:10px">
+            <h2 id="reportTitle" style="margin:0">Último turno</h2>
+            <button type="button" class="btn-small hidden" id="replayBtn">▶ Ver as batalhas</button>
+          </div>
           <ul class="report" id="reportList"></ul>
         </section>
 
@@ -239,13 +274,14 @@
     <section class="panel">
       <h2>Como jogar</h2>
       <ol class="rules">
-        <li>Cada reino começa num território sorteado da ilha, com 10 de vida, 3 🪙, 3 ⚔️, 2 🌿 e 1 📜.</li>
-        <li>Todo turno, cada território seu produz o recurso dele. O Castelo da Coroa, no centro, produz um pouco de tudo, mas é bem defendido.</li>
-        <li>Todos dão as ordens ao mesmo tempo, sem ver as dos outros: compras com ouro e, se quiser, um ataque a um território vizinho.</li>
-        <li>Ouro compra tudo: ⚔️ 2, 🌿 2, 📜 3 e 🏥 hospital 6.</li>
-        <li>Ataque com mais soldados que a defesa para conquistar. Neutros têm a defesa 🛡 marcada; um reino se defende com os soldados que ficaram em casa, mais 1 da muralha.</li>
-        <li>Quem domina uma zona de mar pode desembarcar em qualquer costa banhada por ela, mesmo do outro lado da ilha.</li>
-        <li>Todo turno o reino perde 1 de vida, e a cada 5 turnos vem a peste (perde 3). A saúde guardada é gasta antes da vida; o hospital tira 2 da peste.</li>
+        <li>Cada reino começa num território sorteado, com 10 de vida, 3 🪙, 3 ⚔️ guerreiros, 2 🌿 e 1 📜. Todos os territórios são numerados: terra de 1 a 19, mares de 20 a 23.</li>
+        <li>Todo turno, cada território seu produz o recurso dele, e o reino ganha 1 guerreiro novo. O Castelo da Coroa (1), no centro, produz um pouco de tudo.</li>
+        <li>Todos dão as ordens ao mesmo tempo: em qual território cada guerreiro fica defendendo, quais territórios atacar (quantos quiser) e o que comprar. O 📋 mural mostra tudo o que você já marcou e quantos guerreiros ainda estão livres.</li>
+        <li>Para tomar um território, ataque com mais guerreiros que a defesa dele. Empate fica com quem defende. Quem vence fica com a diferença (4 contra 3 deixa 1 guardando) e a defesa cai inteira. Quem perde o ataque cai numa emboscada e perde os guerreiros que mandou.</li>
+        <li>Se dois reinos atacarem o mesmo alvo, só o maior ataque luta; os outros caem. Ataques iguais se anulam.</li>
+        <li>Ouro compra tudo: ⚔️ 2, 🌿 2, 📜 3 e 🏥 hospital 6. Guerreiro comprado já pode ser usado no mesmo turno.</li>
+        <li>Quem domina uma zona de mar pode atacar qualquer costa banhada por ela, mesmo do outro lado da ilha.</li>
+        <li>Todo turno o reino perde 1 de vida, e a cada 5 turnos vem a peste (perde 3). A saúde guardada é gasta antes da vida; o hospital tira 2 da peste. A barra de vida fica amarela e depois vermelha quando a situação aperta.</li>
         <li>📜 Saber: gaste 1 para espiar um reino e ver a ordem dele antes de confirmar a sua.</li>
         <li>Fica sem vida ou sem territórios, está fora. Vence o último reino de pé ou, no turno 20, quem tiver mais pontos (3 por território, 5 pela Coroa, mais a vida).</li>
       </ol>

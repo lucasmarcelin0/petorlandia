@@ -9,8 +9,17 @@ Regras da primeira versão, a partir dos esboços:
   Coroa, no centro, é o melhor recurso e produz um pouco de tudo;
 - todo turno o reino perde vida (fome, frio). A saúde guardada é gasta para
   evitar essa perda, e o hospital protege nos turnos de peste;
-- soldados conquistam territórios vizinhos, neutros ou de outros jogadores.
-  Quem domina uma zona de mar pode atacar qualquer costa banhada por ela;
+- o exército cresce com 1 recruta por turno, mais o que os territórios
+  produzem e o que o ouro compra, e diminui nas batalhas. A cada turno o
+  jogador distribui o exército: quantos defendem cada território seu e
+  quantos atacam cada alvo, podendo atacar vários lugares no mesmo turno;
+- para tomar um território é preciso mais guerreiros que a defesa: empate
+  fica com quem defende. Quem conquista fica com a diferença (4 contra 3
+  deixa 1 guardando) e a defesa inteira cai; quem ataca e perde cai numa
+  emboscada e perde todos os guerreiros que mandou. Quem domina uma zona de mar pode atacar qualquer
+  costa banhada por ela;
+- todo ataque marcado acontece e aparece no relatório com o motivo do
+  resultado (venceu, defesa maior, empate, alvo disputado...);
 - todos decidem ao mesmo tempo, sem ver a decisão dos outros. A exceção é o
   saber: gastando 1, você espia um jogador e vê a ordem dele assim que ele a
   confirmar, antes de confirmar a sua.
@@ -49,7 +58,8 @@ PERDA_POR_TURNO = 1
 PESTE_A_CADA = 5
 PERDA_NA_PESTE = 3
 HOSPITAL_PROTEGE = 2
-MURALHA = 1
+RECRUTAMENTO_POR_TURNO = 1
+MAXIMO_ATAQUES = 30
 CUSTO_ESPIAR = 1
 # Preço em ouro de cada compra.
 PRECOS = {"soldados": 2, "saude": 2, "saber": 3, "hospital": 6}
@@ -67,12 +77,14 @@ _NOMES_TERRA = (
 )
 _ANEL_1 = ("ouro", "soldados", "saude", "ouro", "saber", "soldados")
 _ANEL_2 = ("ouro", "saude", "soldados", "saber")
+# Os mares também são numerados (20 a 23), seguindo os 19 de terra.
 MARES = (
-    ("N", "Mar do Norte"),
-    ("L", "Mar do Leste"),
-    ("S", "Mar do Sul"),
-    ("O", "Mar do Oeste"),
+    ("20", "Mar do Norte"),
+    ("21", "Mar do Leste"),
+    ("22", "Mar do Sul"),
+    ("23", "Mar do Oeste"),
 )
+_MAR_DO_QUADRANTE = {"N": "20", "L": "21", "S": "22", "O": "23"}
 
 
 def _anel(q: int, r: int) -> int:
@@ -150,11 +162,12 @@ def _gerar_mapa() -> dict:
             mid = "S"
         else:
             mid = "O"
+        mid = _MAR_DO_QUADRANTE[mid]
         t["mar"] = mid
         t["vizinhos"].append(mid)
         mapa[mid]["vizinhos"].append(tid)
     # Os mares se ligam em volta da ilha.
-    for a, b in (("N", "L"), ("L", "S"), ("S", "O"), ("O", "N")):
+    for a, b in (("20", "21"), ("21", "22"), ("22", "23"), ("23", "20")):
         mapa[a]["vizinhos"].append(b)
         mapa[b]["vizinhos"].append(a)
     return mapa
@@ -181,6 +194,8 @@ def _nova_sala(codigo: str) -> dict:
         "turno": 0,
         "dono": {},
         "defesa_neutra": {},
+        # guerreiros parados em cada território (do dono atual)
+        "guarnicao": {},
         "ordens": {},
         "espioes": {},
         "relatorio": None,
@@ -251,14 +266,20 @@ def alvos_possiveis(sala: dict, token: str) -> list[str]:
         if t["tipo"] == "mar":
             # Do mar dá para desembarcar em qualquer costa banhada por ele.
             alvos.update(v for v in t["vizinhos"] if MAPA[v]["tipo"] == "terra")
-    return sorted(alvos - meus, key=lambda x: (not x.isdigit(), int(x) if x.isdigit() else 0, x))
+    return sorted(alvos - meus, key=int)
 
 
 def _defesa_de(sala: dict, tid: str) -> int:
     dono = sala["dono"].get(tid)
     if dono is None:
         return sala["defesa_neutra"].get(tid, MAPA[tid]["defesa"])
-    return sala["jogadores"][dono]["recursos"]["soldados"] + MURALHA
+    return sala["guarnicao"].get(tid, 0)
+
+
+def reserva_de(sala: dict, token: str) -> int:
+    """Guerreiros do exército que não estão parados em nenhum território."""
+    total = sala["jogadores"][token]["recursos"]["soldados"]
+    return total - sum(sala["guarnicao"].get(tid, 0) for tid in _territorios_de(sala, token))
 
 
 def _perda_do_turno(turno: int, hospital: bool) -> int:
@@ -290,6 +311,10 @@ def _sortear_inicios(sala: dict, quantidade: int) -> list[str]:
 
 
 def validar_ordem(sala: dict, token: str, dados) -> tuple[dict | None, str | None]:
+    """Confere compras, onde cada guerreiro fica e quais ataques saem.
+
+    Formato: {"compras": {...}, "defesa": {territorio: n}, "ataques": [{"alvo", "soldados"}]}.
+    """
     if not isinstance(dados, dict):
         return None, "Ordem inválida."
     jogador = sala["jogadores"][token]
@@ -314,20 +339,48 @@ def validar_ordem(sala: dict, token: str, dados) -> tuple[dict | None, str | Non
     if custo > recursos["ouro"]:
         return None, f"Ouro insuficiente: as compras custam {custo} e você tem {recursos['ouro']}."
 
-    ataque = None
-    ataque_bruto = dados.get("ataque")
-    if ataque_bruto:
-        if not isinstance(ataque_bruto, dict):
+    meus = set(_territorios_de(sala, token))
+    defesa_bruta = dados.get("defesa") or {}
+    if not isinstance(defesa_bruta, dict):
+        return None, "Defesa inválida."
+    defesa = {}
+    for tid, n in defesa_bruta.items():
+        tid = str(tid)
+        n = _inteiro(n)
+        if tid not in meus:
+            return None, f"O território {tid} não é seu para defender."
+        if n is None or n < 0:
+            return None, f"Número de guerreiros inválido no território {tid}."
+        if n:
+            defesa[tid] = n
+
+    ataques_brutos = dados.get("ataques") or []
+    if not isinstance(ataques_brutos, list) or len(ataques_brutos) > MAXIMO_ATAQUES:
+        return None, "Lista de ataques inválida."
+    alvos = set(alvos_possiveis(sala, token))
+    ataques = []
+    vistos = set()
+    for item in ataques_brutos:
+        if not isinstance(item, dict):
             return None, "Ataque inválido."
-        alvo = str(ataque_bruto.get("alvo") or "")
-        n = _inteiro(ataque_bruto.get("soldados"))
-        if alvo not in alvos_possiveis(sala, token):
-            return None, "Esse território não é vizinho de nenhum dos seus."
-        disponiveis = recursos["soldados"] + compras.get("soldados", 0)
-        if n is None or not 1 <= n <= disponiveis:
-            return None, f"Envie de 1 a {disponiveis} soldados."
-        ataque = {"alvo": alvo, "soldados": n}
-    return {"compras": compras, "ataque": ataque}, None
+        alvo = str(item.get("alvo") or "")
+        n = _inteiro(item.get("soldados"))
+        if alvo not in MAPA:
+            return None, "Território de ataque inválido."
+        if alvo not in alvos:
+            return None, f"O {alvo} ({MAPA[alvo]['nome']}) não faz fronteira com nenhum território seu."
+        if alvo in vistos:
+            return None, f"O {alvo} aparece em dois ataques; junte os guerreiros num só."
+        if n is None or n < 1:
+            return None, f"Ataque ao {alvo} precisa de pelo menos 1 guerreiro."
+        vistos.add(alvo)
+        ataques.append({"alvo": alvo, "soldados": n})
+
+    exercito = recursos["soldados"] + compras.get("soldados", 0)
+    usados = sum(defesa.values()) + sum(a["soldados"] for a in ataques)
+    if usados > exercito:
+        return None, f"Você alocou {usados} guerreiros, mas seu exército tem {exercito}."
+    return {"compras": compras, "defesa": defesa, "ataques": ataques}, None
 
 
 def ordem_do_robo(sala: dict, token: str) -> dict:
@@ -342,19 +395,35 @@ def ordem_do_robo(sala: dict, token: str) -> dict:
         ouro -= PRECOS["hospital"]
     if ouro >= PRECOS["soldados"]:
         compras["soldados"] = ouro // PRECOS["soldados"]
-    soldados = jogador["recursos"]["soldados"] + compras.get("soldados", 0)
-    ataque = None
+    livres = jogador["recursos"]["soldados"] + compras.get("soldados", 0)
+    meus = _territorios_de(sala, token)
+    # Primeiro, um guerreiro em cada território que faz fronteira com inimigo.
+    defesa = {}
+    for tid in meus:
+        ameacado = any(sala["dono"].get(v) not in (None, token) for v in MAPA[tid]["vizinhos"])
+        if ameacado and livres > 0:
+            defesa[tid] = 1
+            livres -= 1
     opcoes = []
     for alvo in alvos_possiveis(sala, token):
-        defesa = _defesa_de(sala, alvo)
-        if soldados > defesa:
-            valor = sum(MAPA[alvo]["producao"].values())
-            opcoes.append((defesa - valor, alvo, defesa))
-    if opcoes:
-        opcoes.sort()
-        _, alvo, defesa = opcoes[0]
-        ataque = {"alvo": alvo, "soldados": min(soldados, defesa + 2)}
-    return {"compras": compras, "ataque": ataque}
+        defesa_alvo = _defesa_de(sala, alvo)
+        valor = sum(MAPA[alvo]["producao"].values())
+        opcoes.append((defesa_alvo - valor, alvo, defesa_alvo))
+    opcoes.sort()
+    ataques = []
+    for _, alvo, defesa_alvo in opcoes:
+        precisa = defesa_alvo + 1
+        if livres >= precisa:
+            ataques.append({"alvo": alvo, "soldados": precisa})
+            livres -= precisa
+    # O resto reforça os territórios, um de cada vez.
+    i = 0
+    while livres > 0 and meus:
+        tid = meus[i % len(meus)]
+        defesa[tid] = defesa.get(tid, 0) + 1
+        livres -= 1
+        i += 1
+    return {"compras": compras, "defesa": defesa, "ataques": ataques}
 
 
 # -------------------------------------------------------------- resolução
@@ -368,6 +437,7 @@ def _eliminar(sala: dict, token: str, motivo: str, eventos: list) -> None:
     for tid in _territorios_de(sala, token):
         sala["dono"][tid] = None
         sala["defesa_neutra"][tid] = 1
+        sala["guarnicao"].pop(tid, None)
     eventos.append(f"☠️ {jogador['nome']} {motivo}.")
 
 
@@ -377,18 +447,34 @@ def _pontos(sala: dict, token: str) -> int:
     return len(terrs) * 3 + (5 if COROA in terrs else 0) + max(0, jogador["vida"])
 
 
+def _origem_do_ataque(sala: dict, token: str, alvo: str) -> str | None:
+    """De onde os guerreiros saem (só para a animação no tabuleiro)."""
+    candidatos = []
+    for tid in _territorios_de(sala, token):
+        t = MAPA[tid]
+        if alvo in t["vizinhos"]:
+            candidatos.append(tid)
+    if not candidatos:
+        return None
+    return max(candidatos, key=lambda tid: (sala["guarnicao"].get(tid, 0), MAPA[tid]["tipo"] == "terra"))
+
+
+def _rotulo(tid: str) -> str:
+    return f"{tid} ({MAPA[tid]['nome']})"
+
+
 def resolver_turno(sala: dict) -> None:
     jogadores = sala["jogadores"]
     vivos = _vivos(sala)
     eventos: list[str] = []
     batalhas: list[dict] = []
     turno = sala["turno"]
+    ordens = {t: sala["ordens"].get(t) or {"compras": {}, "defesa": {}, "ataques": []} for t in vivos}
 
     # 1. Compras.
     for t in vivos:
-        ordem = sala["ordens"].get(t) or {"compras": {}, "ataque": None}
         rec = jogadores[t]["recursos"]
-        for item, qtd in ordem["compras"].items():
+        for item, qtd in ordens[t]["compras"].items():
             rec["ouro"] -= qtd * PRECOS[item]
             if item == "hospital":
                 jogadores[t]["hospital"] = True
@@ -396,62 +482,86 @@ def resolver_turno(sala: dict) -> None:
             else:
                 rec[item] += qtd
 
-    # 2. Ataques: os soldados saem de casa ao mesmo tempo; quem fica defende.
-    ataques = []
+    # 2. Cada reino posiciona a defesa; a origem de cada ataque é anotada
+    #    antes de qualquer território mudar de dono.
     for t in vivos:
-        ordem = sala["ordens"].get(t)
-        if ordem and ordem["ataque"]:
-            n = min(ordem["ataque"]["soldados"], jogadores[t]["recursos"]["soldados"])
-            if n > 0:
-                jogadores[t]["recursos"]["soldados"] -= n
-                ataques.append({"token": t, "alvo": ordem["ataque"]["alvo"], "n": n, "desempate": sala["rng"].random()})
-    ataques.sort(key=lambda a: (-a["n"], a["desempate"]))
-    for a in ataques:
-        t, alvo, n = a["token"], a["alvo"], a["n"]
-        atacante = jogadores[t]
-        nome_alvo = MAPA[alvo]["nome"]
+        for tid in _territorios_de(sala, t):
+            sala["guarnicao"][tid] = ordens[t]["defesa"].get(tid, 0)
+    por_alvo: dict[str, list[dict]] = {}
+    for t in vivos:
+        for a in ordens[t]["ataques"]:
+            por_alvo.setdefault(a["alvo"], []).append({
+                "token": t, "n": a["soldados"], "origem": _origem_do_ataque(sala, t, a["alvo"]),
+            })
+
+    # 3. Batalhas, todas ao mesmo tempo: a defesa de cada alvo é a que foi
+    #    posicionada neste turno. Quem vence fica com a diferença; quem
+    #    perde o ataque perde os guerreiros que mandou.
+    def ordem_alvo(tid):
+        return int(tid)
+
+    for alvo in sorted(por_alvo, key=ordem_alvo):
+        ataques = sorted(por_alvo[alvo], key=lambda a: -a["n"])
         dono = sala["dono"].get(alvo)
-        if dono == t:
-            atacante["recursos"]["soldados"] += n
-            continue
-        if dono is None:
-            defesa = sala["defesa_neutra"].get(alvo, MAPA[alvo]["defesa"])
-            if n > defesa:
-                sala["dono"][alvo] = t
-                atacante["recursos"]["soldados"] += n - defesa
+        defesa = sala["guarnicao"].get(alvo, 0) if dono else sala["defesa_neutra"].get(alvo, MAPA[alvo]["defesa"])
+        nome_def = jogadores[dono]["nome"] if dono else "neutros"
+        maior = ataques[0]
+        empate_entre_atacantes = len(ataques) > 1 and ataques[1]["n"] == maior["n"]
+        for a in ataques:
+            atacante = jogadores[a["token"]]
+            if a is maior and not empate_entre_atacantes and a["n"] > defesa:
                 resultado = "conquistou"
-                eventos.append(f"⚔️ {atacante['nome']} conquistou {nome_alvo} ({n} contra {defesa}).")
+                motivo = f"{a['n']} contra {defesa} de defesa, sobraram {a['n'] - defesa}"
+                eventos.append(f"⚔️ {atacante['nome']} conquistou o {_rotulo(alvo)} de {nome_def}: {motivo}.")
+            elif a is maior and not empate_entre_atacantes:
+                resultado = "falhou"
+                motivo = (
+                    f"empate em {a['n']}: no empate, quem defende vence; os {a['n']} atacantes caíram"
+                    if a["n"] == defesa else f"emboscada, {a['n']} contra {defesa} de defesa; os {a['n']} atacantes caíram"
+                )
+                eventos.append(f"🛡️ O {_rotulo(alvo)} resistiu a {atacante['nome']}: {motivo}.")
+            elif empate_entre_atacantes and a["n"] == maior["n"]:
+                resultado = "falhou"
+                motivo = f"outro reino atacou com o mesmo número ({a['n']}); os dois lados caíram e ninguém entrou"
+                eventos.append(f"🤝 {atacante['nome']} não tomou o {_rotulo(alvo)}: {motivo}.")
             else:
                 resultado = "falhou"
-                eventos.append(f"🛡️ {nome_alvo} resistiu a {atacante['nome']} ({n} contra {defesa}).")
-            batalhas.append({"atacante": atacante["id"], "defensor": None, "alvo": alvo, "enviados": n, "defesa": defesa, "resultado": resultado})
-            continue
-        defensor = jogadores[dono]
-        guarnicao = defensor["recursos"]["soldados"]
-        defesa = guarnicao + MURALHA
-        if n > defesa:
-            sala["dono"][alvo] = t
-            defensor["recursos"]["soldados"] = 0
-            atacante["recursos"]["soldados"] += n - defesa
-            resultado = "conquistou"
-            eventos.append(f"⚔️ {atacante['nome']} tomou {nome_alvo} de {defensor['nome']} ({n} contra {defesa}).")
-        else:
-            defensor["recursos"]["soldados"] = max(0, guarnicao - n // 2)
-            resultado = "falhou"
-            eventos.append(f"🛡️ {defensor['nome']} defendeu {nome_alvo} de {atacante['nome']} ({n} contra {defesa}).")
-        batalhas.append({"atacante": atacante["id"], "defensor": defensor["id"], "alvo": alvo, "enviados": n, "defesa": defesa, "resultado": resultado})
+                motivo = f"outro reino atacou o mesmo alvo com mais guerreiros ({maior['n']} contra {a['n']}); os {a['n']} caíram"
+                eventos.append(f"↩️ {atacante['nome']} não tomou o {_rotulo(alvo)}: {motivo}.")
+            if resultado == "conquistou":
+                perdidos = defesa
+            else:
+                perdidos = a["n"]
+            atacante["recursos"]["soldados"] -= perdidos
+            batalhas.append({
+                "atacante": atacante["id"], "defensor": jogadores[dono]["id"] if dono else None,
+                "alvo": alvo, "origem": a["origem"], "enviados": a["n"], "defesa": defesa,
+                "resultado": resultado, "motivo": motivo, "perdidos": perdidos,
+            })
+        if not empate_entre_atacantes and maior["n"] > defesa:
+            if dono:
+                # A defesa inteira cai com o território.
+                jogadores[dono]["recursos"]["soldados"] -= defesa
+            sala["dono"][alvo] = maior["token"]
+            # Os sobreviventes ficam guardando o território conquistado.
+            sala["guarnicao"][alvo] = maior["n"] - defesa
 
     for t in vivos:
         if not _territorios_de(sala, t):
             _eliminar(sala, t, "perdeu todos os territórios", eventos)
 
-    # 3. Produção.
+    for t in vivos:
+        jogadores[t]["recursos"]["soldados"] = max(0, jogadores[t]["recursos"]["soldados"])
+
+    # 4. Produção e recrutamento.
     for tid, dono in sala["dono"].items():
         if dono and jogadores[dono]["vivo"]:
             for rec, qtd in MAPA[tid]["producao"].items():
                 jogadores[dono]["recursos"][rec] += qtd
+    for t in _vivos(sala):
+        jogadores[t]["recursos"]["soldados"] += RECRUTAMENTO_POR_TURNO
 
-    # 4. Perda de vida: a saúde guardada é gasta primeiro.
+    # 5. Perda de vida: a saúde guardada é gasta primeiro.
     peste = turno % PESTE_A_CADA == 0
     if peste:
         eventos.append("🦠 Peste na ilha! Todos perdem mais vida neste turno.")
@@ -509,6 +619,7 @@ def iniciar_partida(sala: dict, participantes: list[str]) -> None:
     sala["na_partida"] = list(participantes)
     sala["dono"] = {tid: None for tid in MAPA}
     sala["defesa_neutra"] = {tid: t["defesa"] for tid, t in MAPA.items()}
+    sala["guarnicao"] = {}
     for i, t in enumerate(participantes):
         j = jogadores[t]
         j["recursos"] = dict(RECURSOS_INICIAIS)
@@ -518,6 +629,8 @@ def iniciar_partida(sala: dict, participantes: list[str]) -> None:
         j["cor"] = CORES[i % len(CORES)]
     for t, tid in zip(participantes, _sortear_inicios(sala, len(participantes))):
         sala["dono"][tid] = t
+        # O exército inicial começa guardando o território sorteado.
+        sala["guarnicao"][tid] = jogadores[t]["recursos"]["soldados"]
         jogadores[t]["inicio"] = tid
     sala["fase"] = FASE_ORDENS
     sala["turno"] = 1
@@ -551,10 +664,13 @@ def _tirar_da_partida(sala: dict, token: str) -> None:
 def _ordem_publica(sala: dict, ordem: dict | None) -> dict | None:
     if not ordem:
         return None
-    ataque = ordem["ataque"]
     return {
         "compras": ordem["compras"],
-        "ataque": {"alvo": ataque["alvo"], "nome_alvo": MAPA[ataque["alvo"]]["nome"], "soldados": ataque["soldados"]} if ataque else None,
+        "defesa": ordem["defesa"],
+        "ataques": [
+            {"alvo": a["alvo"], "nome_alvo": MAPA[a["alvo"]]["nome"], "soldados": a["soldados"]}
+            for a in ordem["ataques"]
+        ],
     }
 
 
@@ -590,6 +706,7 @@ def _estado_para(sala: dict, token: str) -> dict:
                 "id": tid,
                 "dono": ids.get(dono) if dono else None,
                 "defesa": sala["defesa_neutra"].get(tid, t["defesa"]) if dono is None else None,
+                "guarnicao": sala["guarnicao"].get(tid, 0) if dono else None,
             })
     espionados = []
     for alvo in sorted(sala["espioes"].get(token, ()), key=lambda x: ids.get(x, 0)):
@@ -606,11 +723,13 @@ def _estado_para(sala: dict, token: str) -> dict:
         "turno": sala["turno"],
         "turnos_maximos": TURNOS_MAXIMOS,
         "peste_neste_turno": sala["turno"] % PESTE_A_CADA == 0,
+        "vida_maxima": VIDA_INICIAL,
         "meu_id": eu["id"] if eu else None,
         "sou_anfitriao": token == anfitriao,
         "no_jogo": no_jogo,
         "minha_ordem": _ordem_publica(sala, sala["ordens"].get(token)),
         "meus_alvos": alvos_possiveis(sala, token) if no_jogo else [],
+        "minha_reserva": reserva_de(sala, token) if no_jogo else 0,
         "espionados": espionados,
         "jogadores": lista,
         "mapa": mapa,
