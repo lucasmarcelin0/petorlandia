@@ -182,7 +182,7 @@ def resumo(clinica_id: int, hoje: date | None = None) -> dict:
     inicio_mes = hoje.replace(day=1)
     return {
         'doses_total': base.count(),
-        'doses_mes': base.filter(Vacina.aplicada_em >= inicio_mes, Vacina.aplicada_em <= hoje).count(),
+        'doses_mes_atual': base.filter(Vacina.aplicada_em >= inicio_mes, Vacina.aplicada_em <= hoje).count(),
         'animais_vacinados': base.with_entities(func.count(func.distinct(Vacina.animal_id))).scalar() or 0,
         'tutores': (
             _animais_da_clinica(clinica_id)
