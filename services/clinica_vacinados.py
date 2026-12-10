@@ -43,6 +43,9 @@ VACINAS_SUGERIDAS = (
 
 FILTROS = ('vacinados', 'sem_vacina', 'todos')
 
+#: ``User.worker`` que só a equipe recebe (nunca o próprio tutor).
+WORKERS_DE_EQUIPE = frozenset({'colaborador', 'veterinario', 'staff', 'assistente'})
+
 
 def _sem_acento(texto: str) -> str:
     texto = (texto or '').strip().casefold()
@@ -212,10 +215,13 @@ def e_equipe_da_clinica(user, clinica) -> bool:
         return True
     if getattr(user, 'clinica_id', None) != clinica.id:
         return False
-    # Colaborador cadastrado pela equipe tem ``worker``; tutor não.
-    return bool((getattr(user, 'worker', '') or '').strip()) or (
-        (getattr(user, 'role', '') or '').lower() not in ('adotante', '')
-    )
+    # Colaborador cadastrado pela equipe tem ``worker`` de equipe. Valores
+    # como 'estudante' ou 'tutor' o próprio usuário consegue obter (login de
+    # estudante), então não contam.
+    worker = (getattr(user, 'worker', '') or '').strip().lower()
+    if worker in WORKERS_DE_EQUIPE:
+        return True
+    return (getattr(user, 'role', '') or '').lower() not in ('adotante', '')
 
 
 def tutor_da_clinica(clinica_id: int, tutor_id) -> object | None:

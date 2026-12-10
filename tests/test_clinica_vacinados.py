@@ -236,3 +236,11 @@ def test_animal_de_outra_clinica_nao_recebe_dose_por_engano(client, cenario):
     )
     assert Vacina.query.filter_by(animal_id=toby.id).count() == 0
     assert db.session.get(Animal, toby.id).clinica_id == outra.id
+
+
+def test_tutor_que_entrou_como_estudante_nao_ganha_acesso(client, cenario):
+    cliente = _user('Cliente Estudante', clinica_id=cenario['clinica'].id, worker='estudante')
+    _login(client, cliente.id)
+    base = f"/clinica/{cenario['clinica'].id}/vacinados"
+    assert client.get(base).status_code == 404
+    assert client.get(f"/clinica/{cenario['clinica'].id}/vacinas-atrasadas").status_code == 404
