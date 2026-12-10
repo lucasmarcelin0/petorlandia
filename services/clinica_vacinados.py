@@ -192,6 +192,30 @@ def resumo(clinica_id: int, hoje: date | None = None) -> dict:
     }
 
 
+def e_equipe_da_clinica(user, clinica) -> bool:
+    """Equipe de verdade: dono, colaborador, veterinário da clínica ou admin.
+
+    ``User.clinica_id`` sozinho não basta: tutores cadastrados pela clínica
+    também recebem esse campo e não podem ver nem alterar outros clientes.
+    """
+    from models import ClinicStaff
+
+    if not getattr(user, 'is_authenticated', False):
+        return False
+    if (getattr(user, 'role', '') or '').lower() == 'admin':
+        return True
+    if clinica.owner_id == user.id:
+        return True
+    if getattr(getattr(user, 'veterinario', None), 'clinica_id', None) == clinica.id:
+        return True
+    if ClinicStaff.query.filter_by(clinic_id=clinica.id, user_id=user.id).first():
+        return True
+    return (
+        getattr(user, 'clinica_id', None) == clinica.id
+        and (getattr(user, 'role', '') or '').lower() not in ('adotante', '')
+    )
+
+
 def tutor_da_clinica(clinica_id: int, tutor_id) -> object | None:
     """Tutor que pertence à clínica (cadastro dela ou com animal nela)."""
     from models import Animal, User
@@ -264,7 +288,9 @@ def _achar_tutor_existente(clinica_id: int, dados: dict):
             return achado
     cpf = (dados.get('cpf') or '').strip()
     if cpf:
-        achado = User.query.filter(User.cpf == cpf, escopo).first()
+        # CPF é único no banco inteiro: procurar só no escopo da clínica
+        # levaria a um INSERT que obrigatoriamente conflita.
+        achado = User.query.filter(User.cpf == cpf).first()
         if achado:
             return achado
     nome = (dados.get('nome') or '').strip()
@@ -368,6 +394,11 @@ def obter_ou_criar_animal(clinica, tutor, dados: dict, autor) -> tuple[object, b
         .first()
     )
     if existente is not None:
+        if existente.clinica_id not in (None, clinica.id):
+            raise ValueError(
+                f'{existente.name} já está cadastrado em outra clínica. '
+                'Use outro nome ou peça ao administrador para transferir o animal.'
+            )
         if existente.clinica_id is None:
             existente.clinica_id = clinica.id
         return existente, False

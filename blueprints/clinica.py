@@ -752,13 +752,23 @@ def clinic_vacinas_atrasadas_enviar_agora(clinica_id):
     return redirect(url_for("clinic_vacinas_atrasadas", clinica_id=clinica.id))
 
 
+def _clinica_vacinados_ou_404(clinica_id):
+    """Só a equipe da clínica entra na área Vacinados (tutor vinculado não)."""
+    from services.clinica_vacinados import e_equipe_da_clinica
+
+    clinica = _clinica_da_equipe_ou_404(clinica_id)
+    if not e_equipe_da_clinica(current_user, clinica):
+        abort(404)
+    return clinica
+
+
 @bp.route("/clinica/<int:clinica_id>/vacinados")
 @login_required
 def clinic_vacinados(clinica_id):
     """Área "Vacinados": animais e doses da clínica, com cadastro rápido."""
     from services import clinica_vacinados as cv
 
-    clinica = _clinica_da_equipe_ou_404(clinica_id)
+    clinica = _clinica_vacinados_ou_404(clinica_id)
     dados = cv.listar(
         clinica.id,
         q=request.args.get("q") or "",
@@ -787,7 +797,7 @@ def clinic_vacinados_tutores(clinica_id):
     """Busca de tutores já ligados à clínica (autocompletar do formulário)."""
     from services import clinica_vacinados as cv
 
-    clinica = _clinica_da_equipe_ou_404(clinica_id)
+    clinica = _clinica_vacinados_ou_404(clinica_id)
     tutores = cv.buscar_tutores(clinica.id, request.args.get("q") or "")
     return jsonify({
         "tutores": [
@@ -812,7 +822,7 @@ def clinic_vacinados_cadastrar(clinica_id):
     """Cadastra tutor (ou usa um existente), animais e a vacina de cada um."""
     from services import clinica_vacinados as cv
 
-    clinica = _clinica_da_equipe_ou_404(clinica_id)
+    clinica = _clinica_vacinados_ou_404(clinica_id)
     tutor_dados = {
         "nome": request.form.get("tutor_nome"),
         "telefone": request.form.get("tutor_telefone"),
@@ -858,7 +868,7 @@ def clinic_vacinados_registrar_vacina(clinica_id, animal_id):
     """Registra uma dose num animal já cadastrado na clínica."""
     from services import clinica_vacinados as cv
 
-    clinica = _clinica_da_equipe_ou_404(clinica_id)
+    clinica = _clinica_vacinados_ou_404(clinica_id)
     animal = Animal.query.filter_by(id=animal_id, clinica_id=clinica.id, removido_em=None).first_or_404()
     try:
         _vacina, nova = cv.registrar_vacina(animal, request.form, current_user)
