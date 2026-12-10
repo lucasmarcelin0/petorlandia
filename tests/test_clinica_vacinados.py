@@ -194,3 +194,45 @@ def test_colaborador_da_clinica_tambem_cadastra(client, cenario):
     db.session.commit()
     _login(client, colaborador.id)
     assert client.get(f"/clinica/{cenario['clinica'].id}/vacinados").status_code == 200
+
+
+def test_tutor_vinculado_a_clinica_nao_acessa_nem_grava(client, cenario):
+    cliente = _user('Cliente Vinculado', clinica_id=cenario['clinica'].id)
+    _login(client, cliente.id)
+    base = f"/clinica/{cenario['clinica'].id}/vacinados"
+    assert client.get(base).status_code == 404
+    assert client.get(f'{base}/tutores?q=maria').status_code == 404
+    resp = client.post(f"{base}/animal/{cenario['rex'].id}/vacina", data={'vacina': 'V10'})
+    assert resp.status_code == 404
+    assert Vacina.query.filter_by(animal_id=cenario['rex'].id).count() == 0
+
+
+def test_cpf_de_tutor_de_outra_clinica_reaproveita_cadastro(client, cenario):
+    outra = Clinica(nome='Outra', owner_id=cenario['tutora'].id)
+    db.session.add(outra)
+    db.session.commit()
+    existente = _user('Carlos Lima', cpf='123.456.789-00', clinica_id=outra.id)
+    _login(client, cenario['robson'].id)
+    client.post(
+        f"/clinica/{cenario['clinica'].id}/vacinados/cadastrar",
+        data={'tutor_nome': 'Carlos L.', 'tutor_cpf': '123.456.789-00', 'animais-0-nome': 'Pipoca'},
+    )
+    assert User.query.filter_by(cpf='123.456.789-00').count() == 1
+    pipoca = Animal.query.filter_by(name='Pipoca').one()
+    assert pipoca.user_id == existente.id and pipoca.clinica_id == cenario['clinica'].id
+
+
+def test_animal_de_outra_clinica_nao_recebe_dose_por_engano(client, cenario):
+    outra = Clinica(nome='Outra', owner_id=cenario['tutora'].id)
+    db.session.add(outra)
+    db.session.commit()
+    toby = Animal(name='Toby', user_id=cenario['tutora'].id, clinica_id=outra.id)
+    db.session.add(toby)
+    db.session.commit()
+    _login(client, cenario['robson'].id)
+    client.post(
+        f"/clinica/{cenario['clinica'].id}/vacinados/cadastrar",
+        data={'tutor_id': str(cenario['tutora'].id), 'animais-0-nome': 'Toby', 'animais-0-vacina': 'V10'},
+    )
+    assert Vacina.query.filter_by(animal_id=toby.id).count() == 0
+    assert db.session.get(Animal, toby.id).clinica_id == outra.id
