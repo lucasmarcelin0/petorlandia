@@ -631,10 +631,19 @@ def clinic_value(clinica_id):
 
 
 def _clinica_da_equipe_ou_404(clinica_id):
-    """Clínica em que o usuário trabalha (admin vê qualquer uma)."""
+    """Clínica em que o usuário trabalha (admin vê qualquer uma).
+
+    ``clinicas_do_usuario`` também inclui ``User.clinica_id``, que tutores
+    cadastrados pela clínica recebem; por isso a checagem de equipe extra.
+    """
+    from services.clinica_vacinados import e_equipe_da_clinica
+
     if _is_admin():
         return Clinica.query.get_or_404(clinica_id)
-    return clinicas_do_usuario().filter(Clinica.id == clinica_id).first_or_404()
+    clinica = clinicas_do_usuario().filter(Clinica.id == clinica_id).first_or_404()
+    if not e_equipe_da_clinica(current_user, clinica):
+        abort(404)
+    return clinica
 
 
 def _pode_configurar_lembretes(clinica):
@@ -754,12 +763,7 @@ def clinic_vacinas_atrasadas_enviar_agora(clinica_id):
 
 def _clinica_vacinados_ou_404(clinica_id):
     """Só a equipe da clínica entra na área Vacinados (tutor vinculado não)."""
-    from services.clinica_vacinados import e_equipe_da_clinica
-
-    clinica = _clinica_da_equipe_ou_404(clinica_id)
-    if not e_equipe_da_clinica(current_user, clinica):
-        abort(404)
-    return clinica
+    return _clinica_da_equipe_ou_404(clinica_id)
 
 
 @bp.route("/clinica/<int:clinica_id>/vacinados")

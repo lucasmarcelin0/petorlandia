@@ -404,3 +404,17 @@ def test_lembrete_diario_antigo_nao_avisa_vacina_ja_aplicada(app, cenario, monke
 
     assert len(enviados) == 1
     assert "'Agendada'" in enviados[0]
+
+
+def test_tutor_vinculado_a_clinica_nao_ve_vacinas_atrasadas(client, cenario):
+    cliente = _user('Cliente Vinculado', clinica_id=cenario['clinica'].id)
+    _login(client, cliente.id)
+    base = f"/clinica/{cenario['clinica'].id}/vacinas-atrasadas"
+    assert client.get(base).status_code == 404
+    assert client.post(f'{base}/whatsapp', json={'tutor_id': cenario['tutor'].id}).status_code == 404
+
+
+def test_colaborador_so_com_clinica_id_continua_vendo(client, cenario):
+    colaborador = _user('Colab Sem Staff', worker='colaborador', clinica_id=cenario['clinica'].id)
+    _login(client, colaborador.id)
+    assert client.get(f"/clinica/{cenario['clinica'].id}/vacinas-atrasadas").status_code == 200

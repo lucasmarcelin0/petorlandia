@@ -210,9 +210,11 @@ def e_equipe_da_clinica(user, clinica) -> bool:
         return True
     if ClinicStaff.query.filter_by(clinic_id=clinica.id, user_id=user.id).first():
         return True
-    return (
-        getattr(user, 'clinica_id', None) == clinica.id
-        and (getattr(user, 'role', '') or '').lower() not in ('adotante', '')
+    if getattr(user, 'clinica_id', None) != clinica.id:
+        return False
+    # Colaborador cadastrado pela equipe tem ``worker``; tutor não.
+    return bool((getattr(user, 'worker', '') or '').strip()) or (
+        (getattr(user, 'role', '') or '').lower() not in ('adotante', '')
     )
 
 
