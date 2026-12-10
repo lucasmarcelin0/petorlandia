@@ -1,0 +1,313 @@
+{% extends "layout.html" %}
+{% block page_title %}Vacinados — {{ clinica.nome }} | PetOrlândia{% endblock %}
+{% block main %}
+<style>
+  .vc-hero { background: linear-gradient(135deg, #065f46, #0f766e); color: #fff; border-radius: 1.25rem; }
+  .vc-stat { font-size: clamp(1.4rem, 4vw, 2rem); font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1; }
+  .vc-card { border: 0; border-radius: 1rem; box-shadow: 0 .35rem 1.2rem rgba(15, 23, 42, .08); }
+  .vc-animal { border-radius: .9rem; border: 1px solid #e2e8f0; background: #fff; }
+  .vc-dose { display: inline-flex; gap: .35rem; align-items: center; font-size: .8rem; background: #ecfdf5;
+             color: #065f46; border-radius: 999px; padding: .15rem .6rem; margin: 0 .25rem .25rem 0; }
+  .vc-dose--vencida { background: #fef2f2; color: #991b1b; }
+  .vc-note { font-size: .8rem; color: #64748b; }
+  .vc-pet-block { border: 1px dashed #cbd5e1; border-radius: .75rem; padding: .75rem; background: #f8fafc; }
+  .vc-sugestoes .list-group-item { cursor: pointer; }
+</style>
+<div class="container py-4" style="max-width: 1120px;">
+  <a href="{{ url_for('clinic_detail', clinica_id=clinica.id) }}" class="text-decoration-none small">
+    <i class="bi bi-arrow-left me-1"></i>Voltar para {{ clinica.nome }}
+  </a>
+
+  <section class="vc-hero p-4 p-lg-5 mt-3 mb-4">
+    <div class="d-flex flex-column flex-lg-row justify-content-between gap-3 align-items-lg-end">
+      <div>
+        <span class="badge text-bg-light text-success mb-2">{{ clinica.nome }}</span>
+        <h1 class="h2 mb-2">Vacinados</h1>
+        <p class="mb-0 opacity-75">Cadastre tutor, animais e a vacina aplicada numa tela só. Os reforços entram sozinhos em "Vacinas atrasadas".</p>
+      </div>
+      <div class="d-flex gap-4">
+        <div><div class="vc-stat" data-testid="doses-mes">{{ resumo.doses_mes }}</div><div class="small opacity-75">doses no mês</div></div>
+        <div><div class="vc-stat">{{ resumo.animais_vacinados }}</div><div class="small opacity-75">animais vacinados</div></div>
+        <div><div class="vc-stat">{{ resumo.tutores }}</div><div class="small opacity-75">tutores</div></div>
+      </div>
+    </div>
+  </section>
+
+  {# ───────────── Cadastro rápido ───────────── #}
+  <div class="card vc-card mb-4" id="cadastro">
+    <div class="card-body">
+      <div class="d-flex justify-content-between align-items-center mb-2">
+        <h2 class="h5 mb-0"><i class="fa-solid fa-user-plus me-2 text-success" aria-hidden="true"></i>Adicionar tutor e animais</h2>
+        <a href="{{ url_for('clinic_vacinas_atrasadas', clinica_id=clinica.id) }}" class="small text-decoration-none">
+          <i class="fa-solid fa-syringe me-1" aria-hidden="true"></i>Vacinas atrasadas
+        </a>
+      </div>
+      <form method="post" action="{{ url_for('clinic_vacinados_cadastrar', clinica_id=clinica.id) }}" id="vc-form" autocomplete="off">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="tutor_id" id="vc-tutor-id" value="{{ tutor_pre.id if tutor_pre else '' }}">
+
+        <div id="vc-tutor-escolhido" class="alert alert-success py-2 d-flex justify-content-between align-items-center {{ '' if tutor_pre else 'd-none' }}">
+          <span><i class="fa-solid fa-user-check me-1" aria-hidden="true"></i>Tutor: <strong id="vc-tutor-nome-escolhido">{{ tutor_pre.name if tutor_pre else '' }}</strong></span>
+          <button type="button" class="btn btn-sm btn-outline-secondary" id="vc-trocar-tutor">Trocar</button>
+        </div>
+
+        <div id="vc-tutor-campos" class="{{ 'd-none' if tutor_pre else '' }}">
+          <div class="row g-2">
+            <div class="col-md-6 position-relative">
+              <label class="form-label small mb-1" for="vc-tutor-nome">Nome do tutor *</label>
+              <input type="text" class="form-control" name="tutor_nome" id="vc-tutor-nome" placeholder="Digite para buscar ou cadastrar">
+              <div class="list-group position-absolute w-100 shadow-sm vc-sugestoes d-none" id="vc-sugestoes" style="z-index: 20;"></div>
+            </div>
+            <div class="col-md-6">
+              <label class="form-label small mb-1" for="vc-tutor-telefone">Telefone / WhatsApp</label>
+              <input type="tel" class="form-control" name="tutor_telefone" id="vc-tutor-telefone" placeholder="(31) 99999-9999">
+            </div>
+            <div class="col-md-8">
+              <label class="form-label small mb-1" for="vc-tutor-endereco">Endereço</label>
+              <input type="text" class="form-control" name="tutor_endereco" id="vc-tutor-endereco" placeholder="Rua, número, bairro">
+            </div>
+            <div class="col-md-4">
+              <label class="form-label small mb-1" for="vc-tutor-cpf">CPF</label>
+              <input type="text" class="form-control" name="tutor_cpf" id="vc-tutor-cpf" inputmode="numeric">
+            </div>
+            <div class="col-12">
+              <label class="form-label small mb-1" for="vc-tutor-email">E-mail <span class="vc-note">(opcional — sem e-mail o tutor pode ser convidado depois)</span></label>
+              <input type="email" class="form-control" name="tutor_email" id="vc-tutor-email">
+            </div>
+          </div>
+        </div>
+
+        <h3 class="h6 mt-3 mb-2">Animais</h3>
+        <div id="vc-animais" class="d-grid gap-2"></div>
+        <button type="button" class="btn btn-outline-success btn-sm mt-2" id="vc-add-animal">
+          <i class="fa-solid fa-plus me-1" aria-hidden="true"></i>Mais um animal
+        </button>
+
+        <div class="d-flex justify-content-end mt-3">
+          <button type="submit" class="btn btn-success">
+            <i class="fa-solid fa-floppy-disk me-1" aria-hidden="true"></i>Salvar
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <template id="vc-animal-tpl">
+    <div class="vc-pet-block" data-vc-animal>
+      <div class="d-flex justify-content-between align-items-center mb-2">
+        <strong class="small">Animal <span data-vc-num></span></strong>
+        <button type="button" class="btn btn-sm btn-link text-danger p-0" data-vc-remove>Remover</button>
+      </div>
+      <div class="row g-2">
+        <div class="col-6 col-md-3"><input class="form-control form-control-sm" data-f="nome" placeholder="Nome *"></div>
+        <div class="col-6 col-md-2">
+          <select class="form-select form-select-sm" data-f="especie">
+            <option value="cao">Cão</option><option value="gato">Gato</option>
+          </select>
+        </div>
+        <div class="col-6 col-md-2">
+          <select class="form-select form-select-sm" data-f="sexo">
+            <option value="">Sexo</option><option value="Macho">Macho</option><option value="Fêmea">Fêmea</option>
+          </select>
+        </div>
+        <div class="col-6 col-md-2"><input class="form-control form-control-sm" data-f="idade" placeholder="Idade (ex.: 2 anos)"></div>
+        <div class="col-12 col-md-3"><input class="form-control form-control-sm" data-f="raca" placeholder="Raça (opcional)"></div>
+        <div class="col-12 col-md-3"><input class="form-control form-control-sm" data-f="vacina" list="vc-vacinas" placeholder="Vacina aplicada (opcional)"></div>
+        <div class="col-6 col-md-2"><input type="date" class="form-control form-control-sm" data-f="aplicada_em" value="{{ hoje.isoformat() }}" max="{{ hoje.isoformat() }}" aria-label="Data da aplicação"></div>
+        <div class="col-6 col-md-2"><input class="form-control form-control-sm" data-f="lote" placeholder="Lote"></div>
+        <div class="col-6 col-md-2"><input class="form-control form-control-sm" data-f="fabricante" placeholder="Fabricante"></div>
+        <div class="col-6 col-md-3">
+          <select class="form-select form-select-sm" data-f="reforco" aria-label="Reforço">
+            {% for dias, rotulo in reforcos %}<option value="{{ dias }}">{{ rotulo }}</option>{% endfor %}
+          </select>
+        </div>
+      </div>
+    </div>
+  </template>
+  <datalist id="vc-vacinas">{% for v in vacinas_sugeridas %}<option value="{{ v }}">{% endfor %}</datalist>
+
+  {# ───────────── Lista ───────────── #}
+  <form method="get" class="row g-2 align-items-center mb-3">
+    <div class="col-12 col-md-7">
+      <input type="search" name="q" value="{{ q }}" class="form-control" placeholder="Buscar por animal, tutor, telefone ou endereço" aria-label="Buscar">
+    </div>
+    <div class="col-8 col-md-3">
+      <select name="filtro" class="form-select" onchange="this.form.submit()" aria-label="Filtro">
+        <option value="vacinados" {{ 'selected' if filtro == 'vacinados' }}>Vacinados</option>
+        <option value="sem_vacina" {{ 'selected' if filtro == 'sem_vacina' }}>Sem vacina registrada</option>
+        <option value="todos" {{ 'selected' if filtro == 'todos' }}>Todos os animais</option>
+      </select>
+    </div>
+    <div class="col-4 col-md-2 d-grid"><button class="btn btn-outline-secondary">Buscar</button></div>
+  </form>
+
+  <p class="vc-note mb-2" data-testid="total-vacinados">{{ total }} animal(is){% if q %} para "{{ q }}"{% endif %}</p>
+
+  {% if not linhas %}
+    <div class="card vc-card"><div class="card-body text-center text-muted py-5">
+      Nenhum animal aqui ainda. Use o formulário acima para cadastrar o primeiro.
+    </div></div>
+  {% endif %}
+
+  <div class="d-grid gap-2">
+  {% for linha in linhas %}
+    {% set a = linha.animal %}
+    <div class="vc-animal p-3" data-testid="linha-vacinado">
+      <div class="d-flex flex-column flex-md-row justify-content-between gap-2">
+        <div>
+          <a href="{{ url_for('ficha_animal', animal_id=a.id) }}" class="fw-semibold text-decoration-none">{{ a.name }}</a>
+          <span class="vc-note">{{ a.species.name if a.species else '' }}{% if a.breed %} · {{ a.breed.name }}{% endif %}{% if a.sex %} · {{ a.sex }}{% endif %}</span>
+          {% if linha.tutor %}
+          <div class="small">
+            <i class="fa-solid fa-user me-1 text-muted" aria-hidden="true"></i>
+            <a href="{{ url_for('ficha_tutor', tutor_id=linha.tutor.id) }}" class="text-decoration-none">{{ linha.tutor.name }}</a>
+            {% if linha.tutor.phone %}<span class="text-muted"> · {{ linha.tutor.phone }}</span>{% endif %}
+            {% if linha.tutor.address %}<div class="vc-note">{{ linha.tutor.address }}</div>{% endif %}
+          </div>
+          {% endif %}
+          <div class="mt-2">
+            {% for v in linha.vacinas[:6] %}
+              {% set prox = v.proxima_dose %}
+              <span class="vc-dose {{ 'vc-dose--vencida' if prox and prox < hoje }}" title="{% if v.lote %}Lote {{ v.lote }}{% endif %}{% if prox %} · reforço {{ prox.strftime('%d/%m/%Y') }}{% endif %}">
+                <i class="fa-solid fa-syringe" aria-hidden="true"></i>{{ v.nome }} · {{ v.aplicada_em.strftime('%d/%m/%Y') if v.aplicada_em else '—' }}
+              </span>
+            {% else %}
+              <span class="vc-note">Sem vacina registrada.</span>
+            {% endfor %}
+          </div>
+        </div>
+        <div class="d-flex gap-2 align-items-start flex-shrink-0">
+          <button class="btn btn-sm btn-success" type="button" data-bs-toggle="collapse" data-bs-target="#vc-dose-{{ a.id }}">
+            <i class="fa-solid fa-plus me-1" aria-hidden="true"></i>Vacina
+          </button>
+          {% if linha.tutor %}
+          <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('clinic_vacinados', clinica_id=clinica.id, tutor_id=linha.tutor.id) }}#cadastro">
+            <i class="fa-solid fa-paw me-1" aria-hidden="true"></i>Animal p/ tutor
+          </a>
+          {% endif %}
+        </div>
+      </div>
+      <div class="collapse mt-2" id="vc-dose-{{ a.id }}">
+        <form method="post" action="{{ url_for('clinic_vacinados_registrar_vacina', clinica_id=clinica.id, animal_id=a.id) }}" class="row g-2">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="voltar" value="{{ request.full_path }}">
+          <div class="col-12 col-md-3"><input class="form-control form-control-sm" name="vacina" list="vc-vacinas" placeholder="Vacina *" required></div>
+          <div class="col-6 col-md-2"><input type="date" class="form-control form-control-sm" name="aplicada_em" value="{{ hoje.isoformat() }}" max="{{ hoje.isoformat() }}" aria-label="Data"></div>
+          <div class="col-6 col-md-2"><input class="form-control form-control-sm" name="lote" placeholder="Lote"></div>
+          <div class="col-6 col-md-2"><input class="form-control form-control-sm" name="fabricante" placeholder="Fabricante"></div>
+          <div class="col-6 col-md-2">
+            <select class="form-select form-select-sm" name="reforco" aria-label="Reforço">
+              {% for dias, rotulo in reforcos %}<option value="{{ dias }}">{{ rotulo }}</option>{% endfor %}
+            </select>
+          </div>
+          <div class="col-12 col-md-1 d-grid"><button class="btn btn-sm btn-success">Salvar</button></div>
+        </form>
+      </div>
+    </div>
+  {% endfor %}
+  </div>
+
+  {% if tem_mais or pagina > 1 %}
+  <div class="d-flex justify-content-between mt-3">
+    {% if pagina > 1 %}
+      <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('clinic_vacinados', clinica_id=clinica.id, q=q, filtro=filtro, pagina=pagina-1) }}">← Anteriores</a>
+    {% else %}<span></span>{% endif %}
+    {% if tem_mais %}
+      <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('clinic_vacinados', clinica_id=clinica.id, q=q, filtro=filtro, pagina=pagina+1) }}">Próximos →</a>
+    {% endif %}
+  </div>
+  {% endif %}
+</div>
+
+<script>
+(function () {
+  const lista = document.getElementById('vc-animais');
+  const tpl = document.getElementById('vc-animal-tpl');
+  let seq = 0;
+
+  function renumerar() {
+    lista.querySelectorAll('[data-vc-animal]').forEach((bloco, i) => {
+      bloco.querySelector('[data-vc-num]').textContent = i + 1;
+      bloco.querySelector('[data-vc-remove]').classList.toggle('d-none', lista.children.length < 2);
+    });
+  }
+
+  function addAnimal() {
+    const idx = seq++;
+    const node = tpl.content.firstElementChild.cloneNode(true);
+    node.querySelectorAll('[data-f]').forEach((el) => { el.name = `animais-${idx}-${el.dataset.f}`; });
+    node.querySelector('[data-vc-remove]').addEventListener('click', () => { node.remove(); renumerar(); });
+    lista.appendChild(node);
+    renumerar();
+    return node;
+  }
+
+  document.getElementById('vc-add-animal').addEventListener('click', () => {
+    addAnimal().querySelector('[data-f="nome"]').focus();
+  });
+  addAnimal();
+
+  // Tutor existente: busca enquanto digita.
+  const tutorId = document.getElementById('vc-tutor-id');
+  const campos = document.getElementById('vc-tutor-campos');
+  const escolhido = document.getElementById('vc-tutor-escolhido');
+  const nomeEscolhido = document.getElementById('vc-tutor-nome-escolhido');
+  const nome = document.getElementById('vc-tutor-nome');
+  const sugestoes = document.getElementById('vc-sugestoes');
+  const urlBusca = "{{ url_for('clinic_vacinados_tutores', clinica_id=clinica.id) }}";
+  let timer = null;
+
+  function escolher(t) {
+    tutorId.value = t.id;
+    nomeEscolhido.textContent = t.nome + (t.telefone ? ` · ${t.telefone}` : '');
+    escolhido.classList.remove('d-none');
+    campos.classList.add('d-none');
+    sugestoes.classList.add('d-none');
+  }
+
+  document.getElementById('vc-trocar-tutor').addEventListener('click', () => {
+    tutorId.value = '';
+    escolhido.classList.add('d-none');
+    campos.classList.remove('d-none');
+    nome.focus();
+  });
+
+  nome.addEventListener('input', () => {
+    clearTimeout(timer);
+    const q = nome.value.trim();
+    if (q.length < 2) { sugestoes.classList.add('d-none'); return; }
+    timer = setTimeout(async () => {
+      try {
+        const resp = await fetch(`${urlBusca}?q=${encodeURIComponent(q)}`, { headers: { Accept: 'application/json' } });
+        const data = await resp.json();
+        sugestoes.innerHTML = '';
+        (data.tutores || []).forEach((t) => {
+          const item = document.createElement('button');
+          item.type = 'button';
+          item.className = 'list-group-item list-group-item-action small';
+          const animais = t.animais.length ? ` — ${t.animais.join(', ')}` : '';
+          item.textContent = `Usar ${t.nome}${t.telefone ? ' · ' + t.telefone : ''}${animais}`;
+          item.addEventListener('click', () => escolher(t));
+          sugestoes.appendChild(item);
+        });
+        sugestoes.classList.toggle('d-none', !sugestoes.children.length);
+      } catch (e) { sugestoes.classList.add('d-none'); }
+    }, 250);
+  });
+  document.addEventListener('click', (ev) => {
+    if (!sugestoes.contains(ev.target) && ev.target !== nome) sugestoes.classList.add('d-none');
+  });
+
+  function avisar(el, msg) {
+    el.setCustomValidity(msg);
+    el.reportValidity();
+    el.addEventListener('input', () => el.setCustomValidity(''), { once: true });
+  }
+  document.getElementById('vc-form').addEventListener('submit', (ev) => {
+    const nomes = [...lista.querySelectorAll('[data-f="nome"]')];
+    if (!tutorId.value && !nome.value.trim()) { ev.preventDefault(); avisar(nome, 'Informe o nome do tutor.'); return; }
+    if (!nomes.some((el) => el.value.trim())) { ev.preventDefault(); avisar(nomes[0], 'Informe ao menos um animal.'); }
+  });
+})();
+</script>
+{% endblock %}

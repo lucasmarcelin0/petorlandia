@@ -752,6 +752,131 @@ def clinic_vacinas_atrasadas_enviar_agora(clinica_id):
     return redirect(url_for("clinic_vacinas_atrasadas", clinica_id=clinica.id))
 
 
+@bp.route("/clinica/<int:clinica_id>/vacinados")
+@login_required
+def clinic_vacinados(clinica_id):
+    """Área "Vacinados": animais e doses da clínica, com cadastro rápido."""
+    from services import clinica_vacinados as cv
+
+    clinica = _clinica_da_equipe_ou_404(clinica_id)
+    dados = cv.listar(
+        clinica.id,
+        q=request.args.get("q") or "",
+        filtro=request.args.get("filtro") or "vacinados",
+        pagina=request.args.get("pagina", 1, type=int) or 1,
+    )
+    tutor_pre = None
+    if request.args.get("tutor_id"):
+        tutor_pre = cv.tutor_da_clinica(clinica.id, request.args.get("tutor_id"))
+    track_event("clinic_vaccinated_viewed", feature="clinic_vaccinated", stage=dados["filtro"])
+    return render_template(
+        "clinica/vacinados.html",
+        clinica=clinica,
+        resumo=cv.resumo(clinica.id),
+        reforcos=cv.REFORCOS,
+        vacinas_sugeridas=cv.VACINAS_SUGERIDAS,
+        tutor_pre=tutor_pre,
+        hoje=cv.now_in_brazil().date(),
+        **dados,
+    )
+
+
+@bp.route("/clinica/<int:clinica_id>/vacinados/tutores")
+@login_required
+def clinic_vacinados_tutores(clinica_id):
+    """Busca de tutores já ligados à clínica (autocompletar do formulário)."""
+    from services import clinica_vacinados as cv
+
+    clinica = _clinica_da_equipe_ou_404(clinica_id)
+    tutores = cv.buscar_tutores(clinica.id, request.args.get("q") or "")
+    return jsonify({
+        "tutores": [
+            {
+                "id": t.id,
+                "nome": t.name,
+                "telefone": t.phone or "",
+                "endereco": t.address or "",
+                "animais": [
+                    a.name for a in t.animals
+                    if a.clinica_id == clinica.id and a.removido_em is None
+                ][:6],
+            }
+            for t in tutores
+        ]
+    })
+
+
+@bp.route("/clinica/<int:clinica_id>/vacinados/cadastrar", methods=["POST"])
+@login_required
+def clinic_vacinados_cadastrar(clinica_id):
+    """Cadastra tutor (ou usa um existente), animais e a vacina de cada um."""
+    from services import clinica_vacinados as cv
+
+    clinica = _clinica_da_equipe_ou_404(clinica_id)
+    tutor_dados = {
+        "nome": request.form.get("tutor_nome"),
+        "telefone": request.form.get("tutor_telefone"),
+        "email": request.form.get("tutor_email"),
+        "cpf": request.form.get("tutor_cpf"),
+        "endereco": request.form.get("tutor_endereco"),
+    }
+    try:
+        resultado = cv.cadastrar(
+            clinica,
+            current_user,
+            tutor_dados,
+            cv.animais_do_form(request.form),
+            tutor_id=request.form.get("tutor_id") or None,
+        )
+        db.session.commit()
+    except ValueError as exc:
+        db.session.rollback()
+        flash(str(exc), "warning")
+        return redirect(url_for("clinic_vacinados", clinica_id=clinica.id))
+    except Exception:
+        db.session.rollback()
+        current_app.logger.exception("Falha ao cadastrar na área Vacinados")
+        flash("Não foi possível salvar agora. Tente novamente.", "danger")
+        return redirect(url_for("clinic_vacinados", clinica_id=clinica.id))
+
+    tutor = resultado["tutor"]
+    novos = sum(1 for a in resultado["animais"] if a["criado"])
+    partes = [("Tutor cadastrado" if resultado["tutor_criado"] else "Tutor já existente") + f": {tutor.name}"]
+    if novos:
+        partes.append(f"{novos} animal(is) novo(s)")
+    if resultado["vacinas"]:
+        partes.append(f"{resultado['vacinas']} vacina(s) registrada(s)")
+    flash(". ".join(partes) + ".", "success")
+    track_event("clinic_vaccinated_created", feature="clinic_vaccinated",
+                stage="tutor_novo" if resultado["tutor_criado"] else "tutor_existente")
+    return redirect(url_for("clinic_vacinados", clinica_id=clinica.id, filtro="todos", q=tutor.name))
+
+
+@bp.route("/clinica/<int:clinica_id>/vacinados/animal/<int:animal_id>/vacina", methods=["POST"])
+@login_required
+def clinic_vacinados_registrar_vacina(clinica_id, animal_id):
+    """Registra uma dose num animal já cadastrado na clínica."""
+    from services import clinica_vacinados as cv
+
+    clinica = _clinica_da_equipe_ou_404(clinica_id)
+    animal = Animal.query.filter_by(id=animal_id, clinica_id=clinica.id, removido_em=None).first_or_404()
+    try:
+        _vacina, nova = cv.registrar_vacina(animal, request.form, current_user)
+        db.session.commit()
+    except ValueError as exc:
+        db.session.rollback()
+        flash(str(exc), "warning")
+    else:
+        if nova:
+            flash(f"Vacina registrada para {animal.name}.", "success")
+        else:
+            flash(f"Essa dose de {animal.name} já estava registrada.", "info")
+    destino = request.form.get("voltar") or ""
+    if destino.startswith("/") and not destino.startswith("//"):
+        return redirect(destino)
+    return redirect(url_for("clinic_vacinados", clinica_id=clinica.id))
+
+
 @bp.route("/lembretes-vacina/sair/<string:token>", methods=["GET", "POST"])
 def lembretes_vacina_sair(token):
     """Descadastro dos lembretes automáticos de vacina (link do e-mail).
