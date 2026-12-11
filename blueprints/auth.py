@@ -81,44 +81,62 @@ def upload_to_s3(*args, **kwargs):
 
 
 
+def pode_receber_link_de_senha(user) -> bool:
+    return bool(
+        user
+        and not getattr(user, 'email_is_placeholder', False)
+        and not is_placeholder_email(user.email)
+    )
+
+
+def enviar_link_redefinicao_senha(user) -> bool:
+    """Envia ao e-mail da própria conta o link de definir/redefinir senha.
+
+    Devolve ``False`` se o envio falhar (SMTP ausente ou fora do ar).
+    """
+    token = s.dumps(user.email, salt='password-reset-salt')
+    base_url = os.environ.get('FRONTEND_URL', 'http://127.0.0.1:5000')
+    link = f"{base_url}{url_for('reset_password', token=token)}"
+
+    msg = MailMessage(
+        subject='Redefinir sua senha - PetOrlândia',
+        sender=current_app.config['MAIL_DEFAULT_SENDER'],
+        recipients=[user.email],
+        body=f'Clique no link para redefinir sua senha: {link}',
+        html=f""" 
+            <!DOCTYPE html>
+            <html lang="pt-BR">
+            <head><meta charset="UTF-8"><title>Redefinição de Senha</title></head>
+            <body style="font-family: Arial; padding: 20px;">
+                <h2>🐾 PetOrlândia</h2>
+                <p>Recebemos uma solicitação para redefinir sua senha.</p>
+                <p><a href="{link}" style="background:#0d6efd;color:white;padding:10px 20px;text-decoration:none;border-radius:5px;">Redefinir Senha</a></p>
+                <p>Se você não solicitou, ignore este e-mail.</p>
+                <hr><small>PetOrlândia • Cuidando com amor dos seus melhores amigos</small>
+            </body>
+            </html>
+        """
+    )
+    try:
+        mail.send(msg)
+    except Exception as exc:  # noqa: BLE001 - evita erro 500 quando SMTP não está configurado
+        current_app.logger.warning(
+            "Falha ao enviar e-mail de redefinição de senha para %s: %s",
+            user.email,
+            exc,
+        )
+        return False
+    return True
+
+
 @bp.route("/reset_password_request", methods=['GET', 'POST'])
 @limiter.limit("5 per minute", methods=["POST"])
 def reset_password_request():
     form = ResetPasswordRequestForm()
     if form.validate_on_submit():
         user = User.query.filter_by(email=form.email.data).first()
-        if user and not getattr(user, 'email_is_placeholder', False) and not is_placeholder_email(user.email):
-            token = s.dumps(user.email, salt='password-reset-salt')
-            base_url = os.environ.get('FRONTEND_URL', 'http://127.0.0.1:5000')
-            link = f"{base_url}{url_for('reset_password', token=token)}"
-
-            msg = MailMessage(
-                subject='Redefinir sua senha - PetOrlândia',
-                sender=current_app.config['MAIL_DEFAULT_SENDER'],
-                recipients=[user.email],
-                body=f'Clique no link para redefinir sua senha: {link}',
-                html=f""" 
-                    <!DOCTYPE html>
-                    <html lang="pt-BR">
-                    <head><meta charset="UTF-8"><title>Redefinição de Senha</title></head>
-                    <body style="font-family: Arial; padding: 20px;">
-                        <h2>🐾 PetOrlândia</h2>
-                        <p>Recebemos uma solicitação para redefinir sua senha.</p>
-                        <p><a href="{link}" style="background:#0d6efd;color:white;padding:10px 20px;text-decoration:none;border-radius:5px;">Redefinir Senha</a></p>
-                        <p>Se você não solicitou, ignore este e-mail.</p>
-                        <hr><small>PetOrlândia • Cuidando com amor dos seus melhores amigos</small>
-                    </body>
-                    </html>
-                """
-            )
-            try:
-                mail.send(msg)
-            except Exception as exc:  # noqa: BLE001 - evita erro 500 quando SMTP não está configurado
-                current_app.logger.warning(
-                    "Falha ao enviar e-mail de redefinição de senha para %s: %s",
-                    user.email,
-                    exc,
-                )
+        if pode_receber_link_de_senha(user):
+            if not enviar_link_redefinicao_senha(user):
                 message = (
                     "Não foi possível enviar o e-mail de redefinição agora. "
                     "Verifique a configuração de e-mail e tente novamente."

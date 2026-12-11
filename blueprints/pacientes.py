@@ -494,6 +494,7 @@ def portal_resultados():
         'emitidos': [],
         'do_tutor': [],
         'eh_laudante': False,
+        'clinicas_atendidas': [],
         'protocolo': request.args.get('protocolo', ''),
     }
     if current_user.is_authenticated:
@@ -504,6 +505,8 @@ def portal_resultados():
             has_veterinarian_profile(current_user)
             or (getattr(current_user, 'role', '') or '').lower() == 'admin'
         )
+        if contexto['eh_laudante']:
+            contexto['clinicas_atendidas'] = portal.clinicas_atendidas(current_user)
     track_event('portal_resultados_viewed', channel='web')
     return render_template(
         'resultados/portal.html',
@@ -613,6 +616,221 @@ def exames_imagem_anexar_pdf(exame_id):
         return redirect(url_for('portal_resultado_logado', exame_id=exame.id))
 
     return render_template('resultados/anexar_pdf.html', exame=exame)
+
+
+# ---------------------------------------------------------------------------
+# Acesso inicial da clínica solicitante ao portal
+# ---------------------------------------------------------------------------
+
+def _portal_marcar_convite_usado(convite):
+    from app import BR_TZ
+
+    if convite is not None and not convite.used_at:
+        convite.used_at = datetime.now(BR_TZ)
+
+
+def _portal_avisar_laudante(convite, clinica, usuario):
+    from models import Notification
+
+    laudante_id = getattr(convite, 'created_by_id', None)
+    if not laudante_id or laudante_id == getattr(usuario, 'id', None):
+        return
+    db.session.add(Notification(
+        user_id=laudante_id,
+        message=f'{clinica.nome} ativou o acesso ao Portal de Resultados.',
+        channel='app',
+        kind='exam_report',
+    ))
+
+
+def _portal_vincular_responsavel(convite, clinica, usuario, telefone=None, email=None):
+    from document_utils import normalize_phone
+    from template_filters import normalize_email
+
+    clinica.owner_id = usuario.id
+    if not getattr(usuario, 'clinica_id', None):
+        usuario.clinica_id = clinica.id
+    if not clinica.email and email:
+        clinica.email = normalize_email(email)
+    if not clinica.telefone and telefone:
+        clinica.telefone = normalize_phone(telefone)
+    _portal_marcar_convite_usado(convite)
+    _portal_avisar_laudante(convite, clinica, usuario)
+    db.session.add_all([clinica, usuario])
+
+
+@bp.route('/resultados/acesso-clinica/<string:token>', methods=['GET', 'POST'])
+@limiter.limit('10 per minute; 40 per hour', methods=['POST'])
+def portal_acesso_clinica(token):
+    """Ativa o acesso da clínica solicitante a partir do link do laudante.
+
+    Nunca troca a senha de conta existente nem toma a clínica de quem já a
+    administra: nesses casos a pessoa entra com a própria conta, recupera a
+    senha pelo e-mail cadastrado ou pede inclusão na equipe.
+    """
+    from flask_login import login_user
+
+    from app import find_users_by_phone
+    from blueprints.auth import enviar_link_redefinicao_senha, pode_receber_link_de_senha
+    from document_utils import is_valid_phone, normalize_phone
+    from services import portal_resultados as portal
+    from services.clinica_vacinados import e_equipe_da_clinica
+    from template_filters import normalize_email
+
+    convite = portal.convite_clinica_valido(token)
+    clinica = db.session.get(Clinica, convite.clinica_id) if convite else None
+    if not clinica:
+        return render_template('resultados/acesso_clinica.html', estado='invalido', clinica=None), 404
+
+    portal_url = url_for('portal_resultados')
+    if current_user.is_authenticated and e_equipe_da_clinica(current_user, clinica):
+        _portal_marcar_convite_usado(convite)
+        db.session.commit()
+        flash(f'Você já faz parte da equipe da {clinica.nome}. Os laudos liberados para vocês estão abaixo.', 'info')
+        return redirect(portal_url)
+
+    membros = portal.membros_da_equipe(clinica)
+    dono = db.session.get(User, clinica.owner_id) if clinica.owner_id else None
+    estado = 'tem_conta' if membros else 'ativar'
+    dados = {
+        'nome': (request.form.get('nome') or '').strip(),
+        'email': (request.form.get('email') or '').strip(),
+        'telefone': (request.form.get('telefone') or '').strip(),
+    }
+    erros = []
+    pode_enviar_senha = bool(dono and pode_receber_link_de_senha(dono))
+
+    if request.method == 'POST':
+        acao = request.form.get('acao') or ''
+        if estado == 'tem_conta' and acao == 'enviar_senha':
+            if pode_enviar_senha and enviar_link_redefinicao_senha(dono):
+                track_event('portal_clinica_senha_enviada', channel='web')
+                flash(
+                    f'Enviamos para {portal.mascarar_email(dono.email)} o link para criar a senha. '
+                    'Depois de criar, entre com esse e-mail para ver os laudos da clínica.',
+                    'success',
+                )
+                return redirect(url_for('login_view', next=portal_url))
+            erros.append(
+                'Não conseguimos enviar o e-mail agora. Peça ao laudante para conferir o e-mail '
+                'da clínica ou tente de novo mais tarde.'
+            )
+        elif estado == 'ativar' and current_user.is_authenticated:
+            telefone = dados['telefone'] or current_user.phone
+            if not (
+                portal.contato_confere(clinica, current_user.email, current_user.phone)
+                or portal.contato_confere(clinica, None, dados['telefone'])
+            ):
+                erros.append(
+                    'Para vincular sua conta, informe o celular que a clínica usa com o laudante '
+                    '(o mesmo que recebe os laudos).'
+                )
+            else:
+                _portal_vincular_responsavel(convite, clinica, current_user, telefone=telefone, email=current_user.email)
+                db.session.commit()
+                track_event('portal_clinica_ativada', channel='web')
+                flash(f'Pronto! Sua conta agora acessa os laudos da {clinica.nome}.', 'success')
+                return redirect(portal_url)
+        elif estado == 'ativar':
+            email = normalize_email(dados['email']) or ''
+            senha = request.form.get('senha') or ''
+            confirmar = request.form.get('confirmar_senha') or ''
+            if len(dados['nome']) < 2:
+                erros.append('Informe o nome do responsável.')
+            if not email or '@' not in email or is_placeholder_email(email):
+                erros.append('Informe um e-mail válido: ele será o login da clínica.')
+            if dados['telefone'] and not is_valid_phone(dados['telefone']):
+                erros.append('Confira o celular com DDD.')
+            if len(senha) < 6:
+                erros.append('A senha precisa ter pelo menos 6 caracteres.')
+            elif senha != confirmar:
+                erros.append('As senhas não conferem.')
+            existente = User.query.filter(func.lower(User.email) == email).first() if email else None
+            if not erros and existente:
+                estado = 'email_em_uso'
+            elif not erros and not portal.contato_confere(clinica, email, dados['telefone']):
+                erros.append(
+                    'Informe o e-mail ou o celular que a clínica usa com o laudante '
+                    '(o mesmo que recebe os laudos). Se mudou, peça ao laudante para atualizar.'
+                )
+            if not erros and estado == 'ativar':
+                telefone = normalize_phone(dados['telefone']) if dados['telefone'] else None
+                usuario = User(
+                    name=dados['nome'][:120],
+                    email=email,
+                    phone=telefone if telefone and not find_users_by_phone(telefone) else None,
+                    role='adotante',
+                    worker='colaborador',
+                    clinica_id=clinica.id,
+                )
+                usuario.set_password(senha)
+                db.session.add(usuario)
+                db.session.flush()
+                _portal_vincular_responsavel(convite, clinica, usuario, telefone=telefone, email=email)
+                db.session.commit()
+                login_user(usuario)
+                track_event('portal_clinica_ativada', channel='web')
+                flash(
+                    f'Acesso da {clinica.nome} ativado. Os laudos liberados para vocês aparecem aqui; '
+                    'para incluir colegas, use a equipe da clínica.',
+                    'success',
+                )
+                return redirect(portal_url)
+
+    status = 400 if erros else 200
+    return render_template(
+        'resultados/acesso_clinica.html',
+        estado=estado,
+        clinica=clinica,
+        convite=convite,
+        dados=dados,
+        erros=erros,
+        dono_email=portal.mascarar_email(dono.email) if pode_enviar_senha else '',
+        pode_enviar_senha=pode_enviar_senha,
+        login_url=url_for('login_view', next=request.path),
+        laudante=getattr(convite, 'created_by', None),
+    ), status
+
+
+@bp.route('/resultados/clinicas/<int:clinica_id>/convite', methods=['GET', 'POST'])
+@login_required
+def portal_convite_clinica(clinica_id):
+    """Laudante gera (ou reaproveita) o link de acesso inicial de uma clínica."""
+    from app import _create_external_onboarding_invite, _web_whatsapp_url
+    from services import portal_resultados as portal
+
+    clinica = db.session.get(Clinica, clinica_id)
+    if not clinica:
+        abort(404)
+    if not portal.usuario_atende_clinica(current_user, clinica):
+        abort(403)
+    convite = portal.convite_clinica_vigente(clinica)
+    if request.method == 'POST' and convite is None:
+        convite = _create_external_onboarding_invite(
+            'clinic',
+            current_user,
+            clinic=clinica,
+            message=f'Acesso ao Portal de Resultados para {clinica.nome}.',
+        )
+        if convite is None:
+            abort(503)
+        db.session.commit()
+        track_event('portal_clinica_convite_gerado', channel='web')
+        return redirect(url_for('portal_convite_clinica', clinica_id=clinica.id))
+    link = portal.url_acesso_clinica(convite) if convite else None
+    mensagem = portal.mensagem_convite_clinica(clinica, link, getattr(current_user, 'name', None)) if link else None
+    whatsapp_url = None
+    if mensagem:
+        whatsapp_url = _web_whatsapp_url(clinica.telefone, mensagem) or f'https://wa.me/?text={quote(mensagem)}'
+    return render_template(
+        'resultados/convite_clinica.html',
+        clinica=clinica,
+        convite=convite,
+        link=link,
+        mensagem=mensagem,
+        whatsapp_url=whatsapp_url,
+        situacao=portal.situacao_acesso_clinica(clinica),
+    )
 
 
 @bp.route('/meus-animais')

@@ -303,3 +303,223 @@ def usuario_gerencia(user, exame) -> bool:
     if not user or not exame:
         return False
     return _papel(user) == 'admin' or exame.profissional_id == getattr(user, 'id', None)
+
+
+# ---------------------------------------------------------------------------
+# Acesso inicial da clínica solicitante
+# ---------------------------------------------------------------------------
+#
+# O laudante envia um link (convite do tipo ``clinic``). Quem o abre ativa a
+# conta da clínica e passa a ver no portal os laudos liberados para ela. A
+# regra protege o que já existe: nunca troca a senha de uma conta existente
+# (quem já tem conta entra com ela ou recupera a senha pelo próprio e-mail)
+# e nunca toma a clínica de quem já é responsável ou integra a equipe.
+
+SITUACAO_ATIVA = 'ativa'
+SITUACAO_AGUARDANDO = 'aguardando'
+SITUACAO_SEM_CONTA = 'sem_conta'
+
+
+def _emails_validos(*valores) -> set[str]:
+    from template_filters import normalize_email
+    from models.usuarios import is_placeholder_email
+
+    emails = set()
+    for valor in valores:
+        email = normalize_email(valor) or ''
+        if email and not is_placeholder_email(email):
+            emails.add(email)
+    return emails
+
+
+def _telefones_validos(*valores) -> list[str]:
+    from document_utils import phone_national_digits
+
+    return [valor for valor in valores if valor and phone_national_digits(valor)]
+
+
+def contatos_conhecidos_da_clinica(clinica) -> tuple[set[str], list[str]]:
+    """E-mails e celulares já registrados para a clínica e seu responsável."""
+    dono = getattr(clinica, 'owner', None)
+    emails = _emails_validos(getattr(clinica, 'email', None), getattr(dono, 'email', None))
+    telefones = _telefones_validos(getattr(clinica, 'telefone', None), getattr(dono, 'phone', None))
+    return emails, telefones
+
+
+def contato_confere(clinica, email=None, telefone=None) -> bool:
+    """O e-mail ou o celular informado é um contato conhecido da clínica.
+
+    Sem nenhum contato registrado, o próprio link (segredo de 30 dias enviado
+    pelo laudante) é a prova de acesso.
+    """
+    from document_utils import same_phone
+
+    emails, telefones = contatos_conhecidos_da_clinica(clinica)
+    if not emails and not telefones:
+        return True
+    if emails & _emails_validos(email):
+        return True
+    return bool(telefone and any(same_phone(telefone, conhecido) for conhecido in telefones))
+
+
+def membros_da_equipe(clinica) -> list:
+    """Contas que já respondem pela clínica: dono, veterinários e equipe."""
+    from models import ClinicStaff, User, Veterinario
+
+    if not clinica:
+        return []
+    ids = set()
+    if getattr(clinica, 'owner_id', None):
+        ids.add(clinica.owner_id)
+    ids.update(
+        row[0] for row in Veterinario.query.with_entities(Veterinario.user_id)
+        .filter(Veterinario.clinica_id == clinica.id, Veterinario.user_id.isnot(None)).all()
+    )
+    ids.update(
+        row[0] for row in ClinicStaff.query.with_entities(ClinicStaff.user_id)
+        .filter(ClinicStaff.clinic_id == clinica.id).all()
+    )
+    # Mesma regra de ``e_equipe_da_clinica``: ``clinica_id`` só conta com
+    # função de equipe (tutores cadastrados pela clínica também o recebem).
+    from sqlalchemy import and_, func
+
+    from services.clinica_vacinados import WORKERS_DE_EQUIPE
+
+    ids.update(
+        row[0] for row in User.query.with_entities(User.id).filter(
+            User.clinica_id == clinica.id,
+            or_(
+                func.lower(User.worker).in_(sorted(WORKERS_DE_EQUIPE)),
+                and_(User.role.isnot(None), func.lower(User.role).notin_(['adotante', ''])),
+            ),
+        ).all()
+    )
+    if not ids:
+        return []
+    return User.query.filter(User.id.in_(sorted(ids))).all()
+
+
+def situacao_acesso_clinica(clinica) -> str:
+    """``ativa`` (alguém da equipe já entrou), ``aguardando`` ou ``sem_conta``."""
+    membros = membros_da_equipe(clinica)
+    if not membros:
+        return SITUACAO_SEM_CONTA
+    if any(getattr(membro, 'last_login', None) for membro in membros):
+        return SITUACAO_ATIVA
+    return SITUACAO_AGUARDANDO
+
+
+def mascarar_email(email) -> str:
+    email = (email or '').strip()
+    if '@' not in email:
+        return ''
+    usuario, dominio = email.split('@', 1)
+    visivel = usuario[:2] if len(usuario) > 3 else usuario[:1]
+    return f'{visivel}{"*" * max(len(usuario) - len(visivel), 3)}@{dominio}'
+
+
+def convite_clinica_valido(token):
+    """Convite ``clinic`` ainda no prazo, ou ``None``."""
+    from datetime import datetime
+
+    from app import BR_TZ, _ensure_external_onboarding_invite_table
+    from models import ExternalOnboardingInvite
+
+    token = (token or '').strip()
+    if not token or not _ensure_external_onboarding_invite_table():
+        return None
+    convite = ExternalOnboardingInvite.query.filter_by(token=token).first()
+    if not convite or convite.invite_type != 'clinic' or not convite.clinica_id:
+        return None
+    expira = convite.expires_at
+    if expira is not None:
+        agora = datetime.now(BR_TZ)
+        if expira.tzinfo is None:
+            agora = agora.replace(tzinfo=None)
+        if expira < agora:
+            return None
+    return convite
+
+
+def url_acesso_clinica(convite, *, external: bool = True) -> str | None:
+    if not convite or not has_request_context():
+        return None
+    return url_for('portal_acesso_clinica', token=convite.token, _external=external)
+
+
+def convite_clinica_vigente(clinica):
+    """Convite ``clinic`` mais recente e no prazo para a clínica, se houver."""
+    from datetime import datetime
+
+    from app import BR_TZ, _ensure_external_onboarding_invite_table
+    from models import ExternalOnboardingInvite
+
+    if not clinica or not _ensure_external_onboarding_invite_table():
+        return None
+    agora = datetime.now(BR_TZ)
+    convites = (
+        ExternalOnboardingInvite.query
+        .filter_by(invite_type='clinic', clinica_id=clinica.id)
+        .order_by(ExternalOnboardingInvite.created_at.desc(), ExternalOnboardingInvite.id.desc())
+        .limit(10)
+        .all()
+    )
+    for convite in convites:
+        expira = convite.expires_at
+        if expira is None:
+            return convite
+        referencia = agora if expira.tzinfo else agora.replace(tzinfo=None)
+        if expira >= referencia:
+            return convite
+    return None
+
+
+def clinicas_atendidas(user) -> list:
+    """Clínicas solicitantes dos laudos que o usuário emitiu, com a situação do acesso."""
+    from models import Clinica, ExameImagem
+
+    if not user:
+        return []
+    filtro = _filtro_emitidos(user)
+    query = db.session.query(ExameImagem.clinica_requisitante_id).filter(
+        ExameImagem.clinica_requisitante_id.isnot(None)
+    )
+    if filtro is not None:
+        from helpers import has_veterinarian_profile
+
+        if not has_veterinarian_profile(user) and not clinicas_laudantes_do_usuario(user):
+            return []
+        query = query.filter(filtro)
+    ids = {row[0] for row in query.distinct().limit(200).all()}
+    if not ids:
+        return []
+    clinicas = Clinica.query.filter(Clinica.id.in_(sorted(ids))).order_by(Clinica.nome).all()
+    return [
+        {'clinica': clinica, 'situacao': situacao_acesso_clinica(clinica)}
+        for clinica in clinicas
+    ]
+
+
+def usuario_atende_clinica(user, clinica) -> bool:
+    """Laudante que emitiu exame para a clínica (ou admin) pode convidá-la."""
+    from models import ExameImagem
+
+    if not user or not clinica:
+        return False
+    if _papel(user) == 'admin':
+        return True
+    filtro = _filtro_emitidos(user)
+    query = ExameImagem.query.filter(ExameImagem.clinica_requisitante_id == clinica.id)
+    if filtro is not None:
+        query = query.filter(filtro)
+    return db.session.query(query.exists()).scalar()
+
+
+def mensagem_convite_clinica(clinica, url: str, laudante_nome: str | None = None) -> str:
+    nome = getattr(clinica, 'nome', None) or 'sua clínica'
+    origem = f' por {laudante_nome}' if laudante_nome else ''
+    return (
+        f'Olá, equipe da {nome}! Os laudos de ultrassom e raio-X emitidos{origem} '
+        f'para vocês ficam no Portal de Resultados do PetOrlândia. '
+        f'Ative o acesso da clínica (leva 1 minuto) pelo link: {url}'
+    )

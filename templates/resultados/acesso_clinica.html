@@ -1,0 +1,135 @@
+{% extends "layout.html" %}
+
+{% block page_title %}Ativar acesso da clínica — Portal de Resultados | PetOrlândia{% endblock %}
+{% block head %}<meta name="robots" content="noindex,nofollow">{% endblock %}
+
+{% block main %}
+{% include 'resultados/_estilo.html' %}
+<div class="resultados-page py-4" style="max-width: 640px;">
+  {% if estado == 'invalido' %}
+  <section class="resultados-card">
+    <h1 class="h4"><i class="fa-solid fa-link-slash" aria-hidden="true"></i> Link indisponível</h1>
+    <p class="mb-3">
+      Este link de acesso expirou ou não existe. Peça um novo ao laudante que enviou os exames,
+      ou abra um resultado com o protocolo e o código da mensagem.
+    </p>
+    <a class="btn btn-primary" href="{{ url_for('portal_resultados') }}">Ir ao Portal de Resultados</a>
+  </section>
+  {% else %}
+  <section class="resultados-card">
+    <span class="resultados-kicker"><i class="fa-solid fa-hospital" aria-hidden="true"></i> Portal de Resultados</span>
+    <h1 class="h4 mt-1">Acesso da {{ clinica.nome }}</h1>
+    <p class="text-muted">
+      {% if laudante and laudante.name %}{{ laudante.name }} enviou{% else %}O laudante enviou{% endif %}
+      os laudos de ultrassom e raio-X pedidos por vocês pelo PetOrlândia. Com o acesso da clínica,
+      todos os resultados liberados ficam reunidos por paciente e data, sem digitar código.
+    </p>
+
+    {% if erros %}
+    <div class="alert alert-warning" role="alert">
+      {% for erro in erros %}<div>{{ erro }}</div>{% endfor %}
+    </div>
+    {% endif %}
+
+    {% if estado == 'tem_conta' %}
+      <div class="alert alert-info">
+        A {{ clinica.nome }} já tem conta no PetOrlândia.
+        {% if pode_enviar_senha %}Ela está cadastrada com o e-mail <strong>{{ dono_email }}</strong>.{% endif %}
+      </div>
+      {% if current_user.is_authenticated %}
+        <p class="small">
+          Você entrou como <strong>{{ current_user.name or current_user.email }}</strong>, que não faz parte da equipe da clínica.
+          Entre com a conta da clínica ou peça ao responsável para incluir você na equipe.
+        </p>
+      {% endif %}
+      <div class="d-grid gap-2">
+        {% if not current_user.is_authenticated %}
+        <a class="btn btn-primary btn-lg" href="{{ url_for('login_view', next=url_for('portal_resultados')) }}">
+          <i class="fa-solid fa-right-to-bracket" aria-hidden="true"></i> Entrar e ver os laudos
+        </a>
+        {% endif %}
+        {% if pode_enviar_senha %}
+        <form method="post">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="acao" value="enviar_senha">
+          <button class="btn btn-outline-primary w-100" type="submit">
+            <i class="fa-solid fa-envelope" aria-hidden="true"></i> Primeiro acesso: receber no e-mail o link para criar a senha
+          </button>
+        </form>
+        {% endif %}
+      </div>
+      <p class="small text-muted mt-3 mb-0">
+        Outras pessoas da clínica entram com a própria conta depois que o responsável as incluir na equipe.
+      </p>
+
+    {% elif estado == 'email_em_uso' %}
+      <div class="alert alert-info">
+        O e-mail <strong>{{ dados.email }}</strong> já tem conta no PetOrlândia.
+        Entre com ela e abra este link de novo para vincular a clínica.
+      </div>
+      <div class="d-grid gap-2">
+        <a class="btn btn-primary btn-lg" href="{{ login_url }}">
+          <i class="fa-solid fa-right-to-bracket" aria-hidden="true"></i> Entrar e continuar
+        </a>
+        <a class="btn btn-link" href="{{ url_for('reset_password_request') }}">Esqueci a senha</a>
+      </div>
+
+    {% elif current_user.is_authenticated %}
+      <form method="post">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="acao" value="vincular">
+        <p>
+          Vincular a conta <strong>{{ current_user.name or current_user.email }}</strong> como responsável pela
+          {{ clinica.nome }} no PetOrlândia?
+        </p>
+        <div class="mb-3">
+          <label class="form-label" for="telefone">Celular da clínica com DDD <span class="text-muted small">(se o laudante pedir)</span></label>
+          <input class="form-control" id="telefone" name="telefone" inputmode="tel" autocomplete="tel" value="{{ dados.telefone }}">
+        </div>
+        <button class="btn btn-primary btn-lg w-100" type="submit">
+          <i class="fa-solid fa-check" aria-hidden="true"></i> Vincular e ver os laudos
+        </button>
+      </form>
+      <p class="small text-muted mt-3 mb-0">
+        Não é você? <a href="{{ url_for('logout') }}">Sair</a> e abrir este link de novo.
+      </p>
+
+    {% else %}
+      <form method="post" autocomplete="on" novalidate>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="acao" value="ativar">
+        <div class="mb-3">
+          <label class="form-label" for="nome">Nome do responsável</label>
+          <input class="form-control" id="nome" name="nome" autocomplete="name" required maxlength="120" value="{{ dados.nome }}">
+        </div>
+        <div class="mb-3">
+          <label class="form-label" for="email">E-mail da clínica (será o login)</label>
+          <input class="form-control" id="email" name="email" type="email" autocomplete="email" required value="{{ dados.email }}">
+        </div>
+        <div class="mb-3">
+          <label class="form-label" for="telefone">Celular / WhatsApp com DDD</label>
+          <input class="form-control" id="telefone" name="telefone" inputmode="tel" autocomplete="tel" value="{{ dados.telefone }}">
+          <div class="form-text">Use o e-mail ou o celular que a clínica já usa com o laudante.</div>
+        </div>
+        <div class="row g-2 mb-3">
+          <div class="col-sm-6">
+            <label class="form-label" for="senha">Senha</label>
+            <input class="form-control" id="senha" name="senha" type="password" autocomplete="new-password" minlength="6" required>
+          </div>
+          <div class="col-sm-6">
+            <label class="form-label" for="confirmar_senha">Repita a senha</label>
+            <input class="form-control" id="confirmar_senha" name="confirmar_senha" type="password" autocomplete="new-password" minlength="6" required>
+          </div>
+        </div>
+        <button class="btn btn-success btn-lg w-100" type="submit">
+          <i class="fa-solid fa-unlock" aria-hidden="true"></i> Ativar acesso e ver os laudos
+        </button>
+      </form>
+      <p class="small text-muted mt-3 mb-0">
+        Já tem conta no PetOrlândia? <a href="{{ login_url }}">Entre</a> e abra este link de novo.
+      </p>
+    {% endif %}
+  </section>
+  {% endif %}
+</div>
+{% endblock %}

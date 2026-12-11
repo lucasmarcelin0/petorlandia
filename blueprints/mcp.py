@@ -2410,7 +2410,9 @@ def mcp_server():
                     'impressao_diagnostica; nunca invente medidas, achados ou conclusoes. O retorno traz '
                     'portal_resultado.url, protocolo, codigo_acesso e mensagem_whatsapp para repassar a clinica, '
                     'e portal_resultado.envio_pdf_url para o laudante anexar o PDF original assinado (o arquivo '
-                    'anexado no chat nao chega ao servidor no Claude). Peca confirmacao antes de gravar.'
+                    'anexado no chat nao chega ao servidor no Claude). Se a clinica ainda nao acessa o portal, '
+                    'acesso_inicial_clinica.url traz o link para ela ativar a conta (ja incluido na mensagem_whatsapp). '
+                    'Peca confirmacao antes de gravar.'
                 ),
                 'inputSchema': {
                     'type': 'object',
