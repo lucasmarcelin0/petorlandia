@@ -594,3 +594,50 @@ class AgendaEvento(db.Model):
     def __repr__(self):
         return f'<AgendaEvento {self.titulo}>'
 
+
+
+class CalendlyIntegracao(db.Model):
+    """Conexão da agenda de um veterinário no Calendly com a do PetOrlândia.
+
+    O token pessoal do Calendly é usado só para criar o webhook e não é
+    guardado. ``webhook_token`` identifica a conexão na URL do webhook e
+    ``signing_key`` confere a assinatura de cada aviso enviado pelo Calendly.
+    """
+
+    __tablename__ = 'calendly_integracao'
+
+    id = db.Column(db.Integer, primary_key=True)
+    veterinario_id = db.Column(db.Integer, db.ForeignKey('veterinario.id', ondelete='CASCADE'), nullable=False, index=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id', ondelete='CASCADE'), nullable=False)
+    clinica_id = db.Column(db.Integer, db.ForeignKey('clinica.id', ondelete='SET NULL'), nullable=True)
+    webhook_token = db.Column(db.String(64), nullable=False, unique=True)
+    signing_key = db.Column(db.String(128), nullable=False)
+    calendly_user_uri = db.Column(db.String(255), nullable=True)
+    calendly_nome = db.Column(db.String(160), nullable=True)
+    webhook_uri = db.Column(db.String(255), nullable=True)
+    ativo = db.Column(db.Boolean, nullable=False, default=True)
+    criado_em = db.Column(db.DateTime(timezone=True), default=utcnow, nullable=False)
+    desativado_em = db.Column(db.DateTime(timezone=True), nullable=True)
+    ultimo_evento_em = db.Column(db.DateTime(timezone=True), nullable=True)
+    ultimo_erro = db.Column(db.String(255), nullable=True)
+
+    veterinario = db.relationship('Veterinario')
+    user = db.relationship('User', foreign_keys=[user_id])
+
+
+class CalendlyAgendamento(db.Model):
+    """Um convidado do Calendly e o agendamento que ele gerou no PetOrlândia."""
+
+    __tablename__ = 'calendly_agendamento'
+
+    id = db.Column(db.Integer, primary_key=True)
+    integracao_id = db.Column(db.Integer, db.ForeignKey('calendly_integracao.id', ondelete='CASCADE'), nullable=False, index=True)
+    invitee_uri = db.Column(db.String(255), nullable=False, unique=True)
+    evento_uri = db.Column(db.String(255), nullable=True)
+    appointment_id = db.Column(db.Integer, db.ForeignKey('appointment.id', ondelete='SET NULL'), nullable=True)
+    status = db.Column(db.String(20), nullable=False, default='ativo')
+    criado_em = db.Column(db.DateTime(timezone=True), default=utcnow, nullable=False)
+    atualizado_em = db.Column(db.DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+    integracao = db.relationship('CalendlyIntegracao', backref=db.backref('agendamentos', passive_deletes=True))
+    appointment = db.relationship('Appointment')

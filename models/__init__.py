@@ -11,7 +11,7 @@ from .internacao import (
 )
 from .clinica import ClinicInternshipCase, ClinicStaff  # noqa: F401
 from .base import CasaDeRacao, CasaDeRacaoHorario, CasaDeRacaoOnboardingInvite, PartnerInvite, StorePaymentAccount, SiteFlag, SiteText  # noqa: F401
-from .agenda import AgendaEvento, Appointment, ExamAppointment, PlantaoModelo, PlantonistaEscala, VetSchedule
+from .agenda import AgendaEvento, Appointment, CalendlyAgendamento, CalendlyIntegracao, ExamAppointment, PlantaoModelo, PlantonistaEscala, VetSchedule
 from .loja import (
     DeliveryRequest,
     Order,
@@ -148,6 +148,8 @@ __all__ = [
     "PartnerInvite",
     "StorePaymentAccount",
     "AgendaEvento",
+    "CalendlyAgendamento",
+    "CalendlyIntegracao",
     "Appointment",
     "AccountingAccount",
     "AccountingDelivery",
