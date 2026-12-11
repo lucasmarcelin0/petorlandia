@@ -127,6 +127,11 @@
               pedido por vocês, ele aparece aqui.
             </p>
           {% endif %}
+          {% if clinicas_equipe %}
+          <p class="small mt-3 mb-0" id="drive-clinica-atalho">
+            <a href="{{ url_for('google_drive_conexao') }}"><i class="fa-brands fa-google-drive" aria-hidden="true"></i> Receber uma cópia de cada laudo no Google Drive da clínica</a>
+          </p>
+          {% endif %}
         </section>
 
         {% if pacientes %}

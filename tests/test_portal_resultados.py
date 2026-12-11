@@ -1248,7 +1248,10 @@ def test_laudante_conecta_drive_e_laudo_vai_para_a_pasta(app, monkeypatch):
     google = _GoogleFalso()
     _ligar_drive(app, monkeypatch, google)
     ids = _seed(app)
-    assert _as(app, ids['membro_id']).get('/resultados/google-drive').status_code in (403, 404)
+    assert _as(app, ids['tutor_id']).get('/resultados/google-drive').status_code in (403, 404)
+    # A equipe da clínica vê só o cartão do Drive da clínica, não o do laudante.
+    pagina_clinica = _as(app, ids['membro_id']).get('/resultados/google-drive').get_data(as_text=True)
+    assert 'id="botao-conectar-drive-clinica-' in pagina_clinica and 'id="botao-conectar-drive"' not in pagina_clinica
     laudante = _as(app, ids['laudante_id'])
 
     pagina = laudante.get('/resultados/google-drive')
@@ -1504,3 +1507,113 @@ def test_mcp_convite_de_clinica_atendida_sem_laudo_traz_whatsapp(app, client):
         'nome_clinica': 'Clínica Solicitante', 'exame_id': ids['exame_id'], 'confirmar_gravacao': 'sim',
     }).get_json()['result']['structuredContent']['convite']
     assert com_exame['exame_id'] == ids['exame_id'] and com_exame['whatsapp_url']
+
+
+def test_clinica_conecta_o_proprio_drive_e_recebe_os_laudos_liberados(app, monkeypatch):
+    from models import Clinica, ExameImagemArquivo, ExameImagemDriveClinica, GoogleDriveConexao, GoogleDriveConexaoClinica
+    import services.exame_imagem_galeria as galeria
+
+    enviados = _fake_upload(app, monkeypatch)
+    monkeypatch.setattr(galeria, 'ler', lambda arquivo: _png())
+    monkeypatch.setattr(galeria, 'ler_url', lambda url, **kwargs: b'%PDF-1.4 laudo ' + url.encode())
+    google = _GoogleFalso()
+    _ligar_drive(app, monkeypatch, google)
+    ids = _seed(app, pdf_url='/static/uploads/laudos_exames/primeiro.pdf')
+    with app.app_context():
+        clinica_id = db.session.get(ExameImagem, ids['exame_id']).clinica_requisitante_id
+        outra_id = Clinica.query.filter_by(nome='Outra Clínica').one().id
+
+    # Quem não é da equipe não conecta o Drive da clínica.
+    assert _as(app, ids['membro_outra_id']).post('/resultados/google-drive/conectar', data={'clinica_id': clinica_id}).status_code in (403, 404)
+
+    membro = _as(app, ids['membro_id'])
+    assert 'Receber uma cópia de cada laudo no Google Drive' in membro.get('/resultados').get_data(as_text=True)
+    ida = membro.post('/resultados/google-drive/conectar', data={'clinica_id': clinica_id})
+    assert ida.status_code == 302 and 'drive.file' in ida.headers['Location']
+    with membro.session_transaction() as sess:
+        state = sess['google_drive_oauth_state']
+    volta = membro.get(f'/auth/google/callback?state={state}&code=codigo-clinica')
+    assert volta.status_code == 302
+
+    with app.app_context():
+        conexao = GoogleDriveConexaoClinica.query.filter_by(clinica_id=clinica_id).one()
+        assert conexao.ativo and conexao.user_id == ids['membro_id'] and conexao.pasta_raiz_id
+        assert 'refresh-secreto' not in conexao.refresh_token
+        # O Drive da clínica não vira o Drive pessoal de ninguém.
+        assert GoogleDriveConexao.query.count() == 0
+        # O laudo que já estava liberado foi copiado ao conectar.
+        registro = ExameImagemDriveClinica.query.filter_by(exame_imagem_id=ids['exame_id'], clinica_id=clinica_id).one()
+        assert registro.status == 'enviado' and registro.pdf_id
+        assert registro.pdf_url == '/static/uploads/laudos_exames/primeiro.pdf'
+    pastas = [c[3] for c in google.chamadas if c[0] == 'POST' and c[1] == 'https://www.googleapis.com/drive/v3/files']
+    assert 'Laudos recebidos' in pastas[0] and 'Robson Laudante' in pastas[1]
+    assert len(google.envios()) == 1  # só o PDF: o exame não tinha imagens
+
+    # Nada mudou: nova visita ao portal não reenvia nada.
+    membro.get('/resultados')
+    assert len(google.envios()) == 1
+
+    # O laudante monta o PDF com imagens: a clínica recebe as imagens e o PDF novo.
+    laudante = _as(app, ids['laudante_id'])
+    resposta = laudante.post(
+        f"/exames-imagem/{ids['exame_id']}/imagens",
+        data={'imagens': [(io.BytesIO(_png()), 'a.png'), (io.BytesIO(_png((90, 90, 90))), 'b.png')]},
+        content_type='multipart/form-data',
+    )
+    assert resposta.status_code == 302
+    assert len(google.envios()) == 3  # +2 imagens
+    assert len(google.envios('PATCH')) == 1  # PDF substituído no mesmo arquivo
+    with app.app_context():
+        registro = ExameImagemDriveClinica.query.filter_by(exame_imagem_id=ids['exame_id'], clinica_id=clinica_id).one()
+        assert registro.imagens_enviadas == 2
+        assert registro.ultima_imagem_id == max(a.id for a in ExameImagemArquivo.query.all())
+        assert registro.pdf_url == db.session.get(ExameImagem, ids['exame_id']).arquivo_pdf_url
+        assert GoogleDriveConexaoClinica.query.filter_by(clinica_id=outra_id).first() is None
+
+    # A clínica desconecta: revoga e para os envios.
+    membro = _as(app, ids['membro_id'])
+    assert membro.post('/resultados/google-drive/desconectar', data={'clinica_id': clinica_id}).status_code == 302
+    with app.app_context():
+        conexao = GoogleDriveConexaoClinica.query.filter_by(clinica_id=clinica_id).one()
+        assert conexao.ativo is False and conexao.refresh_token is None
+
+
+def test_falha_no_drive_da_clinica_nao_bloqueia_e_retoma_depois(app, monkeypatch):
+    from models import ExameImagemDriveClinica, GoogleDriveConexaoClinica
+    from services import google_drive
+    import services.exame_imagem_galeria as galeria
+
+    _fake_upload(app, monkeypatch)
+    monkeypatch.setattr(galeria, 'ler_url', lambda url, **kwargs: b'%PDF-1.4 laudo')
+    google = _GoogleFalso()
+    _ligar_drive(app, monkeypatch, google)
+    ids = _seed(app, liberado_clinica=False, pdf_url='/static/uploads/laudos_exames/l.pdf')
+    with app.app_context():
+        clinica_id = db.session.get(ExameImagem, ids['exame_id']).clinica_requisitante_id
+    membro = _as(app, ids['membro_id'])
+    membro.post('/resultados/google-drive/conectar', data={'clinica_id': clinica_id})
+    with membro.session_transaction() as sess:
+        state = sess['google_drive_oauth_state']
+    membro.get(f'/auth/google/callback?state={state}&code=codigo-clinica')
+
+    # A API cai: liberar o laudo continua funcionando.
+    google.api_desativada = True
+    with app.app_context():
+        token = _mcp_token(ids['laudante_id'], 'profile exams:write exams:read')
+    liberado = _mcp_call(app.test_client(), token, 'liberar_exame_para_clinica', {
+        'exame_id': ids['exame_id'], 'confirmar_gravacao': 'sim',
+    }).get_json()
+    assert 'result' in liberado, liberado
+    with app.app_context():
+        assert db.session.get(ExameImagem, ids['exame_id']).liberado_para_clinica is True
+        registro = ExameImagemDriveClinica.query.filter_by(exame_imagem_id=ids['exame_id']).one()
+        assert registro.status == 'erro' and 'API do Google Drive' in registro.erro
+        assert 'API do Google Drive' in GoogleDriveConexaoClinica.query.one().ultimo_erro
+
+    # A API volta: a próxima rodada completa o que faltou.
+    google.api_desativada = False
+    with app.app_context():
+        assert google_drive.sincronizar_clinica(clinica_id) == 1
+        registro = ExameImagemDriveClinica.query.filter_by(exame_imagem_id=ids['exame_id']).one()
+        assert registro.status == 'enviado' and registro.erro is None
+        assert google_drive.sincronizar_clinica(clinica_id) == 0

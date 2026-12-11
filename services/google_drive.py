@@ -33,11 +33,16 @@ from services import google_login
 
 SCOPES = 'openid email https://www.googleapis.com/auth/drive.file'
 STATE_SESSION_KEY = 'google_drive_oauth_state'
+#: Clínica cujo Drive está sendo conectado (vazio = Drive do próprio laudante).
+CLINICA_SESSION_KEY = 'google_drive_oauth_clinica'
 REVOKE_ENDPOINT = 'https://oauth2.googleapis.com/revoke'
 FILES_ENDPOINT = 'https://www.googleapis.com/drive/v3/files'
 UPLOAD_ENDPOINT = 'https://www.googleapis.com/upload/drive/v3/files'
 PASTA_MIME = 'application/vnd.google-apps.folder'
 PASTA_RAIZ_NOME = 'PetOrlândia – Laudos'
+PASTA_RAIZ_CLINICA_NOME = 'PetOrlândia – Laudos recebidos'
+#: Quantos laudos já liberados vão para o Drive da clínica por rodada.
+LIMITE_POR_RODADA_CLINICA = 30
 TIMEOUT = 30
 
 
@@ -116,12 +121,51 @@ def conexao_do_usuario(user_or_id, *, so_ativa: bool = True):
     return conexao
 
 
-def concluir_conexao(user, code: str, redirect_uri: str):
-    """Troca o code pelos tokens e guarda o refresh token cifrado."""
-    from models import GoogleDriveConexao
-    from security.crypto import encrypt_text
-    from time_utils import utcnow
+def conexao_da_clinica(clinica_or_id, *, so_ativa: bool = True):
+    from models import GoogleDriveConexaoClinica
 
+    clinica_id = getattr(clinica_or_id, 'id', clinica_or_id)
+    if not clinica_id:
+        return None
+    try:
+        conexao = GoogleDriveConexaoClinica.query.filter_by(clinica_id=clinica_id).first()
+    except Exception:  # noqa: BLE001 - tabela ainda não criada não derruba a página
+        db.session.rollback()
+        return None
+    if conexao and so_ativa and not (conexao.ativo and conexao.refresh_token):
+        return None
+    return conexao
+
+
+def clinicas_da_equipe(user) -> list:
+    """Clínicas solicitantes das quais o usuário é equipe (podem conectar o Drive)."""
+    from models import Clinica
+    from services.portal_resultados import clinicas_solicitantes_do_usuario
+
+    try:
+        ids = clinicas_solicitantes_do_usuario(user)
+    except Exception:  # noqa: BLE001
+        db.session.rollback()
+        return []
+    if not ids:
+        return []
+    return Clinica.query.filter(Clinica.id.in_(sorted(ids))).order_by(Clinica.nome).all()
+
+
+def disponivel_para_clinica(user, clinica) -> bool:
+    """Equipe da clínica (ou admin) pode ligar o Drive da clínica."""
+    if not user or not clinica or not getattr(user, 'is_authenticated', False):
+        return False
+    papel = (getattr(user, 'role', '') or '').lower()
+    if papel == 'admin':
+        return google_login.is_enabled()
+    if not is_enabled():
+        return False
+    return clinica.id in {c.id for c in clinicas_da_equipe(user)}
+
+
+def _trocar_code(code: str, redirect_uri: str) -> tuple[str, str | None]:
+    """Troca o code pelo refresh token; devolve (refresh_token, e-mail da conta)."""
     try:
         resposta = requests.post(
             google_login.TOKEN_ENDPOINT,
@@ -155,11 +199,30 @@ def concluir_conexao(user, code: str, redirect_uri: str):
             email = (google_login.verify_id_token(dados['id_token']) or {}).get('email')
         except google_login.GoogleLoginError:
             email = None
+    return refresh_token, email
 
-    conexao = GoogleDriveConexao.query.filter_by(user_id=user.id).first()
-    if conexao is None:
-        conexao = GoogleDriveConexao(user_id=user.id)
-    elif conexao.google_email and email and conexao.google_email.lower() != email.lower():
+
+def concluir_conexao(user, code: str, redirect_uri: str, *, clinica=None):
+    """Troca o code pelos tokens e guarda o refresh token cifrado.
+
+    Sem ``clinica``, conecta o Drive do próprio laudante; com ``clinica``, o
+    Drive que recebe os laudos liberados para ela.
+    """
+    from models import GoogleDriveConexao, GoogleDriveConexaoClinica
+    from security.crypto import encrypt_text
+    from time_utils import utcnow
+
+    refresh_token, email = _trocar_code(code, redirect_uri)
+    if clinica is not None:
+        conexao = GoogleDriveConexaoClinica.query.filter_by(clinica_id=clinica.id).first()
+        if conexao is None:
+            conexao = GoogleDriveConexaoClinica(clinica_id=clinica.id)
+        conexao.user_id = user.id
+    else:
+        conexao = GoogleDriveConexao.query.filter_by(user_id=user.id).first()
+        if conexao is None:
+            conexao = GoogleDriveConexao(user_id=user.id)
+    if conexao.google_email and email and conexao.google_email.lower() != email.lower():
         # Outra conta do Google: a pasta antiga pertence à conta anterior.
         conexao.pasta_raiz_id = None
     try:
@@ -176,8 +239,7 @@ def concluir_conexao(user, code: str, redirect_uri: str):
     return conexao
 
 
-def desconectar(user) -> bool:
-    conexao = conexao_do_usuario(user, so_ativa=False)
+def _desligar(conexao) -> bool:
     if not conexao:
         return False
     token = _refresh_token(conexao)
@@ -191,6 +253,14 @@ def desconectar(user) -> bool:
     db.session.add(conexao)
     db.session.commit()
     return True
+
+
+def desconectar(user) -> bool:
+    return _desligar(conexao_do_usuario(user, so_ativa=False))
+
+
+def desconectar_clinica(clinica) -> bool:
+    return _desligar(conexao_da_clinica(clinica, so_ativa=False))
 
 
 def _refresh_token(conexao) -> str | None:
@@ -323,10 +393,14 @@ def _limpar(texto, limite: int = 60) -> str:
     return re.sub(r'\s+', ' ', texto)[:limite].strip()
 
 
-def nome_pasta_exame(exame) -> str:
+def nome_pasta_exame(exame, *, para_clinica: bool = False) -> str:
     data = exame.data_exame.strftime('%Y-%m-%d') if getattr(exame, 'data_exame', None) else 'sem data'
     animal = _limpar(getattr(getattr(exame, 'animal', None), 'name', None)) or 'Paciente'
-    clinica = _limpar(getattr(getattr(exame, 'clinica_requisitante', None), 'nome', None), 50)
+    if para_clinica:
+        # Na clínica, o que identifica a origem é o laudante.
+        clinica = _limpar(getattr(exame, 'profissional_nome', None), 50)
+    else:
+        clinica = _limpar(getattr(getattr(exame, 'clinica_requisitante', None), 'nome', None), 50)
     tipo = _limpar(getattr(exame, 'tipo_exame', None), 40)
     partes = f'{data} – {animal}'
     if tipo:
@@ -336,10 +410,14 @@ def nome_pasta_exame(exame) -> str:
     return f'{partes} #{exame.id}'
 
 
+def _nome_pasta_raiz(conexao) -> str:
+    return PASTA_RAIZ_CLINICA_NOME if hasattr(conexao, 'clinica_id') else PASTA_RAIZ_NOME
+
+
 def _garantir_pasta_raiz(access: str, conexao) -> str:
     if conexao.pasta_raiz_id and _pasta_existe(access, conexao.pasta_raiz_id):
         return conexao.pasta_raiz_id
-    conexao.pasta_raiz_id = criar_pasta(access, PASTA_RAIZ_NOME)
+    conexao.pasta_raiz_id = criar_pasta(access, _nome_pasta_raiz(conexao))
     db.session.add(conexao)
     db.session.commit()
     return conexao.pasta_raiz_id
@@ -466,3 +544,198 @@ def situacao_exame(exame) -> dict | None:
         'imagens_enviadas': registro.imagens_enviadas or 0,
         'erro': registro.erro,
     }
+
+
+# --------------------------------------------------------------------------- #
+# Drive da clínica solicitante: cópia dos laudos liberados
+# --------------------------------------------------------------------------- #
+
+_clinicas_em_envio: set[int] = set()
+_trava_clinicas = threading.Lock()
+
+
+def _pendentes_da_clinica(clinica_id: int, limite: int):
+    """Laudos liberados para a clínica que faltam (ou mudaram) no Drive dela."""
+    from sqlalchemy import func
+
+    from models import ExameImagem, ExameImagemArquivo, ExameImagemDriveClinica
+
+    exames = (
+        ExameImagem.query.filter(
+            ExameImagem.clinica_requisitante_id == clinica_id,
+            ExameImagem.liberado_para_clinica.is_(True),
+            ExameImagem.arquivo_pdf_url.isnot(None),
+        )
+        .order_by(ExameImagem.data_liberacao_clinica.desc().nullslast(), ExameImagem.id.desc())
+        .limit(200)
+        .all()
+    )
+    if not exames:
+        return []
+    ids = [exame.id for exame in exames]
+    registros = {
+        registro.exame_imagem_id: registro
+        for registro in ExameImagemDriveClinica.query.filter(
+            ExameImagemDriveClinica.clinica_id == clinica_id,
+            ExameImagemDriveClinica.exame_imagem_id.in_(ids),
+        ).all()
+    }
+    ultimas_imagens = dict(
+        db.session.query(ExameImagemArquivo.exame_imagem_id, func.max(ExameImagemArquivo.id))
+        .filter(ExameImagemArquivo.exame_imagem_id.in_(ids))
+        .group_by(ExameImagemArquivo.exame_imagem_id)
+        .all()
+    )
+    pendentes = []
+    for exame in exames:
+        registro = registros.get(exame.id)
+        if (
+            registro is None
+            or registro.status != 'enviado'
+            or registro.pdf_url != exame.arquivo_pdf_url
+            or (ultimas_imagens.get(exame.id) or 0) > (registro.ultima_imagem_id or 0)
+        ):
+            pendentes.append((exame, registro))
+        if len(pendentes) >= limite:
+            break
+    return pendentes
+
+
+def _enviar_exame_para_clinica(access: str, conexao, exame, registro, raiz: str) -> int:
+    from services import exame_imagem_galeria as galeria
+
+    if not registro.pasta_id or not _pasta_existe(access, registro.pasta_id):
+        registro.pasta_id = criar_pasta(access, nome_pasta_exame(exame, para_clinica=True), raiz)
+        registro.pdf_id = None
+        registro.ultima_imagem_id = 0
+    enviados = 0
+    for arquivo in galeria.arquivos(exame):
+        if arquivo.id <= (registro.ultima_imagem_id or 0):
+            continue
+        enviar_arquivo(access, arquivo.filename or f'imagem-{arquivo.ordem:02d}.jpg', galeria.ler(arquivo), 'image/jpeg', registro.pasta_id)
+        registro.ultima_imagem_id = arquivo.id
+        enviados += 1
+    if registro.pdf_url != exame.arquivo_pdf_url or not registro.pdf_id:
+        pdf = galeria.ler_url(exame.arquivo_pdf_url, max_bytes=40 * 1024 * 1024)
+        if registro.pdf_id:
+            try:
+                substituir_arquivo(access, registro.pdf_id, pdf, 'application/pdf')
+            except _NaoEncontrado:
+                registro.pdf_id = None
+        if not registro.pdf_id:
+            nome = exame.arquivo_pdf_filename or f'laudo-{exame.id}.pdf'
+            registro.pdf_id = enviar_arquivo(access, nome, pdf, 'application/pdf', registro.pasta_id)
+        registro.pdf_url = exame.arquivo_pdf_url
+    return enviados
+
+
+def sincronizar_clinica(clinica_id: int, *, limite: int = LIMITE_POR_RODADA_CLINICA) -> int:
+    """Envia ao Drive da clínica os laudos liberados que ainda não estão lá.
+
+    Idempotente: refaz só o que falta ou mudou (PDF novo, imagens novas, envio
+    que falhou). Devolve quantos laudos foram enviados nesta rodada.
+    """
+    from models import ExameImagemDriveClinica
+    from time_utils import utcnow
+
+    conexao = conexao_da_clinica(clinica_id)
+    if not conexao:
+        return 0
+    pendentes = _pendentes_da_clinica(clinica_id, limite)
+    if not pendentes:
+        return 0
+    try:
+        access = _access_token(conexao)
+        raiz = _garantir_pasta_raiz(access, conexao)
+    except Exception as exc:  # noqa: BLE001
+        conexao.ultimo_erro = (str(exc) if isinstance(exc, GoogleDriveError) else 'Falha inesperada ao acessar o Google Drive.')[:255]
+        db.session.add(conexao)
+        db.session.commit()
+        return 0
+    enviados = 0
+    for exame, registro in pendentes:
+        if registro is None:
+            registro = ExameImagemDriveClinica(exame_imagem_id=exame.id, clinica_id=clinica_id, imagens_enviadas=0, ultima_imagem_id=0)
+        try:
+            registro.imagens_enviadas = (registro.imagens_enviadas or 0) + _enviar_exame_para_clinica(access, conexao, exame, registro, raiz)
+            registro.status = 'enviado'
+            registro.erro = None
+            registro.enviado_em = utcnow()
+            conexao.ultimo_envio_em = registro.enviado_em
+            conexao.ultimo_erro = None
+            enviados += 1
+            parar = False
+        except Exception as exc:  # noqa: BLE001 - registra e segue; o portal não depende do Drive
+            mensagem = str(exc) if isinstance(exc, GoogleDriveError) else 'Falha ao copiar o laudo para o Google Drive.'
+            current_app.logger.warning('Cópia do exame %s para o Drive da clínica %s falhou: %s', exame.id, clinica_id, exc)
+            registro.status = 'erro'
+            registro.erro = mensagem[:255]
+            conexao.ultimo_erro = mensagem[:255]
+            # Problema da conta (API, espaço, autorização) vale para todos: para a rodada.
+            parar = isinstance(exc, GoogleDriveError) and not isinstance(exc, _NaoEncontrado)
+        db.session.add(registro)
+        db.session.add(conexao)
+        db.session.commit()
+        if parar:
+            break
+    return enviados
+
+
+def _executar_clinica(app, clinica_id: int):
+    with app.app_context():
+        try:
+            sincronizar_clinica(clinica_id)
+        except Exception:  # noqa: BLE001
+            db.session.rollback()
+            app.logger.exception('Cópia para o Drive da clínica %s falhou', clinica_id)
+        finally:
+            db.session.remove()
+            with _trava_clinicas:
+                _clinicas_em_envio.discard(clinica_id)
+
+
+def agendar_clinica(clinica_or_id) -> bool:
+    """Dispara a cópia dos laudos liberados para o Drive da clínica, se conectado.
+
+    Nunca levanta exceção e não sobrepõe duas rodadas da mesma clínica.
+    """
+    clinica_id = getattr(clinica_or_id, 'id', clinica_or_id)
+    try:
+        if not clinica_id or not conexao_da_clinica(clinica_id):
+            return False
+        app = current_app._get_current_object()
+        if app.config.get('TESTING') or _verdadeiro(app.config.get('GOOGLE_DRIVE_SYNC_INLINE')):
+            sincronizar_clinica(clinica_id)
+            return True
+        with _trava_clinicas:
+            if clinica_id in _clinicas_em_envio:
+                return False
+            _clinicas_em_envio.add(clinica_id)
+        threading.Thread(
+            target=_executar_clinica, args=(app, clinica_id),
+            name=f'google-drive-clinica-{clinica_id}', daemon=True,
+        ).start()
+        return True
+    except Exception:  # noqa: BLE001
+        current_app.logger.exception('Não foi possível agendar a cópia para o Drive da clínica')
+        with _trava_clinicas:
+            _clinicas_em_envio.discard(clinica_id)
+        return False
+
+
+def situacao_exame_clinica(exame) -> dict | None:
+    """Situação da cópia do laudo no Drive da clínica solicitante."""
+    from models import ExameImagemDriveClinica
+
+    if not getattr(exame, 'clinica_requisitante_id', None):
+        return None
+    try:
+        registro = ExameImagemDriveClinica.query.filter_by(
+            exame_imagem_id=exame.id, clinica_id=exame.clinica_requisitante_id,
+        ).first()
+    except Exception:  # noqa: BLE001
+        db.session.rollback()
+        return None
+    if not registro:
+        return None
+    return {'status': registro.status, 'pasta_url': url_pasta(registro.pasta_id), 'erro': registro.erro}

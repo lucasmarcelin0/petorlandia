@@ -7957,6 +7957,12 @@ def _integration_release_exame_imagem(user: User, payload: dict, *, target: str)
     exame.usuario_que_liberou_id = user.id
     db.session.add(exame)
     db.session.commit()
+    if target == 'clinica' and exame.clinica_requisitante_id:
+        from services import google_drive
+
+        # Clínica com o Drive conectado recebe a cópia do laudo liberado.
+        google_drive.agendar_clinica(exame.clinica_requisitante_id)
+        exame = db.session.get(ExameImagem, exame.id)
     return _integration_serialize_exame_imagem(exame, user)
 
 
@@ -8189,6 +8195,12 @@ def _integration_store_exame_pdf_upload(user: User, exame: ExameImagem, file_sto
     exame.status = 'finalizado'
     db.session.add(exame)
     db.session.commit()
+    if exame.liberado_para_clinica and exame.clinica_requisitante_id:
+        from services import google_drive
+
+        # PDF novo de laudo já liberado: atualiza a cópia no Drive da clínica.
+        google_drive.agendar_clinica(exame.clinica_requisitante_id)
+        exame = db.session.get(ExameImagem, exame.id)
     return _integration_serialize_exame_imagem(exame, user)
 
 
