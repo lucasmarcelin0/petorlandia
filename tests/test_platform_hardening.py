@@ -179,3 +179,14 @@ def test_csp_deixa_o_consentimento_oauth_voltar_para_o_claude_e_o_chatgpt(app):
     form_action = next(part.strip() for part in csp.split(';') if part.strip().startswith('form-action'))
     for origem in ("'self'", 'https://claude.ai', 'https://claude.com', 'https://chatgpt.com'):
         assert origem in form_action.split()
+
+
+def test_csp_deixa_o_conectar_google_drive_ir_ao_consentimento_do_google(app):
+    """"Conectar meu Google Drive" é um POST que responde com redirecionamento
+    para accounts.google.com; sem essa origem em form-action o navegador
+    descartava o redirecionamento e o botão não fazia nada (11/12/2026).
+    """
+    csp = app.test_client().get('/live').headers['Content-Security-Policy']
+    form_action = next(part.strip() for part in csp.split(';') if part.strip().startswith('form-action'))
+    assert 'https://accounts.google.com' in form_action.split()
+    assert "'self'" in form_action.split()
