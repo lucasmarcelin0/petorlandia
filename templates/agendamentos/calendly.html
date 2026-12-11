@@ -50,6 +50,21 @@
       </ul>
       {% endif %}
 
+      <div class="border rounded-3 p-3 mt-3">
+        <h2 class="h6 mb-1"><i class="fa-solid fa-clock-rotate-left me-1" aria-hidden="true"></i>Importar horários já marcados</h2>
+        <p class="small text-muted mb-2">
+          O Calendly só avisa os agendamentos feitos depois da conexão. Para trazer os horários futuros que já
+          estavam marcados (próximos 6 meses), cole o token pessoal de novo. Quem já está na agenda não é duplicado.
+        </p>
+        <form method="post" class="d-flex flex-column flex-sm-row gap-2">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="acao" value="importar">
+          <input class="form-control form-control-sm" name="token" type="password" autocomplete="off" required
+                 placeholder="Token pessoal do Calendly" aria-label="Token pessoal do Calendly">
+          <button class="btn btn-primary btn-sm text-nowrap" type="submit">Importar horários</button>
+        </form>
+      </div>
+
       <details class="mt-3">
         <summary class="small text-muted">Desconectar</summary>
         <form method="post" class="mt-2">
@@ -64,7 +79,7 @@
       {% else %}
       <ol class="small mb-3">
         <li>No Calendly, abra <strong>Integrações e apps → API e webhooks</strong> e gere um <strong>token de acesso pessoal</strong>.</li>
-        <li>Cole o token abaixo e clique em <strong>Conectar</strong>. Ele é usado só agora, para criar o aviso automático, e não fica guardado.</li>
+        <li>Cole o token abaixo e clique em <strong>Conectar</strong>. Ele é usado só agora, para criar o aviso automático e trazer os horários já marcados, e não fica guardado.</li>
         <li>No formulário do seu evento no Calendly, inclua as perguntas <strong>“Nome do pet”</strong> e <strong>“Espécie”</strong> para o agendamento já sair com o paciente certo.</li>
       </ol>
       <form method="post">

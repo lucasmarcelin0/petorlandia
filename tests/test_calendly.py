@@ -59,16 +59,30 @@ class _Resposta:
         return self._corpo
 
 
-def _api_falsa(monkeypatch, *, webhook_status=201):
+def _api_falsa(monkeypatch, *, webhook_status=201, eventos=None, usuario='U1'):
+    """Calendly simulado. ``eventos``: {evento_uri: (evento, [convidados])}."""
     import services.calendly as calendly
 
     chamadas = []
+    eventos = {} if eventos is None else eventos
 
-    def request(metodo, url, json=None, headers=None, timeout=None):
-        chamadas.append({'metodo': metodo, 'url': url, 'json': json, 'auth': (headers or {}).get('Authorization')})
+    def request(metodo, url, json=None, headers=None, timeout=None, params=None):
+        chamadas.append({
+            'metodo': metodo, 'url': url, 'json': json, 'params': params,
+            'auth': (headers or {}).get('Authorization'),
+        })
+        if url.endswith('/scheduled_events') or url.endswith('/scheduled_events?page=2'):
+            lista = [evento for evento, _ in eventos.values()]
+            if url.endswith('?page=2'):
+                return _Resposta(200, {'collection': lista[1:], 'pagination': {'next_page': None}})
+            proxima = 'https://api.calendly.com/scheduled_events?page=2' if len(lista) > 1 else None
+            return _Resposta(200, {'collection': lista[:1], 'pagination': {'next_page': proxima}})
+        if url.endswith('/invitees'):
+            _evento, convidados = eventos.get(url[:-len('/invitees')], (None, []))
+            return _Resposta(200, {'collection': convidados, 'pagination': {'next_page': None}})
         if url.endswith('/users/me'):
             return _Resposta(200, {'resource': {
-                'uri': 'https://api.calendly.com/users/U1',
+                'uri': f'https://api.calendly.com/users/{usuario}',
                 'current_organization': 'https://api.calendly.com/organizations/O1',
                 'name': 'Robson Oliveira',
             }})
@@ -331,3 +345,82 @@ def test_mcp_status_calendly_mostra_conexao_e_link_sem_pedir_token(app, client, 
     # Sem o escopo, o MCP pede nova autorização em vez de responder.
     assert 'conectado' not in (sem_escopo.get('result') or {}).get('structuredContent', {})
     assert 'appointments:read' in str(sem_escopo)
+
+
+
+def _evento_marcado(uuid, inicio, convidados):
+    evento = {
+        'uri': f'https://api.calendly.com/scheduled_events/{uuid}',
+        'name': 'Ultrassom abdominal',
+        'start_time': inicio,
+        'end_time': inicio,
+        'status': 'active',
+    }
+    lista = [
+        {
+            'uri': f'https://api.calendly.com/scheduled_events/{uuid}/invitees/{nome}',
+            'email': f'{nome.lower()}@example.com',
+            'name': nome,
+            'status': 'active',
+            'questions_and_answers': [{'question': 'Nome do pet', 'answer': pet, 'position': 0}],
+        }
+        for nome, pet in convidados
+    ]
+    return evento['uri'], (evento, lista)
+
+
+def test_conectar_traz_horarios_que_ja_estavam_marcados(app, monkeypatch):
+    ids = _seed(app)
+    eventos = dict([
+        _evento_marcado('M1', '2026-12-20T13:00:00.000000Z', [('Ana', 'Thor')]),
+        _evento_marcado('M2', '2026-12-21T18:30:00.000000Z', [('Bia', 'Mel')]),
+    ])
+    chamadas = _api_falsa(monkeypatch, eventos=eventos)
+    client = _as(app, ids['vet_user_id'])
+    response = client.post('/agenda/calendly', data={'acao': 'conectar', 'token': TOKEN_PESSOAL}, follow_redirects=True)
+    assert response.status_code == 200
+    assert '2 horário(s) já marcado(s) entraram na agenda' in response.get_data(as_text=True)
+
+    listagem = next(c for c in chamadas if c['url'].endswith('/scheduled_events'))
+    assert listagem['params']['user'] == 'https://api.calendly.com/users/U1'
+    assert listagem['params']['status'] == 'active'
+    assert listagem['params']['min_start_time'].endswith('Z')
+    with app.app_context():
+        appointments = Appointment.query.order_by(Appointment.scheduled_at).all()
+        assert [a.animal.name for a in appointments] == ['Thor', 'Mel']
+        assert all(a.veterinario_id == ids['vet_id'] and a.status == 'accepted' for a in appointments)
+        # Um aviso só com o resumo, em vez de um por horário importado.
+        avisos = Notification.query.filter_by(user_id=ids['vet_user_id']).all()
+        assert len(avisos) == 1 and '2 horário(s)' in avisos[0].message
+
+
+def test_importar_depois_nao_duplica_e_exige_a_mesma_conta(app, monkeypatch):
+    ids = _seed(app)
+    token, signing_key, _ = _conectar(app, ids, monkeypatch)
+    with app.app_context():
+        assert Appointment.query.count() == 0
+
+    eventos = dict([_evento_marcado('M1', '2026-12-20T13:00:00Z', [('Ana', 'Thor'), ('Caio', 'Bob')])])
+    _api_falsa(monkeypatch, eventos=eventos)
+    client = _as(app, ids['vet_user_id'])
+    pagina = client.get('/agenda/calendly').get_data(as_text=True)
+    assert 'Importar horários já marcados' in pagina
+
+    primeira = client.post('/agenda/calendly', data={'acao': 'importar', 'token': TOKEN_PESSOAL}, follow_redirects=True)
+    assert '2 horário(s) já marcado(s)' in primeira.get_data(as_text=True)
+    segunda = client.post('/agenda/calendly', data={'acao': 'importar', 'token': TOKEN_PESSOAL}, follow_redirects=True)
+    assert '2 já estavam na agenda' in segunda.get_data(as_text=True)
+    # O aviso do webhook para o mesmo convidado também não duplica.
+    aviso = {
+        'event': 'invitee.created',
+        'payload': dict(eventos['https://api.calendly.com/scheduled_events/M1'][1][0],
+                        scheduled_event=eventos['https://api.calendly.com/scheduled_events/M1'][0]),
+    }
+    assert _enviar(app.test_client(), token, signing_key, aviso).get_json()['acao'] == 'ja_registrado'
+    with app.app_context():
+        assert Appointment.query.count() == 2
+
+    _api_falsa(monkeypatch, eventos=eventos, usuario='OUTRA')
+    outra = client.post('/agenda/calendly', data={'acao': 'importar', 'token': TOKEN_PESSOAL})
+    assert outra.status_code == 400
+    assert 'outra conta do Calendly' in outra.get_data(as_text=True)
