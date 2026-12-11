@@ -6362,7 +6362,14 @@ def _integration_attach_exam_block_laudo(animal: Animal, payload: dict, bloco: B
     return bloco
 
 
-def _integration_find_or_create_external_clinic(user: User, clinic_data: dict):
+def _integration_find_or_create_external_clinic(user: User, clinic_data: dict, *, aproximado: bool = False):
+    """Busca a clínica solicitante pelo nome (ou CNPJ) e cria se não existir.
+
+    Com ``aproximado`` (pedidos do Claude/API), um nome curto ou com pequena
+    diferença ("UBS Pet", "Solaris") acha a clínica que o laudante já atende
+    em vez de criar outra; se o nome servir para mais de uma, pede escolha.
+    ``criar_nova`` nos dados pula essa aproximação.
+    """
     clinic_name = (clinic_data.get('nome') or clinic_data.get('name') or '').strip()
     if not clinic_name:
         raise ValueError('Informe o nome da clinica solicitante.')
@@ -6376,7 +6383,23 @@ def _integration_find_or_create_external_clinic(user: User, clinic_data: dict):
         existing = query.filter(Clinica.cnpj == cnpj).first()
         if existing:
             return existing, False
-    existing = query.first()
+    existing = None
+    criar_nova = str(clinic_data.get('criar_nova') or '').strip().lower() in {'1', 'true', 'sim', 'yes', 'on'}
+    if aproximado and not criar_nova:
+        from services.portal_resultados import localizar_clinica_atendida
+
+        existing, candidatas = localizar_clinica_atendida(user, clinic_name)
+        if not existing and candidatas:
+            existing = query.first()
+            if not existing:
+                opcoes = '; '.join(f'{c.nome} (clinica_id {c.id})' for c in candidatas[:6])
+                raise ValueError(
+                    f'O nome "{clinic_name}" serve para mais de uma clinica atendida: {opcoes}. '
+                    'Pergunte qual e envie clinica_id ou o nome completo. '
+                    'Se for uma clinica nova, envie criar_nova=true.'
+                )
+    if existing is None:
+        existing = query.first()
     if existing:
         updated = False
         if email and not existing.email:
@@ -7254,14 +7277,19 @@ def _integration_find_or_create_exame_image_entities(user: User, payload: dict):
             raise ValueError('Clinica requisitante nao encontrada.')
         user_clinic_id = _integration_user_clinic_id(user)
         if getattr(user, 'role', '') != 'admin' and user_clinic_id != clinic.id:
-            raise PermissionError('A clinica informada nao pertence ao escopo profissional desta conta.')
+            from services.portal_resultados import usuario_atende_clinica
+
+            # O laudante volante pode indicar pelo id uma clínica que já atende.
+            if not usuario_atende_clinica(user, clinic):
+                raise PermissionError('A clinica informada nao pertence ao escopo profissional desta conta.')
     elif payload.get('nome_clinica'):
         clinic, clinic_created = _integration_find_or_create_external_clinic(user, {
             'nome': payload.get('nome_clinica'),
             'email': payload.get('email_clinica') or payload.get('email'),
             'telefone': payload.get('telefone_clinica') or payload.get('telefone'),
             'cnpj': payload.get('cnpj'),
-        })
+            'criar_nova': payload.get('criar_nova') or payload.get('criar_nova_clinica'),
+        }, aproximado=True)
     else:
         clinic_id = _integration_user_clinic_id(user)
         clinic = db.session.get(Clinica, clinic_id) if clinic_id else None
@@ -7604,6 +7632,13 @@ def _integration_serialize_exame_imagem(exame: ExameImagem, user: User | None = 
             payload['portal_resultado'] = resumo_portal(exame)
         except Exception as exc:  # noqa: BLE001 - nunca derruba a serialização
             current_app.logger.debug('Portal de resultados indisponivel para exame %s: %s', exame.id, exc)
+        try:
+            from services import exame_imagem_galeria, google_drive
+
+            payload['imagens_guardadas'] = len(exame_imagem_galeria.arquivos(exame))
+            payload['google_drive'] = google_drive.situacao_exame(exame)
+        except Exception as exc:  # noqa: BLE001 - nunca derruba a serialização
+            current_app.logger.debug('Galeria/Drive indisponivel para exame %s: %s', exame.id, exc)
     return payload
 
 
@@ -7630,10 +7665,13 @@ def _integration_registrar_laudo_imagem(user: User, payload: dict):
         raise ValueError('Informe laudo_texto (texto integral do laudo) e/ou impressao_diagnostica.')
     # Imagens primeiro: um link sem compartilhamento não pode deixar exame pela metade.
     imagens = []
+    origens = []
     if payload.get('imagens'):
-        from services.laudo_imagem_pdf import baixar_imagens
+        from services.laudo_imagem_pdf import baixar_imagens_com_origem
 
-        imagens = baixar_imagens(payload.get('imagens'))
+        baixadas = baixar_imagens_com_origem(payload.get('imagens'))
+        imagens = [dados for dados, _origem in baixadas]
+        origens = [origem for _dados, origem in baixadas]
     vet_profile = getattr(user, 'veterinario', None)
     create_payload = {
         **payload,
@@ -7647,7 +7685,7 @@ def _integration_registrar_laudo_imagem(user: User, payload: dict):
     exame = db.session.get(ExameImagem, exame_id)
     pdf_montado = False
     try:
-        _integration_montar_pdf_laudo_imagem(user, exame, imagens)
+        _integration_montar_pdf_laudo_imagem(user, exame, imagens, origens=origens)
         pdf_montado = True
     except Exception:  # noqa: BLE001 - o laudo em texto vale mesmo sem o PDF
         db.session.rollback()
@@ -7723,7 +7761,8 @@ def _integration_registrar_laudo_imagem(user: User, payload: dict):
 
 def _integration_montar_laudo_pdf(user: User, payload: dict):
     """MCP: monta (ou refaz) o PDF do laudo com imagens do Drive/links HTTPS."""
-    from services.laudo_imagem_pdf import baixar_imagens
+    from services import exame_imagem_galeria as galeria
+    from services.laudo_imagem_pdf import baixar_imagens_com_origem
     from services.portal_resultados import resumo_portal
 
     exame = db.session.get(ExameImagem, int(payload.get('exame_id') or 0))
@@ -7731,8 +7770,11 @@ def _integration_montar_laudo_pdf(user: User, payload: dict):
         raise ValueError('Exame de imagem nao encontrado.')
     if not _web_user_can_manage_exame_imagem(user, exame):
         raise PermissionError('Somente o laudante que emitiu o exame ou admin pode montar o PDF.')
-    imagens = baixar_imagens(payload.get('imagens')) if payload.get('imagens') else []
-    exame = _integration_montar_pdf_laudo_imagem(user, exame, imagens)
+    baixadas = baixar_imagens_com_origem(payload.get('imagens')) if payload.get('imagens') else []
+    imagens = [dados for dados, _origem in baixadas]
+    exame = _integration_montar_pdf_laudo_imagem(user, exame, imagens, origens=[origem for _dados, origem in baixadas])
+    if not imagens:
+        imagens = galeria.arquivos(exame)
     return {
         'exame_id': exame.id,
         'pdf_montado': True,
@@ -8150,24 +8192,60 @@ def _integration_store_exame_pdf_upload(user: User, exame: ExameImagem, file_sto
     return _integration_serialize_exame_imagem(exame, user)
 
 
-def _integration_montar_pdf_laudo_imagem(user: User, exame: ExameImagem, imagens: list[bytes] | None = None):
+def _integration_montar_pdf_laudo_imagem(
+    user: User,
+    exame: ExameImagem,
+    imagens: list[bytes] | None = None,
+    *,
+    origens: list[str] | None = None,
+    para_drive: bool = True,
+):
     """Monta o PDF do laudo no modelo da clínica laudante e guarda no exame.
 
     Mantém o status de liberação: o upload marca "finalizado", mas um exame já
     liberado para a clínica ou o tutor continua liberado.
+
+    Imagens novas passam a ser a galeria do exame no PetOrlândia; sem imagens
+    novas, o PDF é refeito com as que já estão guardadas. Se o laudante
+    conectou o Google Drive, imagens novas e PDF seguem para lá em segundo
+    plano (``origens`` diz quais vieram do próprio Drive, que não voltam).
     """
+    from services import exame_imagem_galeria as galeria
     from services.laudo_imagem_pdf import gerar_pdf_laudo_imagem, nome_arquivo
 
+    imagens = list(imagens or [])
+    novas = bool(imagens)
+    if novas:
+        try:
+            galeria.salvar(exame, imagens, origens)
+        except Exception:  # noqa: BLE001 - a galeria não pode impedir o PDF
+            db.session.rollback()
+            app.logger.exception('Falha ao guardar as imagens do exame %s', exame.id)
+        exame = db.session.get(ExameImagem, exame.id)
+    else:
+        imagens = galeria.carregar(exame)
     if not (exame.descricao or exame.impressao_diagnostica or imagens):
         raise ValueError('O exame ainda não tem texto do laudo nem imagens para montar o PDF.')
     status_anterior = exame.status
     pdf = gerar_pdf_laudo_imagem(exame, imagens or [])
-    arquivo = FileStorage(stream=BytesIO(pdf), filename=nome_arquivo(exame), content_type='application/pdf')
+    pdf_nome = nome_arquivo(exame)
+    arquivo = FileStorage(stream=BytesIO(pdf), filename=pdf_nome, content_type='application/pdf')
     _integration_store_exame_pdf_upload(user, exame, arquivo)
     exame = db.session.get(ExameImagem, exame.id)
     if (status_anterior or '').startswith('liberado') and exame.status != status_anterior:
         exame.status = status_anterior
         db.session.commit()
+    if para_drive:
+        from services import google_drive
+
+        origens_lista = list(origens or [])
+        para_enviar = [
+            (f'imagem-{posicao:02d}.jpg', dados)
+            for posicao, dados in enumerate(imagens if novas else [], start=1)
+            if (origens_lista[posicao - 1] if posicao - 1 < len(origens_lista) else 'upload') != 'drive'
+        ]
+        google_drive.agendar_envio(user, exame, para_enviar, pdf, pdf_nome)
+        exame = db.session.get(ExameImagem, exame.id)
     return exame
 
 

@@ -1,0 +1,65 @@
+{% extends "layout.html" %}
+
+{% block page_title %}Google Drive dos laudos | Portal de Resultados{% endblock %}
+{% block head %}<meta name="robots" content="noindex,nofollow">{% endblock %}
+
+{% block main %}
+{% include 'resultados/_estilo.html' %}
+<div class="resultados-page py-4" style="max-width: 680px;">
+  <a class="btn btn-outline-secondary btn-sm mb-3" href="{{ url_for('portal_resultados') }}">
+    <i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Portal de Resultados
+  </a>
+  <section class="resultados-card" id="google-drive-conexao">
+    <span class="resultados-kicker">Integração</span>
+    <h1 class="h4 mt-1"><i class="fa-brands fa-google-drive" aria-hidden="true"></i> Laudos no seu Google Drive</h1>
+    <p>
+      Com o Drive conectado, cada vez que um laudo de imagem é montado (pela página ou pelo Claude/ChatGPT),
+      o PetOrlândia guarda uma cópia do PDF e das imagens enviadas na pasta
+      <strong>{{ pasta_nome }}</strong>, com uma subpasta por exame (data, paciente e clínica).
+    </p>
+    <p class="small text-muted">
+      As imagens continuam também no PetOrlândia, na página do laudo, para você e para a clínica.
+      O PetOrlândia só consegue ver e alterar os arquivos que ele mesmo criou no seu Drive.
+    </p>
+
+    {% if ativa %}
+      <div class="alert alert-success mb-3">
+        <strong>Conectado</strong>{% if conexao.google_email %} à conta {{ conexao.google_email }}{% endif %}.
+        {% if conexao.ultimo_envio_em %}<div class="small">Último envio em {{ conexao.ultimo_envio_em|format_datetime_brazil('%d/%m/%Y %H:%M') }}.</div>{% endif %}
+      </div>
+      {% if conexao.ultimo_erro %}
+      <div class="alert alert-warning small">Último problema: {{ conexao.ultimo_erro }}</div>
+      {% endif %}
+      <div class="d-flex flex-wrap gap-2">
+        {% if pasta_url %}
+        <a class="btn btn-primary" href="{{ pasta_url }}" target="_blank" rel="noopener">
+          <i class="fa-solid fa-folder-open" aria-hidden="true"></i> Abrir pasta no Drive
+        </a>
+        {% endif %}
+        <form method="post" action="{{ url_for('google_drive_desconectar') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button class="btn btn-outline-danger" type="submit">Desconectar</button>
+        </form>
+      </div>
+    {% elif disponivel %}
+      {% if conexao and conexao.ultimo_erro %}
+      <div class="alert alert-warning small">{{ conexao.ultimo_erro }}</div>
+      {% endif %}
+      <form method="post" action="{{ url_for('google_drive_conectar') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="btn btn-primary btn-lg w-100" type="submit" id="botao-conectar-drive">
+          <i class="fa-brands fa-google" aria-hidden="true"></i> Conectar meu Google Drive
+        </button>
+      </form>
+      <p class="small text-muted mt-2 mb-0">
+        O Google vai pedir permissão para o PetOrlândia criar arquivos no seu Drive. É só uma vez.
+      </p>
+    {% else %}
+      <div class="alert alert-info mb-0">
+        A conexão com o Google Drive está sendo liberada. Enquanto isso, as imagens ficam guardadas
+        no PetOrlândia, na página de cada laudo.
+      </div>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

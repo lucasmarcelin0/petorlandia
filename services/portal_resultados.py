@@ -601,6 +601,115 @@ def usuario_atende_clinica(user, clinica) -> bool:
     return clinica.id in clinicas_convidadas_por(user)
 
 
+#: Palavras que quase todo nome de clínica tem e que não distinguem uma da outra.
+_PALAVRAS_GENERICAS_CLINICA = {
+    'clinica', 'clinicas', 'veterinaria', 'veterinario', 'veterinarias', 'veterinarios',
+    'vet', 'vets', 'hospital', 'centro', 'medico', 'medica', 'consultorio', 'popular',
+    'de', 'da', 'do', 'das', 'dos', 'e', 'em', 'the', 'ltda', 'me', 'eireli', 'sa',
+}
+#: Pontuação mínima para reconhecer a clínica por um nome curto ou parecido.
+PONTUACAO_MINIMA_CLINICA = 0.6
+
+
+def _normalizar_nome_clinica(nome) -> str:
+    import unicodedata
+
+    texto = unicodedata.normalize('NFKD', str(nome or '')).encode('ascii', 'ignore').decode('ascii')
+    return re.sub(r'[^a-z0-9]+', ' ', texto.lower()).strip()
+
+
+def _palavras_clinica(nome) -> list[str]:
+    return [
+        palavra
+        for palavra in _normalizar_nome_clinica(nome).split()
+        if len(palavra) > 1
+        and palavra not in _PALAVRAS_GENERICAS_CLINICA
+        and not any(char.isdigit() for char in palavra)
+    ]
+
+
+def _palavras_parecidas(a: str, b: str) -> bool:
+    from difflib import SequenceMatcher
+
+    if a == b:
+        return True
+    return min(len(a), len(b)) >= 4 and SequenceMatcher(None, a, b).ratio() >= 0.8
+
+
+def _separar_juntas(consulta: set[str], palavras: list[str]) -> set[str]:
+    """"petcenter" escrito junto vira "pet" + "center" quando a clínica tem as duas."""
+    pares = {palavras[i] + palavras[i + 1]: (palavras[i], palavras[i + 1]) for i in range(len(palavras) - 1)}
+    separada = set()
+    for palavra in consulta:
+        separada.update(pares.get(palavra, (palavra,)))
+    return separada
+
+
+def localizar_clinica_atendida(user, nome) -> tuple:
+    """Acha, entre as clínicas que o laudante atende, a indicada por um nome curto.
+
+    Devolve ``(clinica, [])`` quando uma só se destaca, ``(None, candidatas)``
+    quando o nome serve para mais de uma e ``(None, [])`` quando nenhuma
+    corresponde. "UBS Pet" acha "UBS Vet - Clínica Veterinária 24h"; "Una"
+    sozinho serve para as duas unidades Una e volta como ambíguo.
+    """
+    alvo = _normalizar_nome_clinica(nome)
+    if not alvo:
+        return None, []
+    clinicas = [item['clinica'] for item in clinicas_atendidas(user)]
+    if not clinicas:
+        return None, []
+    exatas = [clinica for clinica in clinicas if _normalizar_nome_clinica(clinica.nome) == alvo]
+    if len(exatas) == 1:
+        return exatas[0], []
+    if len(exatas) > 1:
+        return None, exatas
+
+    consulta_original = set(_palavras_clinica(nome))
+    if not consulta_original:
+        return None, []
+    palavras_por_clinica = {
+        clinica.id: list(dict.fromkeys(_palavras_clinica(clinica.nome))) for clinica in clinicas
+    }
+    frequencia: dict[str, int] = {}
+    for palavras in palavras_por_clinica.values():
+        for palavra in palavras:
+            frequencia[palavra] = frequencia.get(palavra, 0) + 1
+
+    def peso(palavra: str) -> float:
+        # Palavra que aparece em várias clínicas ("pet", "una") pesa menos.
+        return 1.0 / frequencia.get(palavra, 1)
+
+    pontuadas = []
+    for clinica in clinicas:
+        palavras = palavras_por_clinica[clinica.id]
+        if not palavras:
+            continue
+        consulta = _separar_juntas(consulta_original, palavras)
+        cobertas_consulta = sum(
+            peso(p) for p in consulta if any(_palavras_parecidas(p, q) for q in palavras)
+        )
+        cobertas_clinica = sum(
+            peso(q) for q in palavras if any(_palavras_parecidas(q, p) for p in consulta)
+        )
+        if not cobertas_consulta:
+            continue
+        pontos = max(
+            cobertas_consulta / sum(peso(p) for p in consulta),
+            cobertas_clinica / sum(peso(q) for q in palavras),
+        )
+        if pontos >= PONTUACAO_MINIMA_CLINICA:
+            pontuadas.append((pontos, clinica))
+    if not pontuadas:
+        return None, []
+    pontuadas.sort(key=lambda item: (-item[0], item[1].nome or ''))
+    melhor_pontos, melhor = pontuadas[0]
+    empatadas = [clinica for pontos, clinica in pontuadas if melhor_pontos - pontos < 0.2]
+    if len(empatadas) == 1:
+        return melhor, []
+    return None, empatadas
+
+
 def mensagem_convite_clinica(clinica, url: str, laudante_nome: str | None = None) -> str:
     nome = getattr(clinica, 'nome', None) or 'sua clínica'
     origem = f' por {laudante_nome}' if laudante_nome else ''
