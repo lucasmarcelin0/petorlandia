@@ -8219,8 +8219,8 @@ def _integration_montar_pdf_laudo_imagem(
 
     Imagens novas passam a ser a galeria do exame no PetOrlândia; sem imagens
     novas, o PDF é refeito com as que já estão guardadas. Se o laudante
-    conectou o Google Drive, imagens novas e PDF seguem para lá em segundo
-    plano (``origens`` diz quais vieram do próprio Drive, que não voltam).
+    conectou o Google Drive, o PDF segue para lá em segundo plano (as
+    imagens não: já estão no PDF e na galeria).
     """
     from services import exame_imagem_galeria as galeria
     from services.laudo_imagem_pdf import gerar_pdf_laudo_imagem, nome_arquivo
@@ -8250,13 +8250,8 @@ def _integration_montar_pdf_laudo_imagem(
     if para_drive:
         from services import google_drive
 
-        origens_lista = list(origens or [])
-        para_enviar = [
-            (f'imagem-{posicao:02d}.jpg', dados)
-            for posicao, dados in enumerate(imagens if novas else [], start=1)
-            if (origens_lista[posicao - 1] if posicao - 1 < len(origens_lista) else 'upload') != 'drive'
-        ]
-        google_drive.agendar_envio(user, exame, para_enviar, pdf, pdf_nome)
+        # Só o PDF vai ao Drive: as imagens já estão nele e na galeria do exame.
+        google_drive.agendar_envio(user, exame, pdf, pdf_nome)
         exame = db.session.get(ExameImagem, exame.id)
     return exame
 

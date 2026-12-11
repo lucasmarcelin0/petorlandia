@@ -144,7 +144,7 @@
       <i class="fa-brands fa-google-drive" aria-hidden="true"></i>
       {% set sit = drive.situacao %}
       {% if sit and sit.status == 'enviado' %}
-        Imagens e PDF guardados no seu Google Drive.
+        PDF guardado no seu Google Drive.
         {% if sit.pasta_url %}<a href="{{ sit.pasta_url }}" target="_blank" rel="noopener">Abrir pasta do exame</a>{% endif %}
       {% elif sit and sit.status == 'erro' %}
         <span class="text-danger">Não foi possível salvar no Google Drive: {{ sit.erro }}</span>
@@ -152,7 +152,7 @@
       {% elif drive.conectado %}
         Google Drive conectado: o próximo PDF montado vai para a pasta do exame.
       {% else %}
-        Quer uma cópia das imagens e do PDF no seu Google Drive?
+        Quer uma cópia do PDF no seu Google Drive?
         <a href="{{ url_for('google_drive_conexao') }}">Conectar Google Drive</a>
       {% endif %}
     </div>

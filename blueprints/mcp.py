@@ -2483,8 +2483,8 @@ def mcp_server():
                     'passe os links em imagens (arquivos compartilhados como "qualquer pessoa com o link"). As '
                     'imagens ficam guardadas no PetOrlandia (galeria da pagina do laudo, para o laudante e a clinica); '
                     'sem imagens novas, refaz o PDF com as ja guardadas (ou so com o texto, se nao houver). Se o '
-                    'laudante conectou o Google Drive no PetOrlandia, o PDF e as imagens enviadas pelo celular '
-                    'tambem vao para a pasta "PetOrlandia - Laudos" do Drive dele (exame.google_drive.pasta_url). '
+                    'laudante conectou o Google Drive no PetOrlandia, o PDF tambem vai (as imagens nao: ja estao no PDF) '
+                    'para a pasta "PetOrlandia - Laudos" do Drive dele (exame.google_drive.pasta_url). '
                     'Substitui o PDF atual do exame e mantem a liberacao. Peca confirmacao antes de gravar.'
                 ),
                 'inputSchema': {
