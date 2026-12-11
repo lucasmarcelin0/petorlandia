@@ -2416,6 +2416,8 @@ def mcp_server():
                     'fielmente o laudo enviado (PDF, foto ou texto) em laudo_texto e a conclusao em '
                     'impressao_diagnostica; nunca invente medidas, achados ou conclusoes. O retorno traz '
                     'portal_resultado.url, protocolo, codigo_acesso e mensagem_whatsapp para repassar a clinica, '
+                    'alem de portal_resultado.whatsapp_url, que abre o WhatsApp da clinica com a mensagem pronta '
+                    '(entregue esse link ao laudante para ele avisar a clinica com um toque). '
                     'O PetOrlandia monta o PDF do laudo no modelo da clinica do laudante (logotipo, dados do '
                     'paciente, achados, impressao diagnostica, assinatura). Para incluir as imagens do exame, passe '
                     'em imagens os links do Google Drive (pasta compartilhada como "qualquer pessoa com o link") '

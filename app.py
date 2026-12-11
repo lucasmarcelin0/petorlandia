@@ -7684,8 +7684,14 @@ def _integration_registrar_laudo_imagem(user: User, payload: dict):
             f"{portal['mensagem_whatsapp']}\n\n"
             f"Para ver todos os laudos da clínica reunidos no portal, ative o acesso: {acesso_clinica['url']}"
         )
+        from services.portal_resultados import whatsapp_url_clinica
+
+        portal['whatsapp_url'] = whatsapp_url_clinica(exame, portal['mensagem_whatsapp'])
     if portal.get('publicado'):
-        proximo = 'Envie portal_resultado.mensagem_whatsapp à clínica solicitante.'
+        proximo = (
+            'Envie portal_resultado.mensagem_whatsapp à clínica solicitante: '
+            'portal_resultado.whatsapp_url abre o WhatsApp da clínica com a mensagem pronta.'
+        )
         if pdf_montado and imagens:
             proximo += f' O PDF do laudo foi montado com {len(imagens)} imagem(ns).'
         elif pdf_montado:
@@ -8259,6 +8265,20 @@ def _web_exame_imagem_card(exame: ExameImagem, highlight_id: int | None = None):
         f'Laudo de {animal_name} disponivel para {clinic_name}. '
         f'Acesse: {clinic_url}'
     ) if clinic_url else ''
+    try:
+        from services import portal_resultados as portal
+
+        if portal.exame_publicado(exame):
+            # Laudo publicado: link direto do resultado, protocolo e código.
+            mensagem_portal = portal.mensagem_compartilhamento(exame)
+            if clinic_url:
+                mensagem_portal += (
+                    '\n\nPara ver todos os laudos da clínica reunidos no portal, '
+                    f'ative o acesso: {clinic_url}'
+                )
+            clinic_message = mensagem_portal
+    except Exception:  # noqa: BLE001 - a mensagem simples continua valendo
+        app.logger.debug('Mensagem do portal indisponivel para exame %s', exame.id, exc_info=True)
     tutor_message = (
         f'Seu exame foi disponibilizado pela equipe da {clinic_name}. '
         f'Acesse: {tutor_url}'

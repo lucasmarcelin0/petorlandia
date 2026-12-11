@@ -126,6 +126,53 @@
           {% endif %}
         </section>
 
+        {% if pacientes %}
+        <section class="resultados-card mb-4" id="pacientes-examinados" aria-labelledby="pacientes-titulo">
+          <h2 id="pacientes-titulo" class="h5"><i class="fa-solid fa-paw" aria-hidden="true"></i> Pacientes examinados</h2>
+          <p class="small text-muted mb-3">Animais e tutores dos laudos liberados para a clínica, do exame mais recente para o mais antigo.</p>
+          <div class="table-responsive">
+            <table class="table table-sm align-middle mb-0">
+              <thead>
+                <tr>
+                  <th scope="col">Paciente</th>
+                  <th scope="col">Tutor</th>
+                  <th scope="col">Exames</th>
+                  <th scope="col"><span class="visually-hidden">Último laudo</span></th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for item in pacientes %}
+                {% set animal = item.animal %}
+                {% set tutor = item.tutor %}
+                {% set ultimo = item.ultimo_exame %}
+                <tr>
+                  <td>
+                    <strong>{{ animal.name if animal else 'Paciente' }}</strong>
+                    {% if animal and (animal.species or animal.breed) %}
+                    <span class="d-block small text-muted">
+                      {{ animal.species.name if animal.species else '' }}{% if animal.species and animal.breed %} · {% endif %}{{ animal.breed.name if animal.breed else '' }}
+                    </span>
+                    {% endif %}
+                  </td>
+                  <td>
+                    {{ tutor.name if tutor else '—' }}
+                    {% if tutor and tutor.phone %}<span class="d-block small text-muted">{{ tutor.phone|telefone_br }}</span>{% endif %}
+                  </td>
+                  <td>
+                    {{ item.exames|length }}
+                    {% if ultimo.data_exame %}<span class="d-block small text-muted">último em {{ ultimo.data_exame.strftime('%d/%m/%Y') }}</span>{% endif %}
+                  </td>
+                  <td class="text-end">
+                    <a class="btn btn-sm btn-outline-primary" href="{{ url_for('portal_resultado_logado', exame_id=ultimo.id) }}">Ver laudo</a>
+                  </td>
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </section>
+        {% endif %}
+
         {% if do_tutor %}
         <section class="resultados-card mb-4" aria-labelledby="tutor-titulo">
           <h2 id="tutor-titulo" class="h5"><i class="fa-solid fa-paw" aria-hidden="true"></i> Exames dos meus pets</h2>
