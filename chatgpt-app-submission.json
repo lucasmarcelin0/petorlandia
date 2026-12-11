@@ -189,6 +189,18 @@
         "destructive_justification": "Replaces only the generated PDF of the exam; the report text and release status are kept."
       }
     },
+    "status_calendly": {
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false,
+        "destructiveHint": false
+      },
+      "justifications": {
+        "read_only_justification": "Shows whether the veterinarian's Calendly is connected and the latest bookings received.",
+        "open_world_justification": "Reads only PetOrlandia data; it never calls Calendly.",
+        "destructive_justification": "Read-only status; nothing is changed."
+      }
+    },
     "listar_laudos_imagem": {
       "annotations": {
         "readOnlyHint": true,
