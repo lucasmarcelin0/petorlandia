@@ -692,6 +692,59 @@ def google_login():
     )
 
 
+def _google_drive_callback():
+    """Conclui a conexão do Google Drive iniciada em /resultados/google-drive."""
+    from services import google_drive
+
+    session.pop(google_drive.STATE_SESSION_KEY, None)
+    clinica_id = session.pop(google_drive.CLINICA_SESSION_KEY, None)
+    destino = url_for('google_drive_conexao')
+    if not current_user.is_authenticated:
+        flash('Entre na sua conta para conectar o Google Drive.', 'warning')
+        return redirect(url_for('login_view', next=destino))
+    if request.args.get('error'):
+        flash('Conexão com o Google Drive cancelada.', 'info')
+        return redirect(destino)
+    code = request.args.get('code')
+    if not code:
+        flash('O Google não devolveu a autorização do Drive.', 'danger')
+        return redirect(destino)
+    clinica = None
+    if clinica_id:
+        from models import Clinica
+
+        clinica = db.session.get(Clinica, clinica_id)
+        # Confere de novo: a pessoa precisa seguir na equipe da clínica.
+        if not clinica or not google_drive.disponivel_para_clinica(current_user, clinica):
+            flash('Você não pode conectar o Google Drive desta clínica.', 'danger')
+            return redirect(destino)
+    try:
+        conexao = google_drive.concluir_conexao(
+            current_user, code, redirect_uri=url_for('google_callback', _external=True), clinica=clinica,
+        )
+    except google_drive.GoogleDriveError as exc:
+        flash(str(exc), 'danger')
+        return redirect(destino)
+    track_event('google_drive_conectado' if clinica is None else 'google_drive_clinica_conectado')
+    erro = google_drive.testar_conexao(conexao)
+    if erro:
+        flash(f'Google Drive conectado, mas o teste falhou: {erro}', 'warning')
+    elif clinica is not None:
+        google_drive.agendar_clinica(clinica.id)
+        flash(
+            f'Google Drive da {clinica.nome} conectado. A pasta "{google_drive.PASTA_RAIZ_CLINICA_NOME}" '
+            'recebe uma cópia de cada laudo liberado para a clínica, inclusive os que já estão no portal.',
+            'success',
+        )
+    else:
+        flash(
+            f'Google Drive conectado. A pasta "{google_drive.PASTA_RAIZ_NOME}" já está no seu Drive '
+            'e os próximos laudos montados vão para ela.',
+            'success',
+        )
+    return redirect(destino)
+
+
 @bp.route('/auth/google/callback')
 def google_callback():
     """Recebe o retorno do Google, valida e entra na conta."""
@@ -706,6 +759,14 @@ def google_callback():
             'info',
         )
         return redirect(url_for('login_view'))
+
+    # Mesmo endereço de retorno serve para conectar o Google Drive do laudante:
+    # o state próprio desse fluxo separa os dois sem mexer no login.
+    from services import google_drive
+
+    drive_state = session.get(google_drive.STATE_SESSION_KEY)
+    if drive_state and request.args.get('state') == drive_state:
+        return _google_drive_callback()
 
     next_url = session.pop(google.NEXT_SESSION_KEY, None) or url_for('index')
     expected_state = session.pop(google.STATE_SESSION_KEY, None)
