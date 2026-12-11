@@ -291,6 +291,12 @@ MCP_TOOL_DESCRIPTOR_DEFAULTS = {
         'annotations': _mcp_annotations(False, open_world=True, idempotent=True),
         'outputSchema': _mcp_object_output_schema('PDF do laudo montado no modelo da clinica, com as imagens do exame.'),
     },
+    'status_calendly': {
+        'title': 'Status da conexao com o Calendly',
+        'scopes': ['appointments:read'],
+        'annotations': _mcp_annotations(True, idempotent=True),
+        'outputSchema': _mcp_object_output_schema('Conexao da agenda do Calendly, ultimos agendamentos recebidos e link da pagina de conexao.'),
+    },
     'listar_laudos_imagem': {
         'title': 'Listar laudos de imagem emitidos',
         'scopes': ['exams:read'],
@@ -2489,6 +2495,16 @@ def mcp_server():
                 },
             },
             {
+                'name': 'status_calendly',
+                'description': (
+                    'Mostra se a agenda do Calendly do veterinario autenticado esta conectada ao PetOrlandia, '
+                    'quando chegou o ultimo agendamento, se houve erro e os ultimos horarios recebidos. Devolve '
+                    'url_conexao, a pagina onde ele conecta ou desconecta o Calendly com o token pessoal. Nunca '
+                    'peca o token do Calendly no chat: entregue url_conexao.'
+                ),
+                'inputSchema': {'type': 'object', 'properties': {}, 'required': []},
+            },
+            {
                 'name': 'listar_laudos_imagem',
                 'description': (
                     'Lista os laudos de imagem (ultrassom, raio-X) emitidos pelo laudante autenticado ou pela clinica '
@@ -3572,6 +3588,22 @@ def mcp_server():
             except ValueError as exc:
                 db.session.rollback()
                 return _mcp_err(req_id, -32602, str(exc))
+            response = _mcp_json_content(result)
+            response['structuredContent'] = result
+            return _mcp_ok(req_id, response)
+
+        if tool_name == 'status_calendly':
+            scope_error = _mcp_require_scopes(req_id, token_scope_set, 'appointments:read')
+            if scope_error:
+                return scope_error
+            veterinario = getattr(user, 'veterinario', None)
+            if veterinario is None:
+                return _mcp_err(req_id, -32003, 'A integracao com o Calendly e para contas veterinarias.')
+            from services.calendly import resumo_status
+
+            result = resumo_status(
+                veterinario, url_for('calendly_integracao', _external=True, _scheme='https'),
+            )
             response = _mcp_json_content(result)
             response['structuredContent'] = result
             return _mcp_ok(req_id, response)

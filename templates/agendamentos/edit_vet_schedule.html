@@ -363,6 +363,11 @@
             >
               <i class="fas fa-edit me-1"></i>Editar horários
             </button>
+            {% if veterinario and current_user.is_authenticated and veterinario.user_id == current_user.id %}
+            <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('calendly_integracao') }}">
+              <i class="fa-regular fa-calendar-check me-1"></i>Calendly
+            </a>
+            {% endif %}
           </div>
         </div>
         <div class="card-body">
