@@ -523,3 +523,88 @@ def mensagem_convite_clinica(clinica, url: str, laudante_nome: str | None = None
         f'para vocês ficam no Portal de Resultados do PetOrlândia. '
         f'Ative o acesso da clínica (leva 1 minuto) pelo link: {url}'
     )
+
+
+# ---------------------------------------------------------------------------
+# Liberação para as clínicas atendidas e histórico
+# ---------------------------------------------------------------------------
+
+def clinicas_destino(user) -> list:
+    """Clínicas para as quais o laudante pode liberar: as que já atende e a própria."""
+    from app import _integration_user_clinic_id
+    from models import Clinica
+
+    if not user:
+        return []
+    clinicas = {item['clinica'].id: item['clinica'] for item in clinicas_atendidas(user)}
+    propria_id = _integration_user_clinic_id(user)
+    if propria_id and propria_id not in clinicas:
+        propria = db.session.get(Clinica, propria_id)
+        if propria:
+            clinicas[propria.id] = propria
+    return sorted(clinicas.values(), key=lambda clinica: (clinica.nome or '').lower())
+
+
+def pode_liberar_para(user, clinica) -> bool:
+    from app import _integration_user_clinic_id
+
+    if not user or not clinica:
+        return False
+    if _papel(user) == 'admin':
+        return True
+    return clinica.id == _integration_user_clinic_id(user) or usuario_atende_clinica(user, clinica)
+
+
+def _query_historico_pendente(user, clinica):
+    from models import ExameImagem
+
+    query = ExameImagem.query.filter(
+        ExameImagem.clinica_requisitante_id == clinica.id,
+        or_(ExameImagem.liberado_para_clinica.is_(False), ExameImagem.liberado_para_clinica.is_(None)),
+        or_(
+            ExameImagem.arquivo_pdf_url.isnot(None),
+            ExameImagem.descricao.isnot(None),
+            ExameImagem.impressao_diagnostica.isnot(None),
+        ),
+    )
+    if _papel(user) != 'admin':
+        # Liberar cabe ao laudante que emitiu (mesma regra da liberação individual).
+        query = query.filter(ExameImagem.profissional_id == user.id)
+    return query
+
+
+def historico_da_clinica(user, clinica) -> dict:
+    """Quantos laudos do usuário a clínica já vê e quantos ainda aguardam liberação."""
+    from models import ExameImagem
+
+    if not user or not clinica:
+        return {'liberados': 0, 'pendentes': 0}
+    liberados = ExameImagem.query.filter(
+        ExameImagem.clinica_requisitante_id == clinica.id,
+        ExameImagem.liberado_para_clinica.is_(True),
+    )
+    if _papel(user) != 'admin':
+        liberados = liberados.filter(ExameImagem.profissional_id == user.id)
+    pendentes = [exame for exame in _query_historico_pendente(user, clinica).all() if tem_conteudo(exame)]
+    return {'liberados': liberados.count(), 'pendentes': len(pendentes)}
+
+
+def liberar_historico(user, clinica) -> int:
+    """Libera para a clínica os laudos já emitidos para ela que ainda não foram liberados."""
+    from datetime import datetime
+
+    from app import BR_TZ
+
+    agora = datetime.now(BR_TZ)
+    total = 0
+    for exame in _query_historico_pendente(user, clinica).all():
+        if not tem_conteudo(exame):
+            continue
+        exame.liberado_para_clinica = True
+        exame.data_liberacao_clinica = agora
+        if not exame.liberado_para_tutor:
+            exame.status = 'liberado_para_clinica'
+        exame.usuario_que_liberou_id = user.id
+        db.session.add(exame)
+        total += 1
+    return total

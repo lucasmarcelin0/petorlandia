@@ -603,3 +603,110 @@ def test_convite_antigo_da_clinica_aponta_para_ativacao(app, client):
     pagina = client.get(f'/primeiro-acesso-clinica/{token}')
     assert pagina.status_code == 200
     assert f'/resultados/acesso-clinica/{token}' in pagina.get_data(as_text=True)
+
+
+# ---------------------------------------------------------------------------
+# Liberação para clínicas atendidas e histórico
+# ---------------------------------------------------------------------------
+
+def test_sexo_do_laudo_nao_derruba_cadastro_do_paciente(app):
+    from app import _integration_create_exame_imagem
+
+    with app.app_context():
+        clinica = Clinica(nome='RS Teste Sexo')
+        vet = User(name='Laudante Sexo', email='laudante-sexo@example.com', role='veterinario', worker='veterinario')
+        vet.set_password('x123456')
+        db.session.add_all([clinica, vet])
+        db.session.flush()
+        db.session.add(Veterinario(user_id=vet.id, crmv='CRMV-MG 1', clinica_id=clinica.id))
+        db.session.commit()
+        resultado = _integration_create_exame_imagem(vet, {
+            'tipo_exame': 'Ultrassonografia abdominal', 'data_exame': '2026-12-10',
+            'nome_animal': 'Dilma', 'nome_tutor': 'Ticiane', 'especie': 'Felina',
+            'sexo': 'Fêmea (castrada)', 'idade': '10 anos', 'descricao': 'Bexiga normal.',
+            'finalizar': True,
+        })
+        animal = db.session.get(Animal, resultado['animal']['id'])
+        assert animal.sex == 'Fêmea'
+        assert animal.neutered is True
+        assert animal.age == '10 anos'
+
+
+def test_laudante_libera_para_outra_clinica_que_atende(app):
+    ids = _seed(app, pdf_url='https://example.com/laudo.pdf')
+    with app.app_context():
+        laudante = db.session.get(User, ids['laudante_id'])
+        exame_base = db.session.get(ExameImagem, ids['exame_id'])
+        rs_id = laudante.veterinario.clinica_id
+        # Exame sem clínica externa: ficou na própria RS, ainda não liberado.
+        proprio = ExameImagem(
+            animal_id=exame_base.animal_id, tutor_id=ids['tutor_id'], clinica_requisitante_id=rs_id,
+            profissional_id=laudante.id, tipo_exame='Ultrassonografia abdominal', data_exame=exame_base.data_exame,
+            titulo='US', descricao='Achados.', arquivo_pdf_url='https://example.com/b.pdf', status='finalizado',
+            liberado_para_clinica=False,
+        )
+        db.session.add(proprio)
+        db.session.commit()
+        proprio_id = proprio.id
+        solicitante_id = exame_base.clinica_requisitante_id
+        outra_id = Clinica.query.filter_by(nome='Outra Clínica').one().id
+
+    laudante = _as(app, ids['laudante_id'])
+    painel = laudante.get('/exames-imagem').get_data(as_text=True)
+    assert 'name="clinica_destino"' in painel
+    assert 'Clínica Solicitante' in painel
+
+    # Clínica que ele não atende: recusado e nada muda.
+    laudante.post(f'/exames-imagem/{proprio_id}/compartilhar', data={'target': 'clinica', 'clinica_destino': outra_id})
+    with app.app_context():
+        exame = db.session.get(ExameImagem, proprio_id)
+        assert exame.clinica_requisitante_id == rs_id
+        assert not exame.liberado_para_clinica
+
+    resposta = laudante.post(f'/exames-imagem/{proprio_id}/compartilhar', data={'target': 'clinica', 'clinica_destino': solicitante_id})
+    assert resposta.status_code == 302
+    with app.app_context():
+        exame = db.session.get(ExameImagem, proprio_id)
+        assert exame.clinica_requisitante_id == solicitante_id
+        assert exame.liberado_para_clinica is True
+
+    # A clínica solicitante passa a ver o exame no histórico.
+    recebidos = _as(app, ids['membro_id']).get('/resultados').get_data(as_text=True)
+    assert f'/resultados/laudo/{proprio_id}' in recebidos
+
+    # Depois de liberado, não muda de clínica.
+    laudante = _as(app, ids['laudante_id'])
+    laudante.post(f'/exames-imagem/{proprio_id}/compartilhar', data={'target': 'clinica', 'nome_clinica_destino': 'Clínica Nova Digitada'})
+    with app.app_context():
+        assert db.session.get(ExameImagem, proprio_id).clinica_requisitante_id == solicitante_id
+
+
+def test_laudante_libera_historico_da_clinica_de_uma_vez(app):
+    ids = _seed(app, liberado_clinica=False)
+    with app.app_context():
+        base = db.session.get(ExameImagem, ids['exame_id'])
+        clinica_id = base.clinica_requisitante_id
+        sem_conteudo = ExameImagem(
+            animal_id=base.animal_id, tutor_id=ids['tutor_id'], clinica_requisitante_id=clinica_id,
+            profissional_id=ids['laudante_id'], tipo_exame='Radiografia', data_exame=base.data_exame,
+            titulo='RX', status='rascunho', liberado_para_clinica=False,
+        )
+        db.session.add(sem_conteudo)
+        db.session.commit()
+        sem_conteudo_id = sem_conteudo.id
+
+    assert 'Sid' not in _as(app, ids['membro_id']).get('/resultados').get_data(as_text=True)
+
+    # Quem não emitiu laudo para a clínica não libera nada.
+    assert _as(app, ids['membro_outra_id']).post(f'/resultados/clinicas/{clinica_id}/liberar-historico').status_code in (403, 404)
+
+    laudante = _as(app, ids['laudante_id'])
+    pagina = laudante.get(f'/resultados/clinicas/{clinica_id}/convite').get_data(as_text=True)
+    assert 'Liberar os 1 laudo(s) anteriores' in pagina
+    resposta = laudante.post(f'/resultados/clinicas/{clinica_id}/liberar-historico')
+    assert resposta.status_code == 302
+    with app.app_context():
+        assert db.session.get(ExameImagem, ids['exame_id']).liberado_para_clinica is True
+        assert not db.session.get(ExameImagem, sem_conteudo_id).liberado_para_clinica
+
+    assert 'Sid' in _as(app, ids['membro_id']).get('/resultados').get_data(as_text=True)

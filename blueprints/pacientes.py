@@ -379,6 +379,40 @@ def exames_imagem_painel():
     return redirect(url_for('exames_imagem_painel', exame_id=exame.id))
 
 
+def _exame_imagem_definir_clinica_destino(exame, form):
+    """Troca a clínica do exame pela escolhida na liberação, antes de liberar.
+
+    Só enquanto o exame não foi liberado para nenhuma clínica: depois disso,
+    trocar tiraria o laudo de quem já o recebeu.
+    """
+    from app import _integration_find_or_create_external_clinic
+    from services import portal_resultados as portal
+
+    nome_nova = (form.get('nome_clinica_destino') or '').strip()
+    destino_id = form.get('clinica_destino', type=int)
+    if not nome_nova and not destino_id:
+        return
+    if nome_nova:
+        destino, _criada = _integration_find_or_create_external_clinic(current_user, {'nome': nome_nova[:120]})
+    else:
+        destino = db.session.get(Clinica, destino_id)
+        if not destino:
+            raise ValueError('Clínica não encontrada.')
+        if not portal.pode_liberar_para(current_user, destino):
+            raise PermissionError('Você só pode liberar para clínicas que atende.')
+    if destino.id == exame.clinica_requisitante_id:
+        return
+    if exame.liberado_para_clinica:
+        raise ValueError(
+            'Este exame já foi liberado para outra clínica. Para enviar a mais uma clínica, '
+            'registre o exame para ela.'
+        )
+    exame.clinica_requisitante = destino
+    exame.clinica_requisitante_id = destino.id
+    db.session.add(exame)
+    db.session.flush()
+
+
 @bp.route('/exames-imagem/<int:exame_id>/compartilhar', methods=['POST'])
 @login_required
 def exames_imagem_compartilhar(exame_id):
@@ -395,6 +429,7 @@ def exames_imagem_compartilhar(exame_id):
     target = (request.form.get('target') or '').strip().lower()
     try:
         if target == 'clinica':
+            _exame_imagem_definir_clinica_destino(exame, request.form)
             _integration_release_exame_imagem(
                 current_user,
                 {'exame_id': exame.id, 'clinica_id': exame.clinica_requisitante_id},
@@ -830,7 +865,32 @@ def portal_convite_clinica(clinica_id):
         mensagem=mensagem,
         whatsapp_url=whatsapp_url,
         situacao=portal.situacao_acesso_clinica(clinica),
+        historico=portal.historico_da_clinica(current_user, clinica),
     )
+
+
+@bp.route('/resultados/clinicas/<int:clinica_id>/liberar-historico', methods=['POST'])
+@login_required
+def portal_liberar_historico_clinica(clinica_id):
+    """Libera de uma vez os laudos já emitidos para a clínica e ainda não liberados."""
+    from services import portal_resultados as portal
+
+    clinica = db.session.get(Clinica, clinica_id)
+    if not clinica:
+        abort(404)
+    if not portal.usuario_atende_clinica(current_user, clinica):
+        abort(403)
+    total = portal.liberar_historico(current_user, clinica)
+    db.session.commit()
+    if total:
+        track_event('portal_clinica_historico_liberado', channel='web')
+        flash(
+            f'{total} laudo(s) liberado(s): a {clinica.nome} passa a vê-los no histórico do portal.',
+            'success',
+        )
+    else:
+        flash('Não havia laudos com conteúdo aguardando liberação para esta clínica.', 'info')
+    return redirect(url_for('portal_convite_clinica', clinica_id=clinica.id))
 
 
 @bp.route('/meus-animais')
