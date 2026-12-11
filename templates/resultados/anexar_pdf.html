@@ -1,0 +1,34 @@
+{% extends "layout.html" %}
+
+{% block page_title %}Anexar PDF do laudo — Protocolo {{ exame.id }}{% endblock %}
+{% block head %}<meta name="robots" content="noindex,nofollow">{% endblock %}
+
+{% block main %}
+{% include 'resultados/_estilo.html' %}
+<div class="resultados-page py-4" style="max-width: 640px;">
+  <a class="btn btn-outline-secondary btn-sm mb-3" href="{{ url_for('portal_resultado_logado', exame_id=exame.id) }}">
+    <i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Voltar ao resultado
+  </a>
+  <section class="resultados-card">
+    <span class="resultados-kicker">Protocolo {{ exame.id }}</span>
+    <h1 class="h4 mt-1">Anexar o PDF do laudo</h1>
+    <p class="text-muted">
+      {{ exame.tipo_exame }} · {{ exame.animal.name if exame.animal else 'Paciente' }}
+      {% if exame.clinica_requisitante %} · {{ exame.clinica_requisitante.nome }}{% endif %}
+    </p>
+    {% if exame.arquivo_pdf_url %}
+    <div class="alert alert-info small">Já existe um PDF ({{ exame.arquivo_pdf_filename or 'laudo.pdf' }}). Enviar outro substitui o arquivo exibido no portal.</div>
+    {% endif %}
+    <form method="post" enctype="multipart/form-data">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <div class="mb-3">
+        <label class="form-label" for="arquivo_pdf">Arquivo PDF</label>
+        <input class="form-control form-control-lg" type="file" id="arquivo_pdf" name="arquivo_pdf" accept="application/pdf,.pdf" required>
+      </div>
+      <button class="btn btn-primary btn-lg w-100" type="submit">
+        <i class="fa-solid fa-file-arrow-up" aria-hidden="true"></i> Enviar PDF
+      </button>
+    </form>
+  </section>
+</div>
+{% endblock %}

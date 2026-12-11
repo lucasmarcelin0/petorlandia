@@ -1,0 +1,41 @@
+{# Lista de exames do portal. Espera: exames, visao ('recebidos' | 'emitidos' | 'tutor'), portal #}
+<div class="resultado-lista">
+  {% for exame in exames %}
+  {% set publicado = portal.exame_publicado(exame) %}
+  <a class="resultado-item" href="{{ url_for('portal_resultado_logado', exame_id=exame.id) }}">
+    <span class="resultado-item__icone" aria-hidden="true">
+      <i class="fa-solid {{ 'fa-x-ray' if 'raio' in (exame.tipo_exame or '')|lower or 'radiog' in (exame.tipo_exame or '')|lower else 'fa-wave-square' }}"></i>
+    </span>
+    <span class="resultado-item__texto">
+      <strong>{{ exame.animal.name if exame.animal else 'Paciente' }}</strong>
+      <span class="text-muted">
+        {{ exame.tipo_exame }}{% if exame.data_exame %} · {{ exame.data_exame.strftime('%d/%m/%Y') }}{% endif %}
+      </span>
+      <span class="small">
+        {% if visao == 'emitidos' %}
+          {{ exame.clinica_requisitante.nome if exame.clinica_requisitante else 'Sem clínica solicitante' }}
+        {% elif visao == 'tutor' %}
+          {{ exame.profissional_nome or 'Laudo de imagem' }}
+        {% else %}
+          {{ exame.profissional_nome or 'Laudante' }}{% if exame.tutor %} · Tutor: {{ exame.tutor.name }}{% endif %}
+        {% endif %}
+      </span>
+    </span>
+    <span class="resultado-item__status">
+      {% if visao == 'emitidos' %}
+        {% if publicado %}
+          <span class="badge text-bg-success">Publicado</span>
+        {% elif exame.liberado_para_clinica or exame.liberado_para_tutor %}
+          <span class="badge text-bg-warning">Sem laudo</span>
+        {% else %}
+          <span class="badge text-bg-secondary">Não liberado</span>
+        {% endif %}
+        {% if not exame.arquivo_pdf_url %}<span class="badge text-bg-light border">sem PDF</span>{% endif %}
+      {% else %}
+        <span class="badge text-bg-light border">Protocolo {{ exame.id }}</span>
+      {% endif %}
+      <i class="fa-solid fa-chevron-right text-muted" aria-hidden="true"></i>
+    </span>
+  </a>
+  {% endfor %}
+</div>

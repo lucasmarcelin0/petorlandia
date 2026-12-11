@@ -7,7 +7,7 @@ from urllib.parse import quote
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from dateutil.relativedelta import relativedelta
-from extensions import csrf, db
+from extensions import csrf, db, limiter
 from flask import abort, current_app, flash, jsonify, redirect, render_template, request, send_file, session, url_for
 from flask_login import current_user, login_required
 from werkzeug.exceptions import HTTPException
@@ -425,6 +425,194 @@ def exames_imagem_compartilhar(exame_id):
         flash(str(exc), 'warning')
 
     return redirect(url_for('exames_imagem_painel', exame_id=exame.id))
+
+
+# ---------------------------------------------------------------------------
+# Portal de Resultados (ultrassom, raio-X): clínicas solicitantes e laudante
+# ---------------------------------------------------------------------------
+
+def _portal_registrar_acesso(exame, action):
+    from models import ExameImagemPdfAccessLog
+
+    try:
+        db.session.add(ExameImagemPdfAccessLog(
+            exame_imagem_id=exame.id,
+            user_id=current_user.id if current_user.is_authenticated else None,
+            action=action,
+            ip_address=(request.headers.get('X-Forwarded-For') or request.remote_addr or '')[:64] or None,
+            user_agent=(request.headers.get('User-Agent') or '')[:255] or None,
+        ))
+        db.session.commit()
+    except Exception as exc:  # noqa: BLE001 - o log nunca bloqueia a leitura do laudo
+        db.session.rollback()
+        current_app.logger.warning('Falha ao registrar acesso ao exame %s: %s', exame.id, exc)
+
+
+def _portal_exame_por_codigo(exame_id, codigo):
+    from services import portal_resultados as portal
+
+    exame = db.session.get(ExameImagem, exame_id)
+    if not exame or not portal.codigo_confere(exame_id, codigo) or not portal.exame_publicado(exame):
+        abort(404)
+    return exame
+
+
+def _portal_render_exame(exame, *, via_codigo, codigo=None):
+    from services import portal_resultados as portal
+
+    if via_codigo:
+        pdf_url = url_for('portal_resultado_pdf', exame_id=exame.id, codigo=codigo) if exame.arquivo_pdf_url else None
+    else:
+        pdf_url = url_for('portal_resultado_logado_pdf', exame_id=exame.id) if exame.arquivo_pdf_url else None
+    gerencia = (not via_codigo) and portal.usuario_gerencia(current_user, exame)
+    portal_info = portal.resumo_portal(exame) if gerencia else None
+    whatsapp_url = None
+    if portal_info and portal_info.get('publicado'):
+        from app import _web_whatsapp_url
+
+        mensagem = portal_info['mensagem_whatsapp']
+        telefone = getattr(exame.clinica_requisitante, 'telefone', None)
+        whatsapp_url = _web_whatsapp_url(telefone, mensagem) or f'https://wa.me/?text={quote(mensagem)}'
+    return render_template(
+        'resultados/exame.html',
+        exame=exame,
+        via_codigo=via_codigo,
+        pdf_url=pdf_url,
+        gerencia=gerencia,
+        portal_info=portal_info,
+        whatsapp_url=whatsapp_url,
+    )
+
+
+@bp.route('/resultados', methods=['GET'])
+def portal_resultados():
+    from helpers import has_veterinarian_profile
+    from services import portal_resultados as portal
+
+    contexto = {
+        'recebidos': [],
+        'emitidos': [],
+        'do_tutor': [],
+        'eh_laudante': False,
+        'protocolo': request.args.get('protocolo', ''),
+    }
+    if current_user.is_authenticated:
+        contexto['recebidos'] = portal.exames_recebidos(current_user)
+        contexto['emitidos'] = portal.exames_emitidos(current_user)
+        contexto['do_tutor'] = portal.exames_do_tutor(current_user)
+        contexto['eh_laudante'] = bool(
+            has_veterinarian_profile(current_user)
+            or (getattr(current_user, 'role', '') or '').lower() == 'admin'
+        )
+    track_event('portal_resultados_viewed', channel='web')
+    return render_template(
+        'resultados/portal.html',
+        portal=portal,
+        **contexto,
+    )
+
+
+@bp.route('/resultados/acessar', methods=['POST'])
+@limiter.limit('10 per minute; 60 per hour', methods=['POST'])
+def portal_resultados_acessar():
+    from services import portal_resultados as portal
+
+    protocolo = portal.normalizar_protocolo(request.form.get('protocolo'))
+    codigo = portal.normalizar_codigo(request.form.get('codigo'))
+    exame = db.session.get(ExameImagem, protocolo) if protocolo else None
+    if exame and portal.codigo_confere(exame.id, codigo) and portal.exame_publicado(exame):
+        return redirect(url_for('portal_resultado_exame', exame_id=exame.id, codigo=codigo))
+    flash(
+        'Não encontramos um resultado liberado com esse protocolo e código. '
+        'Confira os dados enviados pelo laboratório ou pela clínica.',
+        'warning',
+    )
+    return redirect(url_for('portal_resultados', protocolo=request.form.get('protocolo') or '') + '#acessar')
+
+
+@bp.route('/resultados/<int:exame_id>/<string:codigo>', methods=['GET'])
+@limiter.limit('30 per minute')
+def portal_resultado_exame(exame_id, codigo):
+    from services import portal_resultados as portal
+
+    exame = _portal_exame_por_codigo(exame_id, codigo)
+    _portal_registrar_acesso(exame, 'portal_codigo_view')
+    return _portal_render_exame(exame, via_codigo=True, codigo=portal.normalizar_codigo(codigo))
+
+
+@bp.route('/resultados/<int:exame_id>/<string:codigo>/pdf', methods=['GET'])
+@limiter.limit('30 per minute')
+def portal_resultado_pdf(exame_id, codigo):
+    from app import _integration_absolute_public_url
+
+    exame = _portal_exame_por_codigo(exame_id, codigo)
+    if not exame.arquivo_pdf_url:
+        abort(404)
+    _portal_registrar_acesso(exame, 'portal_codigo_pdf')
+    return redirect(_integration_absolute_public_url(exame.arquivo_pdf_url))
+
+
+@bp.route('/resultados/laudo/<int:exame_id>', methods=['GET'])
+@login_required
+def portal_resultado_logado(exame_id):
+    from services import portal_resultados as portal
+
+    exame = db.session.get(ExameImagem, exame_id)
+    if not exame:
+        abort(404)
+    if not portal.usuario_pode_ver(current_user, exame):
+        abort(403)
+    _portal_registrar_acesso(exame, 'portal_view')
+    return _portal_render_exame(exame, via_codigo=False)
+
+
+@bp.route('/resultados/laudo/<int:exame_id>/pdf', methods=['GET'])
+@login_required
+def portal_resultado_logado_pdf(exame_id):
+    from app import _integration_absolute_public_url
+    from services import portal_resultados as portal
+
+    exame = db.session.get(ExameImagem, exame_id)
+    if not exame or not exame.arquivo_pdf_url:
+        abort(404)
+    if not portal.usuario_pode_ver(current_user, exame):
+        abort(403)
+    _portal_registrar_acesso(exame, 'portal_pdf')
+    return redirect(_integration_absolute_public_url(exame.arquivo_pdf_url))
+
+
+@bp.route('/exames-imagem/<int:exame_id>/anexar-pdf', methods=['GET', 'POST'])
+@login_required
+def exames_imagem_anexar_pdf(exame_id):
+    """Envio do PDF original do laudo (link devolvido pelo MCP no Claude)."""
+    _web_exame_imagem_operator_required()
+    exame = db.session.get(ExameImagem, exame_id)
+    if not exame:
+        abort(404)
+    if not _web_user_can_manage_exame_imagem(current_user, exame):
+        abort(403)
+
+    if request.method == 'POST':
+        pdf_file = request.files.get('arquivo_pdf')
+        if not pdf_file or not getattr(pdf_file, 'filename', ''):
+            flash('Escolha o arquivo PDF do laudo.', 'warning')
+            return render_template('resultados/anexar_pdf.html', exame=exame), 400
+        status_anterior = exame.status
+        try:
+            _integration_store_exame_pdf_upload(current_user, exame, pdf_file)
+            exame = db.session.get(ExameImagem, exame_id)
+            # O upload marca "finalizado"; um exame já liberado mantém o status de liberação.
+            if (status_anterior or '').startswith('liberado') and exame.status != status_anterior:
+                exame.status = status_anterior
+                db.session.commit()
+        except ValueError as exc:
+            db.session.rollback()
+            flash(str(exc), 'warning')
+            return render_template('resultados/anexar_pdf.html', exame=exame), 400
+        flash('PDF do laudo anexado.', 'success')
+        return redirect(url_for('portal_resultado_logado', exame_id=exame.id))
+
+    return render_template('resultados/anexar_pdf.html', exame=exame)
 
 
 @bp.route('/meus-animais')

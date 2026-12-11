@@ -47,7 +47,7 @@
 {% endblock %}
 
 {% block main %}
-<link rel="stylesheet" href="{{ url_for('static', filename='css/public_home.css', v='1') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/public_home.css', v='2') }}">
 <div class="unified-home" aria-labelledby="unified-home-title">
   <section class="unified-hero">
     <div class="unified-hero__copy">
@@ -75,6 +75,16 @@
       </ul>
     </div>
 
+  </section>
+  <section class="unified-results-strip" aria-labelledby="portal-resultados-titulo">
+    <i class="fa-solid fa-file-medical" aria-hidden="true"></i>
+    <div>
+      <h2 id="portal-resultados-titulo">Portal de Resultados: ultrassom e raio-X</h2>
+      <p>Clínica solicitante ou tutor com protocolo e código? Abra o laudo liberado pelo laudante.</p>
+    </div>
+    <a href="{{ url_for('portal_resultados') }}" class="unified-btn unified-btn--primary" data-cta="home_portal_resultados">
+      <span>Acessar resultados</span> <i class="fa-solid fa-arrow-right" aria-hidden="true"></i>
+    </a>
   </section>
   {% if landing_screenshot %}
   <figure class="product-proof">

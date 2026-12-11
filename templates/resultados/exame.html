@@ -1,0 +1,138 @@
+{% extends "layout.html" %}
+
+{% block page_title %}{{ exame.tipo_exame }} — {{ exame.animal.name if exame.animal else 'Paciente' }} | Portal de Resultados{% endblock %}
+{% block head %}<meta name="robots" content="noindex,nofollow">{% endblock %}
+
+{% block main %}
+{% include 'resultados/_estilo.html' %}
+{% set animal = exame.animal %}
+{% set clinica = exame.clinica_requisitante %}
+<div class="resultados-page py-4">
+  <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3 no-print">
+    <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('portal_resultados') }}">
+      <i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Portal de Resultados
+    </a>
+    <div class="d-flex flex-wrap gap-2">
+      {% if pdf_url %}
+      <a class="btn btn-primary" href="{{ pdf_url }}" target="_blank" rel="noopener">
+        <i class="fa-solid fa-file-pdf" aria-hidden="true"></i> Abrir laudo em PDF
+      </a>
+      {% endif %}
+      <button class="btn btn-outline-primary" type="button" onclick="window.print()">
+        <i class="fa-solid fa-print" aria-hidden="true"></i> Imprimir
+      </button>
+    </div>
+  </div>
+
+  <article class="laudo-folha" aria-labelledby="laudo-titulo">
+    <header class="d-flex flex-wrap justify-content-between gap-3 border-bottom pb-3">
+      <div>
+        <span class="resultados-kicker">{{ exame.tipo_exame }}</span>
+        <h1 id="laudo-titulo" class="h3 mb-1">{{ animal.name if animal else 'Paciente' }}</h1>
+        <div class="text-muted">{{ exame.titulo if exame.titulo and exame.titulo != exame.tipo_exame else '' }}</div>
+      </div>
+      <div class="text-md-end small">
+        <div><strong>Protocolo {{ exame.id }}</strong></div>
+        {% if exame.data_exame %}<div>Exame em {{ exame.data_exame.strftime('%d/%m/%Y') }}</div>{% endif %}
+        {% if exame.data_liberacao_clinica %}<div class="text-muted">Liberado em {{ exame.data_liberacao_clinica|format_datetime_brazil('%d/%m/%Y %H:%M') }}</div>{% endif %}
+      </div>
+    </header>
+
+    <dl class="row laudo-dados mt-3 mb-0">
+      <div class="col-sm-6 col-lg-3">
+        <dt>Paciente</dt>
+        <dd>
+          {{ animal.name if animal else '—' }}
+          {% if animal and animal.species %}<span class="text-muted fw-normal">· {{ animal.species.name }}</span>{% endif %}
+          {% if animal and animal.breed %}<span class="text-muted fw-normal">· {{ animal.breed.name }}</span>{% endif %}
+        </dd>
+      </div>
+      <div class="col-sm-6 col-lg-3">
+        <dt>Tutor</dt>
+        <dd>{{ exame.tutor.name if exame.tutor else '—' }}</dd>
+      </div>
+      <div class="col-sm-6 col-lg-3">
+        <dt>Clínica solicitante</dt>
+        <dd>{{ clinica.nome if clinica else '—' }}</dd>
+      </div>
+      <div class="col-sm-6 col-lg-3">
+        <dt>Laudante</dt>
+        <dd>
+          {{ exame.profissional_nome or '—' }}
+          {% if exame.profissional_crmv %}<span class="d-block text-muted fw-normal small">{{ exame.profissional_crmv if 'crmv' in exame.profissional_crmv|lower else 'CRMV ' ~ exame.profissional_crmv }}</span>{% endif %}
+        </dd>
+      </div>
+    </dl>
+
+    {% if exame.descricao %}
+    <h2>Laudo</h2>
+    <div class="laudo-texto">{{ exame.descricao }}</div>
+    {% endif %}
+
+    {% if exame.impressao_diagnostica %}
+    <h2>Impressão diagnóstica</h2>
+    <div class="laudo-texto">{{ exame.impressao_diagnostica }}</div>
+    {% endif %}
+
+    {% if not exame.descricao and not exame.impressao_diagnostica and pdf_url %}
+    <p class="mt-4 mb-0 no-print">O laudo completo está no PDF assinado pelo laudante.</p>
+    {% endif %}
+
+    <p class="small text-muted mt-4 mb-0 pt-3 border-top">
+      Resultado entregue pelo Portal de Resultados PetOrlândia. A interpretação clínica cabe ao médico-veterinário responsável pelo paciente.
+    </p>
+  </article>
+
+  {% if gerencia and portal_info %}
+  <section class="resultados-card mt-4 no-print" aria-labelledby="compartilhar-titulo">
+    <h2 id="compartilhar-titulo" class="h5"><i class="fa-solid fa-share-nodes" aria-hidden="true"></i> Enviar para a clínica</h2>
+    {% if portal_info.publicado %}
+      <div class="row g-3 align-items-end">
+        <div class="col-md-8">
+          <label class="form-label" for="link-resultado">Link do resultado</label>
+          <input class="form-control" id="link-resultado" value="{{ portal_info.url }}" readonly>
+        </div>
+        <div class="col-md-4">
+          <div class="form-label">Protocolo · Código</div>
+          <div class="codigo-box">{{ portal_info.protocolo }} · {{ portal_info.codigo_acesso }}</div>
+        </div>
+      </div>
+      <div class="d-flex flex-wrap gap-2 mt-3">
+        {% if whatsapp_url %}
+        <a class="btn btn-success" href="{{ whatsapp_url }}" target="_blank" rel="noopener">
+          <i class="fa-brands fa-whatsapp" aria-hidden="true"></i> Enviar pelo WhatsApp
+        </a>
+        {% endif %}
+        <a class="btn btn-outline-secondary" href="{{ url_for('exames_imagem_anexar_pdf', exame_id=exame.id) }}">
+          <i class="fa-solid fa-file-arrow-up" aria-hidden="true"></i> {{ 'Substituir PDF' if exame.arquivo_pdf_url else 'Anexar PDF original' }}
+        </a>
+      </div>
+    {% else %}
+      <p class="mb-3">{{ portal_info.pendencia }}</p>
+      <div class="d-flex flex-wrap gap-2">
+        <a class="btn btn-outline-secondary" href="{{ url_for('exames_imagem_anexar_pdf', exame_id=exame.id) }}">
+          <i class="fa-solid fa-file-arrow-up" aria-hidden="true"></i> Anexar PDF
+        </a>
+        <a class="btn btn-outline-primary" href="{{ url_for('exames_imagem_painel', exame_id=exame.id) }}#exame-{{ exame.id }}">
+          <i class="fa-solid fa-sliders" aria-hidden="true"></i> Liberar no painel de laudos
+        </a>
+      </div>
+    {% endif %}
+  </section>
+  {% endif %}
+
+  {% if via_codigo and not current_user.is_authenticated %}
+  <section class="resultados-card mt-4 no-print" aria-labelledby="teste-titulo">
+    <h2 id="teste-titulo" class="h5"><i class="fa-solid fa-hospital" aria-hidden="true"></i> Receba todos os laudos da sua clínica num só lugar</h2>
+    <p class="mb-3">
+      Criando o acesso da clínica, os próximos resultados liberados para vocês aparecem no portal
+      automaticamente, junto com agenda, prontuário e vacinas do PetOrlândia. Teste sem cartão.
+    </p>
+    <div class="d-flex flex-wrap gap-2">
+      <a class="btn btn-success" href="{{ url_for('register', next=url_for('minha_clinica')) }}">Criar acesso da clínica</a>
+      <a class="btn btn-outline-primary" href="{{ url_for('login_view', next=url_for('portal_resultados')) }}">Já tenho conta</a>
+    </div>
+  </section>
+  {% endif %}
+</div>
+{% endblock %}

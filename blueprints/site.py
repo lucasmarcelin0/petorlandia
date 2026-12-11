@@ -790,6 +790,28 @@ def _public_profile_data(profile_key: str) -> dict:
     return profiles[profile_key]
 
 
+def _mostrar_portal_resultados(user) -> bool:
+    """Atalho do Portal de Resultados para quem emite, recebe ou tem exames liberados."""
+    if (getattr(user, 'role', '') or '').lower() == 'admin' or has_veterinarian_profile(user):
+        return True
+    try:
+        from models import ExameImagem
+        from services.portal_resultados import clinicas_solicitantes_do_usuario
+
+        if clinicas_solicitantes_do_usuario(user):
+            return True
+
+        return db.session.query(
+            ExameImagem.query.filter(
+                ExameImagem.tutor_id == user.id,
+                ExameImagem.liberado_para_tutor.is_(True),
+            ).exists()
+        ).scalar()
+    except Exception:  # noqa: BLE001 - atalho opcional nunca derruba a home
+        db.session.rollback()
+        return False
+
+
 @bp.route('/')
 def index():
     if not current_user.is_authenticated:
@@ -875,8 +897,10 @@ def index():
         current_user, experience, meus_pets, doses_atrasadas, proximos_agendamentos))
     if not home_alert_center:
         actions = [action for action in actions if not action['dismissed']][:6]
+    mostrar_portal_resultados = _mostrar_portal_resultados(current_user)
     return render_template(
         'index.html',
+        mostrar_portal_resultados=mostrar_portal_resultados,
         next_actions=actions,
         home_alert_center=home_alert_center,
         meus_pets=meus_pets,

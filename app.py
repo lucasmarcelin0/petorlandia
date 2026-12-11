@@ -7577,7 +7577,138 @@ def _integration_serialize_exame_imagem(exame: ExameImagem, user: User | None = 
             'api_document_url': access_links.get('api_document_url'),
             'api_document_requires_bearer': access_links.get('api_document_requires_bearer'),
         })
+    if user is not None and _web_user_can_manage_exame_imagem(user, exame):
+        # Link, protocolo e código do Portal de Resultados: só para quem emite.
+        try:
+            from services.portal_resultados import resumo_portal
+
+            payload['portal_resultado'] = resumo_portal(exame)
+        except Exception as exc:  # noqa: BLE001 - nunca derruba a serialização
+            current_app.logger.debug('Portal de resultados indisponivel para exame %s: %s', exame.id, exc)
     return payload
+
+
+def _integration_truthy(value, default: bool = False) -> bool:
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return default
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in {'1', 'true', 'sim', 's', 'yes', 'y', 'on'}
+
+
+def _integration_registrar_laudo_imagem(user: User, payload: dict):
+    """Registra laudo de imagem (ultrassom, raio-X...) e publica no Portal de Resultados.
+
+    Pensado para o MCP no Claude, onde o arquivo anexado não chega ao servidor:
+    o texto do laudo vai em ``laudo_texto`` e o PDF original pode ser enviado
+    depois pelo link ``portal_resultado.envio_pdf_url``.
+    """
+    from services.portal_resultados import resumo_portal
+
+    laudo_texto = (payload.get('laudo_texto') or payload.get('descricao') or '').strip()
+    impressao = (payload.get('impressao_diagnostica') or payload.get('conclusao') or '').strip()
+    if not laudo_texto and not impressao:
+        raise ValueError('Informe laudo_texto (texto integral do laudo) e/ou impressao_diagnostica.')
+    vet_profile = getattr(user, 'veterinario', None)
+    create_payload = {
+        **payload,
+        'descricao': laudo_texto or None,
+        'impressao_diagnostica': impressao or None,
+        'profissional_crmv': payload.get('profissional_crmv') or getattr(vet_profile, 'crmv', None),
+        'finalizar': True,
+    }
+    created = _integration_create_exame_imagem(user, create_payload)
+    exame_id = created['exame']['id']
+    exame = db.session.get(ExameImagem, exame_id)
+
+    convites = {'clinica_url': None, 'tutor_url': None}
+    contato = {
+        'email_clinica': payload.get('email_clinica'),
+        'telefone_clinica': payload.get('telefone_clinica'),
+        'nome_responsavel_clinica': payload.get('nome_responsavel_clinica'),
+    }
+    if _integration_truthy(payload.get('liberar_para_clinica'), default=True):
+        _integration_release_exame_imagem(user, {'exame_id': exame_id}, target='clinica')
+        exame = db.session.get(ExameImagem, exame_id)
+        invite = _web_exame_imagem_ensure_invite(user, exame, 'clinic', contato)
+        _web_exame_imagem_notify(exame, invite, 'clinic')
+        db.session.commit()
+        convites['clinica_url'] = _external_onboarding_url(invite)
+    if _integration_truthy(payload.get('liberar_para_tutor'), default=False):
+        _integration_release_exame_imagem(user, {'exame_id': exame_id}, target='tutor')
+        exame = db.session.get(ExameImagem, exame_id)
+        invite = _web_exame_imagem_ensure_invite(user, exame, 'tutor', contato)
+        _web_exame_imagem_notify(exame, invite, 'tutor')
+        db.session.commit()
+        convites['tutor_url'] = _external_onboarding_url(invite)
+
+    exame = db.session.get(ExameImagem, exame_id)
+    portal = resumo_portal(exame)
+    if portal.get('publicado'):
+        proximo = (
+            'Envie portal_resultado.mensagem_whatsapp à clínica solicitante. '
+            'Para anexar o PDF original assinado, abra portal_resultado.envio_pdf_url.'
+        )
+    else:
+        proximo = portal.get('pendencia') or 'Libere o exame para a clínica para publicar no portal.'
+    return {
+        'clinica': created.get('clinica'),
+        'tutor': created.get('tutor'),
+        'animal': created.get('animal'),
+        'exame': _integration_serialize_exame_imagem(exame, user, include_internal_links=False),
+        'portal_resultado': portal,
+        'convite_primeiro_acesso_clinica_url': convites['clinica_url'],
+        'convite_tutor_url': convites['tutor_url'],
+        'proxima_acao_recomendada': proximo,
+    }
+
+
+def _integration_listar_laudos_imagem(user: User, payload: dict):
+    from services import portal_resultados as portal
+
+    exames = portal.exames_emitidos(user)
+    nome_clinica = _integration_normalize_match_text(payload.get('nome_clinica'))
+    nome_animal = _integration_normalize_match_text(payload.get('nome_animal'))
+    desde = _integration_parse_flexible_date(str(payload.get('desde') or '')) if payload.get('desde') else None
+    try:
+        limite = max(1, min(int(payload.get('limite') or 30), 100))
+    except (TypeError, ValueError):
+        limite = 30
+    itens = []
+    for exame in exames:
+        clinica_nome = getattr(exame.clinica_requisitante, 'nome', None) or ''
+        animal_nome = getattr(exame.animal, 'name', None) or ''
+        if nome_clinica and nome_clinica not in _integration_normalize_match_text(clinica_nome):
+            continue
+        if nome_animal and nome_animal not in _integration_normalize_match_text(animal_nome):
+            continue
+        if desde and (not exame.data_exame or exame.data_exame < desde):
+            continue
+        publicado = portal.exame_publicado(exame)
+        itens.append({
+            'protocolo': exame.id,
+            'exame_id': exame.id,
+            'tipo_exame': exame.tipo_exame,
+            'data_exame': exame.data_exame.isoformat() if exame.data_exame else None,
+            'animal': animal_nome or None,
+            'tutor': getattr(exame.tutor, 'name', None),
+            'clinica_solicitante': clinica_nome or None,
+            'status': exame.status,
+            'tem_pdf': bool(exame.arquivo_pdf_url),
+            'liberado_para_clinica': bool(exame.liberado_para_clinica),
+            'liberado_para_tutor': bool(exame.liberado_para_tutor),
+            'publicado_no_portal': publicado,
+            'portal_url': portal.url_resultado(exame) if publicado else None,
+            'codigo_acesso': portal.formatar_codigo(portal.codigo_acesso(exame.id)) if publicado else None,
+            'envio_pdf_url': portal.url_envio_pdf(exame) if portal.usuario_gerencia(user, exame) else None,
+        })
+        if len(itens) >= limite:
+            break
+    return {
+        'portal_url': portal.url_portal(),
+        'total': len(itens),
+        'laudos': itens,
+    }
 
 
 def _integration_document_matches_exam(documento: AnimalDocumento, exame: ExameImagem) -> bool:
