@@ -345,6 +345,25 @@ def _garantir_pasta_raiz(access: str, conexao) -> str:
     return conexao.pasta_raiz_id
 
 
+def testar_conexao(conexao) -> str | None:
+    """Cria (ou confere) a pasta raiz logo após conectar; devolve o erro, se houver.
+
+    Confirma na hora que a API do Drive está ativa no projeto do Google, em
+    vez de o laudante só descobrir no primeiro laudo.
+    """
+    try:
+        _garantir_pasta_raiz(_access_token(conexao), conexao)
+        conexao.ultimo_erro = None
+        erro = None
+    except Exception as exc:  # noqa: BLE001
+        erro = str(exc) if isinstance(exc, GoogleDriveError) else 'Falha inesperada ao acessar o Google Drive.'
+        current_app.logger.warning('Teste da conexão do Google Drive falhou: %s', exc)
+        conexao.ultimo_erro = erro[:255]
+    db.session.add(conexao)
+    db.session.commit()
+    return erro
+
+
 def _registro_exame(exame_id: int, user_id: int):
     from models import ExameImagemDrive
 

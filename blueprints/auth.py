@@ -709,14 +709,22 @@ def _google_drive_callback():
         flash('O Google não devolveu a autorização do Drive.', 'danger')
         return redirect(destino)
     try:
-        google_drive.concluir_conexao(
+        conexao = google_drive.concluir_conexao(
             current_user, code, redirect_uri=url_for('google_callback', _external=True)
         )
     except google_drive.GoogleDriveError as exc:
         flash(str(exc), 'danger')
         return redirect(destino)
     track_event('google_drive_conectado')
-    flash('Google Drive conectado. Os próximos laudos montados vão para a sua pasta no Drive.', 'success')
+    erro = google_drive.testar_conexao(conexao)
+    if erro:
+        flash(f'Google Drive conectado, mas o teste falhou: {erro}', 'warning')
+    else:
+        flash(
+            f'Google Drive conectado. A pasta "{google_drive.PASTA_RAIZ_NOME}" já está no seu Drive '
+            'e os próximos laudos montados vão para ela.',
+            'success',
+        )
     return redirect(destino)
 
 
