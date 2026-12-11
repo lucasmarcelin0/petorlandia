@@ -24,7 +24,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import joinedload
 
 from context_processors import _invalidate_cached_context
-from extensions import db
+from extensions import csrf, db, limiter
 from forms import AppointmentDeleteForm, AppointmentForm, VetScheduleForm, VetSpecialtyForm
 from helpers import (
     get_appointment_duration,
@@ -2882,3 +2882,114 @@ def toggle_other_agendas():
         response.delete_cookie('admin_other_agendas', samesite='Lax')
     return response
 
+
+
+# ---------------------------------------------------------------------------
+# Integração com o Calendly
+# ---------------------------------------------------------------------------
+
+def _calendly_url_webhook(token):
+    # O Calendly só aceita webhooks em HTTPS.
+    return url_for('calendly_webhook', token=token, _external=True, _scheme='https')
+
+
+@bp.route("/agenda/calendly", methods=["GET", "POST"])
+@login_required
+def calendly_integracao():
+    """O veterinário conecta a agenda do Calendly à agenda do PetOrlândia."""
+    from models import CalendlyAgendamento
+    from services import calendly
+
+    veterinario = getattr(current_user, 'veterinario', None)
+    if veterinario is None:
+        abort(403)
+    integracao = calendly.integracao_ativa(veterinario.id)
+
+    if request.method == 'POST':
+        acao = request.form.get('acao')
+        token = request.form.get('token') or ''
+        try:
+            if acao == 'conectar':
+                calendly.conectar(current_user, veterinario, token, _calendly_url_webhook)
+                flash('Calendly conectado. Os próximos agendamentos entram sozinhos na sua agenda.', 'success')
+            elif acao == 'desconectar' and integracao is not None:
+                no_calendly = calendly.desconectar(integracao, token)
+                flash(
+                    'Calendly desconectado.' + ('' if no_calendly else
+                                                ' Para apagar o aviso também no Calendly, informe o token ao desconectar.'),
+                    'info',
+                )
+            else:
+                abort(400)
+        except calendly.CalendlyErro as exc:
+            db.session.rollback()
+            flash(str(exc), 'warning')
+            return render_template(
+                'agendamentos/calendly.html', integracao=integracao, veterinario=veterinario, recentes=[],
+            ), 400
+        return redirect(url_for('calendly_integracao'))
+
+    recentes = []
+    if integracao is not None:
+        recentes = (
+            CalendlyAgendamento.query.filter_by(integracao_id=integracao.id)
+            .order_by(CalendlyAgendamento.id.desc())
+            .limit(10)
+            .all()
+        )
+    return render_template(
+        'agendamentos/calendly.html', integracao=integracao, veterinario=veterinario, recentes=recentes,
+    )
+
+
+@bp.route("/integracoes/calendly/webhook/<string:token>", methods=["POST"])
+@csrf.exempt
+@limiter.limit('120 per minute')
+def calendly_webhook(token):
+    """Recebe os avisos do Calendly. Só vale com a assinatura da conexão."""
+    import json
+
+    from models import CalendlyIntegracao
+    from services import calendly
+
+    integracao = CalendlyIntegracao.query.filter_by(webhook_token=token).first()
+    if integracao is None or not integracao.ativo:
+        return jsonify({'ok': False}), 404
+    corpo = request.get_data(cache=True)
+    if not calendly.assinatura_valida(
+        integracao.signing_key, request.headers.get('Calendly-Webhook-Signature'), corpo,
+    ):
+        return jsonify({'ok': False, 'erro': 'assinatura'}), 401
+    try:
+        dados = json.loads(corpo or b'{}')
+    except ValueError:
+        return jsonify({'ok': False, 'erro': 'json'}), 400
+    if not isinstance(dados, dict):
+        return jsonify({'ok': False, 'erro': 'json'}), 400
+
+    integracao_id = integracao.id
+    try:
+        resultado = calendly.processar_evento(integracao, dados)
+    except ValueError as exc:
+        # Dado que não muda com nova tentativa: registra e não pede reenvio.
+        db.session.rollback()
+        _calendly_registrar_erro(integracao_id, str(exc))
+        return jsonify({'ok': False, 'erro': str(exc)}), 200
+    except Exception:  # noqa: BLE001 - o Calendly reenvia quando a resposta é 5xx
+        db.session.rollback()
+        current_app.logger.exception('Falha ao processar aviso do Calendly (integração %s)', integracao_id)
+        _calendly_registrar_erro(integracao_id, 'Falha interna ao registrar o agendamento.')
+        return jsonify({'ok': False}), 500
+    return jsonify({'ok': True, **resultado})
+
+
+def _calendly_registrar_erro(integracao_id, mensagem):
+    from models import CalendlyIntegracao
+
+    try:
+        integracao = db.session.get(CalendlyIntegracao, integracao_id)
+        if integracao is not None:
+            integracao.ultimo_erro = (mensagem or '')[:255]
+            db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
