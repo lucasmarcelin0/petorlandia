@@ -1,0 +1,124 @@
+{% extends "layout.html" %}
+
+{% block page_title %}Portal de Resultados — ultrassom e raio-X | PetOrlândia{% endblock %}
+{% block meta_description %}Clínicas veterinárias e tutores acessam laudos de ultrassom e raio-X liberados pelo laboratório de imagem, com protocolo e código ou pela conta PetOrlândia.{% endblock %}
+
+{% block main %}
+{% include 'resultados/_estilo.html' %}
+<div class="resultados-page py-4">
+  <section class="resultados-hero">
+    <div>
+      <span class="resultados-kicker"><i class="fa-solid fa-file-medical" aria-hidden="true"></i> Portal de Resultados</span>
+      <h1>Laudos de ultrassom e raio-X</h1>
+      <p class="lead mb-0">
+        A clínica que pediu o exame e o tutor abrem o laudo liberado pelo laudante,
+        no celular ou no computador, sem esperar e-mail ou foto no WhatsApp.
+      </p>
+    </div>
+  </section>
+
+  <div class="row g-4">
+    <div class="col-lg-5">
+      <section class="resultados-card" id="acessar" aria-labelledby="acessar-titulo">
+        <h2 id="acessar-titulo" class="h5"><i class="fa-solid fa-key" aria-hidden="true"></i> Acessar com protocolo e código</h2>
+        <p class="small text-muted">Os dois vêm na mensagem enviada pelo laudante ou pela clínica.</p>
+        <form method="post" action="{{ url_for('portal_resultados_acessar') }}" autocomplete="off">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <div class="mb-3">
+            <label class="form-label" for="protocolo">Protocolo</label>
+            <input class="form-control form-control-lg" id="protocolo" name="protocolo" inputmode="numeric" pattern="[0-9 ]*" maxlength="14" required value="{{ protocolo }}" placeholder="Ex.: 1234">
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="codigo">Código de acesso</label>
+            <input class="form-control form-control-lg text-uppercase" id="codigo" name="codigo" maxlength="12" required autocapitalize="characters" spellcheck="false" placeholder="Ex.: ABCD-EF23">
+          </div>
+          <button class="btn btn-primary btn-lg w-100" type="submit">
+            <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i> Ver resultado
+          </button>
+        </form>
+      </section>
+
+      {% if not current_user.is_authenticated %}
+      <section class="resultados-card mt-4" aria-labelledby="clinica-titulo">
+        <h2 id="clinica-titulo" class="h5"><i class="fa-solid fa-hospital" aria-hidden="true"></i> Sua clínica pede exames de imagem?</h2>
+        <p class="small mb-3">
+          Com a conta da clínica, todos os laudos liberados para vocês ficam reunidos aqui,
+          por paciente e por data, sem digitar código. É também o jeito mais simples de testar o PetOrlândia
+          com pacientes reais.
+        </p>
+        <div class="d-grid gap-2">
+          <a class="btn btn-outline-primary" href="{{ url_for('login_view', next=url_for('portal_resultados')) }}">
+            <i class="fa-solid fa-right-to-bracket" aria-hidden="true"></i> Entrar e ver os resultados da clínica
+          </a>
+          <a class="btn btn-success" href="{{ url_for('register', next=url_for('minha_clinica')) }}">
+            <i class="fa-solid fa-rocket" aria-hidden="true"></i> Criar acesso da clínica e testar grátis
+          </a>
+        </div>
+      </section>
+      {% endif %}
+    </div>
+
+    <div class="col-lg-7">
+      {% if current_user.is_authenticated %}
+
+        {% if eh_laudante or emitidos %}
+        <section class="resultados-card mb-4" aria-labelledby="emitidos-titulo">
+          <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+            <h2 id="emitidos-titulo" class="h5 mb-0"><i class="fa-solid fa-paper-plane" aria-hidden="true"></i> Laudos emitidos</h2>
+            {% if eh_laudante %}
+            <a class="btn btn-sm btn-primary" href="{{ url_for('exames_imagem_painel') }}">
+              <i class="fa-solid fa-plus" aria-hidden="true"></i> Novo laudo
+            </a>
+            {% endif %}
+          </div>
+          {% if eh_laudante %}
+          <p class="small text-muted mb-3">
+            Também dá para registrar pelo Claude ou ChatGPT com o conector PetOrlândia:
+            peça “registre o laudo de ultrassom/raio-X do paciente … para a clínica …”.
+            O retorno traz o link, o protocolo e o código para enviar à clínica.
+          </p>
+          {% endif %}
+          {% if emitidos %}
+            {% with exames=emitidos, visao='emitidos' %}{% include 'resultados/_lista.html' %}{% endwith %}
+          {% else %}
+            <p class="text-muted mb-0">Nenhum laudo emitido ainda.</p>
+          {% endif %}
+        </section>
+        {% endif %}
+
+        <section class="resultados-card mb-4" aria-labelledby="recebidos-titulo">
+          <h2 id="recebidos-titulo" class="h5"><i class="fa-solid fa-inbox" aria-hidden="true"></i> Resultados recebidos pela clínica</h2>
+          {% if recebidos %}
+            {% with exames=recebidos, visao='recebidos' %}{% include 'resultados/_lista.html' %}{% endwith %}
+          {% else %}
+            <p class="text-muted mb-0">
+              Nenhum resultado liberado para a sua clínica até agora. Quando o laudante liberar um exame
+              pedido por vocês, ele aparece aqui.
+            </p>
+          {% endif %}
+        </section>
+
+        {% if do_tutor %}
+        <section class="resultados-card mb-4" aria-labelledby="tutor-titulo">
+          <h2 id="tutor-titulo" class="h5"><i class="fa-solid fa-paw" aria-hidden="true"></i> Exames dos meus pets</h2>
+          {% with exames=do_tutor, visao='tutor' %}{% include 'resultados/_lista.html' %}{% endwith %}
+        </section>
+        {% endif %}
+
+      {% else %}
+      <section class="resultados-card" aria-labelledby="como-titulo">
+        <h2 id="como-titulo" class="h5"><i class="fa-solid fa-route" aria-hidden="true"></i> Como funciona</h2>
+        <ol class="resultados-passos">
+          <li><strong>O laudante registra o laudo</strong> de ultrassom ou raio-X no PetOrlândia, pelo painel ou pelo Claude/ChatGPT.</li>
+          <li><strong>Libera para a clínica solicitante</strong>, que recebe link, protocolo e código.</li>
+          <li><strong>A clínica abre o resultado aqui</strong>, imprime ou baixa o PDF e, se quiser, repassa ao tutor.</li>
+        </ol>
+        <p class="small text-muted mb-0">
+          Cada acesso fica registrado. O resultado só abre depois de liberado pelo laudante.
+        </p>
+      </section>
+      {% endif %}
+    </div>
+  </div>
+</div>
+{% endblock %}

@@ -68,6 +68,8 @@ from app import (  # noqa: E402
     _integration_parse_time_arg,
     _integration_reconcile_exam_documents,
     _integration_release_exame_imagem,
+    _integration_registrar_laudo_imagem,
+    _integration_listar_laudos_imagem,
     _integration_resolve_breed,
     _integration_resolve_species,
     _integration_schedule_consulta,
@@ -275,6 +277,18 @@ MCP_TOOL_DESCRIPTOR_DEFAULTS = {
         'scopes': ['exams:write'],
         'annotations': _mcp_annotations(False, idempotent=False),
         'outputSchema': _mcp_object_output_schema('PDF anexado ao exame de imagem.'),
+    },
+    'registrar_laudo_imagem': {
+        'title': 'Registrar laudo de ultrassom/raio-X no Portal de Resultados',
+        'scopes': ['exams:write'],
+        'annotations': _mcp_annotations(False, idempotent=False),
+        'outputSchema': _mcp_object_output_schema('Laudo registrado, link, protocolo e codigo do Portal de Resultados.'),
+    },
+    'listar_laudos_imagem': {
+        'title': 'Listar laudos de imagem emitidos',
+        'scopes': ['exams:read'],
+        'annotations': _mcp_annotations(True, idempotent=True),
+        'outputSchema': _mcp_object_output_schema('Laudos emitidos com status de publicacao no Portal de Resultados.'),
     },
     'liberar_exame_para_clinica': {
         'title': 'Liberar exame para clinica',
@@ -2386,8 +2400,73 @@ def mcp_server():
                 'inputSchema': {'type': 'object', 'properties': {'animal_id': {'type': 'integer'}, 'nome_animal': {'type': 'string'}, 'tutor_id': {'type': 'integer'}, 'nome_tutor': {'type': 'string'}, 'clinica_id': {'type': 'integer'}, 'nome_clinica': {'type': 'string'}, 'tipo_exame': {'type': 'string'}, 'data_exame': {'type': 'string'}, 'profissional_nome': {'type': 'string'}, 'profissional_crmv': {'type': 'string'}, 'descricao': {'type': 'string'}, 'impressao_diagnostica': {'type': 'string'}, 'confirmar_gravacao': {'type': 'string'}}, 'required': ['tipo_exame', 'data_exame', 'confirmar_gravacao']},
             },
             {
+                'name': 'registrar_laudo_imagem',
+                'description': (
+                    'Use quando o laudante (ultrassonografista/radiologista, ex.: RS Servicos) pedir para incluir, '
+                    'registrar ou enviar um laudo de ultrassom, raio-X/radiografia ou outro exame de imagem para a '
+                    'clinica solicitante, no Claude ou no ChatGPT. Grava paciente, tutor, clinica solicitante e o '
+                    'texto do laudo, libera para a clinica (padrao) e publica no Portal de Resultados. Transcreva '
+                    'fielmente o laudo enviado (PDF, foto ou texto) em laudo_texto e a conclusao em '
+                    'impressao_diagnostica; nunca invente medidas, achados ou conclusoes. O retorno traz '
+                    'portal_resultado.url, protocolo, codigo_acesso e mensagem_whatsapp para repassar a clinica, '
+                    'e portal_resultado.envio_pdf_url para o laudante anexar o PDF original assinado (o arquivo '
+                    'anexado no chat nao chega ao servidor no Claude). Peca confirmacao antes de gravar.'
+                ),
+                'inputSchema': {
+                    'type': 'object',
+                    'properties': {
+                        'tipo_exame': {'type': 'string', 'description': 'Ex.: Ultrassonografia abdominal, Radiografia de torax (2 projecoes).'},
+                        'data_exame': {'type': 'string', 'description': 'AAAA-MM-DD ou DD/MM/AAAA.'},
+                        'nome_clinica': {'type': 'string', 'description': 'Clinica solicitante (busca ou cria pelo nome).'},
+                        'telefone_clinica': {'type': 'string'},
+                        'email_clinica': {'type': 'string', 'description': 'E-mail do responsavel; usado no convite de primeiro acesso.'},
+                        'nome_tutor': {'type': 'string'},
+                        'telefone_tutor': {'type': 'string'},
+                        'email_tutor': {'type': 'string'},
+                        'tutor_id': {'type': 'integer'},
+                        'nome_animal': {'type': 'string'},
+                        'animal_id': {'type': 'integer'},
+                        'especie': {'type': 'string'},
+                        'raca': {'type': 'string'},
+                        'sexo': {'type': 'string'},
+                        'idade': {'type': 'string'},
+                        'titulo': {'type': 'string'},
+                        'laudo_texto': {'type': 'string', 'description': 'Texto integral e fiel do laudo (achados por orgao/regiao).'},
+                        'impressao_diagnostica': {'type': 'string', 'description': 'Conclusao/impressao diagnostica do laudo.'},
+                        'profissional_nome': {'type': 'string'},
+                        'profissional_crmv': {'type': 'string'},
+                        'liberar_para_clinica': {'type': 'boolean', 'description': 'Padrao true: publica para a clinica solicitante.'},
+                        'liberar_para_tutor': {'type': 'boolean', 'description': 'Padrao false.'},
+                        'confirmar_gravacao': {'type': 'string'},
+                    },
+                    'required': ['tipo_exame', 'data_exame', 'nome_clinica', 'nome_animal', 'confirmar_gravacao'],
+                },
+            },
+            {
+                'name': 'listar_laudos_imagem',
+                'description': (
+                    'Lista os laudos de imagem (ultrassom, raio-X) emitidos pelo laudante autenticado ou pela clinica '
+                    'dele, com status de liberacao, se tem PDF e o link/protocolo/codigo do Portal de Resultados. '
+                    'Filtros opcionais: nome_clinica, nome_animal, desde (AAAA-MM-DD), limite.'
+                ),
+                'inputSchema': {
+                    'type': 'object',
+                    'properties': {
+                        'nome_clinica': {'type': 'string'},
+                        'nome_animal': {'type': 'string'},
+                        'desde': {'type': 'string'},
+                        'limite': {'type': 'integer'},
+                    },
+                    'required': [],
+                },
+            },
+            {
                 'name': 'anexar_pdf_exame_imagem',
-                'description': 'Anexa PDF autorizado pelo ChatGPT ao exame de imagem.',
+                'description': (
+                    'Anexa ao exame de imagem o PDF autorizado pelo ChatGPT (arquivo_pdf com download_url). '
+                    'No Claude o anexo nao chega ao servidor: a tool devolve envio_pdf_url para o laudante '
+                    'enviar o PDF original pelo navegador.'
+                ),
                 'inputSchema': {
                     'type': 'object',
                     'properties': {
@@ -3386,11 +3465,58 @@ def mcp_server():
                 return _mcp_err(req_id, -32004, 'Exame de imagem nao encontrado.')
             if getattr(user, 'role', '') != 'admin' and exame.profissional_id != user.id:
                 return _mcp_err(req_id, -32003, 'Somente o profissional criador pode anexar PDF.')
+            file_ref = _integration_extract_pdf_file_reference(tool_args)
             try:
-                result = _integration_store_exame_pdf(user, exame, _integration_extract_pdf_file_reference(tool_args))
+                result = _integration_store_exame_pdf(user, exame, file_ref)
             except ValueError as exc:
-                return _mcp_err(req_id, -32602, str(exc))
+                if file_ref:
+                    return _mcp_err(req_id, -32602, str(exc))
+                from services.portal_resultados import url_envio_pdf
+
+                envio_url = url_envio_pdf(exame)
+                pending = {
+                    'pdf_anexado': False,
+                    'exame_id': exame.id,
+                    'envio_pdf_url': envio_url,
+                    'orientacao': (
+                        'O arquivo anexado ao chat nao foi transferido ao PetOrlandia. Entregue envio_pdf_url ao '
+                        'laudante para enviar o PDF original pelo navegador (celular ou computador).'
+                    ),
+                }
+                response = _mcp_json_content(pending)
+                response['structuredContent'] = pending
+                return _mcp_ok(req_id, response)
             return _mcp_ok(req_id, _mcp_json_content({'exame': result}))
+
+        if tool_name == 'registrar_laudo_imagem':
+            scope_error = _mcp_require_scopes(req_id, token_scope_set, 'exams:write')
+            if scope_error:
+                return scope_error
+            confirmation_error = _mcp_require_confirmation(req_id, tool_args)
+            if confirmation_error:
+                return confirmation_error
+            if not has_veterinarian_profile(user):
+                return _mcp_err(req_id, -32003, 'This MCP tool is restricted to veterinarian accounts.')
+            try:
+                result = _integration_registrar_laudo_imagem(user, tool_args)
+            except PermissionError as exc:
+                db.session.rollback()
+                return _mcp_err(req_id, -32003, str(exc))
+            except ValueError as exc:
+                db.session.rollback()
+                return _mcp_err(req_id, -32602, str(exc))
+            response = _mcp_json_content(result)
+            response['structuredContent'] = result
+            return _mcp_ok(req_id, response)
+
+        if tool_name == 'listar_laudos_imagem':
+            scope_error = _mcp_require_scopes(req_id, token_scope_set, 'exams:read')
+            if scope_error:
+                return scope_error
+            result = _integration_listar_laudos_imagem(user, tool_args)
+            response = _mcp_json_content(result)
+            response['structuredContent'] = result
+            return _mcp_ok(req_id, response)
 
         if tool_name in {'liberar_exame_para_clinica', 'liberar_exame_para_tutor'}:
             scope_error = _mcp_require_scopes(req_id, token_scope_set, 'exams:write')

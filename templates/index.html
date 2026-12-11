@@ -91,6 +91,19 @@
     </section>
     {% endif %}
 
+    {% if mostrar_portal_resultados %}
+    <a class="card shadow-sm rounded-4 mb-4 p-3 d-flex flex-row align-items-center gap-3 text-decoration-none text-reset" href="{{ url_for('portal_resultados') }}" data-home-shortcut="portal-resultados">
+        <span class="rounded-circle d-inline-flex align-items-center justify-content-center flex-shrink-0" style="width:2.75rem;height:2.75rem;background:#e7f6ee;color:#047857;" aria-hidden="true">
+            <i class="fa-solid fa-file-medical"></i>
+        </span>
+        <span class="flex-grow-1">
+            <strong class="d-block">Portal de Resultados</strong>
+            <span class="small text-muted">Laudos de ultrassom e raio-X emitidos e recebidos pela clínica.</span>
+        </span>
+        <i class="fa-solid fa-chevron-right text-muted" aria-hidden="true"></i>
+    </a>
+    {% endif %}
+
     {% if home_sections.shortcuts %}
     <div class="card shadow-sm p-4 rounded-4 mb-4 card-surface-muted text-center dashboard-personal-area" data-dashboard-area="personal-shortcuts">
         <h2 class="h5 mb-3">{{ 'Minha vida pet' if dashboard_work_first else home_texts.shortcuts_subtitle }}</h2>
