@@ -558,6 +558,51 @@ class GoogleDriveConexao(db.Model):
     user = db.relationship('User', foreign_keys=[user_id])
 
 
+class GoogleDriveConexaoClinica(db.Model):
+    """Google Drive da clínica solicitante: recebe uma cópia de cada laudo liberado.
+
+    Uma conexão por clínica, feita por alguém da equipe; os arquivos ficam no
+    Drive da conta Google que a pessoa escolheu ao conectar.
+    """
+
+    __tablename__ = 'google_drive_conexao_clinica'
+
+    id = db.Column(db.Integer, primary_key=True)
+    clinica_id = db.Column(db.Integer, db.ForeignKey('clinica.id', ondelete='CASCADE'), nullable=False, unique=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id', ondelete='SET NULL'), nullable=True)
+    google_email = db.Column(db.String(255), nullable=True)
+    refresh_token = db.Column(db.Text, nullable=True)
+    pasta_raiz_id = db.Column(db.String(128), nullable=True)
+    ativo = db.Column(db.Boolean, nullable=False, default=True)
+    criado_em = db.Column(db.DateTime(timezone=True), default=utcnow, nullable=False)
+    atualizado_em = db.Column(db.DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+    ultimo_envio_em = db.Column(db.DateTime(timezone=True), nullable=True)
+    ultimo_erro = db.Column(db.String(255), nullable=True)
+
+    clinica = db.relationship('Clinica', foreign_keys=[clinica_id])
+    user = db.relationship('User', foreign_keys=[user_id])
+
+
+class ExameImagemDriveClinica(db.Model):
+    """Cópia de um laudo liberado no Google Drive da clínica solicitante."""
+
+    __tablename__ = 'exame_imagem_drive_clinica'
+    __table_args__ = (db.UniqueConstraint('exame_imagem_id', 'clinica_id', name='uq_exame_imagem_drive_clinica'),)
+
+    id = db.Column(db.Integer, primary_key=True)
+    exame_imagem_id = db.Column(db.Integer, db.ForeignKey('exame_imagem.id', ondelete='CASCADE'), nullable=False, index=True)
+    clinica_id = db.Column(db.Integer, db.ForeignKey('clinica.id', ondelete='CASCADE'), nullable=False, index=True)
+    pasta_id = db.Column(db.String(128), nullable=True)
+    pdf_id = db.Column(db.String(128), nullable=True)
+    pdf_url = db.Column(db.String(500), nullable=True)
+    ultima_imagem_id = db.Column(db.Integer, nullable=False, default=0)
+    imagens_enviadas = db.Column(db.Integer, nullable=False, default=0)
+    status = db.Column(db.String(20), nullable=False, default='pendente')
+    erro = db.Column(db.String(255), nullable=True)
+    atualizado_em = db.Column(db.DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+    enviado_em = db.Column(db.DateTime(timezone=True), nullable=True)
+
+
 class OrthancStudy(db.Model):
     """Estudo DICOM recebido do PACS Orthanc via webhook (ex.: ultrassom VINNO D2).
 

@@ -547,6 +547,25 @@ def _portal_redirecionar_imagem(exame, arquivo_id):
     return redirect(_integration_absolute_public_url(arquivo.url))
 
 
+def _portal_clinicas_equipe_drive() -> list:
+    """Clínicas da equipe do usuário, para o atalho do Drive da clínica.
+
+    Aproveita a visita para completar a cópia dos laudos no Drive conectado
+    (retoma o que tiver falhado). Nunca derruba o portal.
+    """
+    from services import google_drive
+
+    try:
+        clinicas = google_drive.clinicas_da_equipe(current_user)
+        for clinica in clinicas:
+            google_drive.agendar_clinica(clinica.id)
+        return _google_drive_clinicas_visiveis(clinicas, _google_drive_e_laudante())
+    except Exception as exc:  # noqa: BLE001
+        db.session.rollback()
+        current_app.logger.warning('Drive das clínicas indisponível no portal: %s', exc)
+        return []
+
+
 @bp.route('/resultados', methods=['GET'])
 def portal_resultados():
     from helpers import has_veterinarian_profile
@@ -559,11 +578,13 @@ def portal_resultados():
         'eh_laudante': False,
         'clinicas_atendidas': [],
         'pacientes': [],
+        'clinicas_equipe': [],
         'protocolo': request.args.get('protocolo', ''),
     }
     if current_user.is_authenticated:
         contexto['recebidos'] = portal.exames_recebidos(current_user)
         contexto['pacientes'] = portal.pacientes_examinados(contexto['recebidos'])
+        contexto['clinicas_equipe'] = _portal_clinicas_equipe_drive()
         contexto['emitidos'] = portal.exames_emitidos(current_user)
         contexto['do_tutor'] = portal.exames_do_tutor(current_user)
         contexto['eh_laudante'] = bool(
@@ -761,22 +782,90 @@ def _montar_laudo_contexto(exame) -> dict:
     }
 
 
+def _google_drive_e_laudante() -> bool:
+    from helpers import has_veterinarian_profile
+
+    return bool(
+        (getattr(current_user, 'role', '') or '').lower() == 'admin'
+        or has_veterinarian_profile(current_user)
+    )
+
+
+def _google_drive_clinica_do_form():
+    """Clínica escolhida no formulário; só vale se o usuário for da equipe dela."""
+    from services import google_drive
+
+    clinica_id = request.form.get('clinica_id', type=int)
+    if not clinica_id:
+        return None
+    clinica = db.session.get(Clinica, clinica_id)
+    if not clinica:
+        abort(404)
+    papel = (getattr(current_user, 'role', '') or '').lower()
+    if papel != 'admin' and clinica.id not in {c.id for c in google_drive.clinicas_da_equipe(current_user)}:
+        abort(403)
+    return clinica
+
+
+def _google_drive_clinicas_visiveis(clinicas, laudante: bool) -> list:
+    """Para quem emite laudos, só as clínicas que já receberam exames.
+
+    Evita oferecer o "Drive da clínica" da própria clínica laudante.
+    """
+    if not laudante or not clinicas:
+        return list(clinicas or [])
+    ids = {
+        row[0]
+        for row in db.session.query(ExameImagem.clinica_requisitante_id)
+        .filter(ExameImagem.clinica_requisitante_id.in_([c.id for c in clinicas]))
+        .distinct()
+        .all()
+    }
+    return [clinica for clinica in clinicas if clinica.id in ids]
+
+
+def _google_drive_cartao(conexao, **extra) -> dict:
+    from services import google_drive
+
+    ativa = bool(conexao and conexao.ativo and conexao.refresh_token)
+    return {
+        'conexao': conexao,
+        'ativa': ativa,
+        'pasta_url': google_drive.url_pasta(conexao.pasta_raiz_id) if ativa and conexao.pasta_raiz_id else None,
+        **extra,
+    }
+
+
 @bp.route('/resultados/google-drive', methods=['GET'])
 @login_required
 def google_drive_conexao():
-    """Laudante conecta o Google Drive para guardar imagens e PDFs dos laudos."""
+    """Laudante e equipe da clínica conectam o próprio Google Drive aos laudos."""
     from services import google_drive
 
-    _web_exame_imagem_operator_required()
-    conexao = google_drive.conexao_do_usuario(current_user, so_ativa=False)
-    ativa = bool(conexao and conexao.ativo and conexao.refresh_token)
+    laudante = _google_drive_e_laudante()
+    clinicas = _google_drive_clinicas_visiveis(google_drive.clinicas_da_equipe(current_user), laudante)
+    if not laudante and not clinicas:
+        abort(403)
+    proprio = None
+    if laudante:
+        proprio = _google_drive_cartao(
+            google_drive.conexao_do_usuario(current_user, so_ativa=False),
+            disponivel=google_drive.disponivel_para(current_user),
+        )
+    cartoes_clinicas = [
+        _google_drive_cartao(
+            google_drive.conexao_da_clinica(clinica, so_ativa=False),
+            clinica=clinica,
+            disponivel=google_drive.disponivel_para_clinica(current_user, clinica),
+        )
+        for clinica in clinicas
+    ]
     return render_template(
         'resultados/google_drive.html',
-        conexao=conexao,
-        ativa=ativa,
-        disponivel=google_drive.disponivel_para(current_user),
-        pasta_url=google_drive.url_pasta(conexao.pasta_raiz_id) if ativa and conexao.pasta_raiz_id else None,
+        proprio=proprio,
+        clinicas=cartoes_clinicas,
         pasta_nome=google_drive.PASTA_RAIZ_NOME,
+        pasta_clinica_nome=google_drive.PASTA_RAIZ_CLINICA_NOME,
     )
 
 
@@ -785,17 +874,24 @@ def google_drive_conexao():
 def google_drive_conectar():
     from services import google_drive
 
-    _web_exame_imagem_operator_required()
-    if not google_drive.disponivel_para(current_user):
+    clinica = _google_drive_clinica_do_form()
+    if clinica is None:
+        if not _google_drive_e_laudante():
+            abort(403)
+        liberado = google_drive.disponivel_para(current_user)
+    else:
+        liberado = google_drive.disponivel_para_clinica(current_user, clinica)
+    if not liberado:
         flash('A conexão com o Google Drive ainda não está disponível.', 'warning')
         return redirect(url_for('google_drive_conexao'))
     state = google_drive.new_state()
     session[google_drive.STATE_SESSION_KEY] = state
+    session[google_drive.CLINICA_SESSION_KEY] = clinica.id if clinica else None
     track_event('google_drive_conexao_iniciada', channel='web')
     return redirect(google_drive.build_authorization_url(
         redirect_uri=url_for('google_callback', _external=True),
         state=state,
-        login_hint=getattr(current_user, 'email', None),
+        login_hint=None if clinica else getattr(current_user, 'email', None),
     ))
 
 
@@ -804,7 +900,13 @@ def google_drive_conectar():
 def google_drive_desconectar():
     from services import google_drive
 
-    _web_exame_imagem_operator_required()
+    clinica = _google_drive_clinica_do_form()
+    if clinica is not None:
+        if google_drive.desconectar_clinica(clinica):
+            flash(f'Google Drive da {clinica.nome} desconectado. Os arquivos que já estão lá continuam no Drive.', 'info')
+        return redirect(url_for('google_drive_conexao'))
+    if not _google_drive_e_laudante():
+        abort(403)
     if google_drive.desconectar(current_user):
         flash('Google Drive desconectado. Os arquivos que já estão lá continuam no seu Drive.', 'info')
     return redirect(url_for('google_drive_conexao'))
@@ -1041,6 +1143,9 @@ def portal_liberar_historico_clinica(clinica_id):
     total = portal.liberar_historico(current_user, clinica)
     db.session.commit()
     if total:
+        from services import google_drive
+
+        google_drive.agendar_clinica(clinica.id)
         track_event('portal_clinica_historico_liberado', channel='web')
         flash(
             f'{total} laudo(s) liberado(s): a {clinica.nome} passa a vê-los no histórico do portal.',

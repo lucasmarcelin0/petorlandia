@@ -215,6 +215,8 @@ __all__ = [
     "ExameImagemArquivo",
     "ExameImagemDrive",
     "GoogleDriveConexao",
+    "GoogleDriveConexaoClinica",
+    "ExameImagemDriveClinica",
     "OrthancStudy",
     "ClinicInventory",
     "ClinicInventoryMovement",

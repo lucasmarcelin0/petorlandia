@@ -74,7 +74,12 @@ def salvar(exame, imagens: list[bytes], origens: list[str] | None = None) -> int
 
 def ler(arquivo) -> bytes:
     """Bytes de uma imagem da galeria (S3 público ou ``/static`` local)."""
-    url = getattr(arquivo, 'url', '') or ''
+    return ler_url(getattr(arquivo, 'url', '') or '')
+
+
+def ler_url(url: str, *, max_bytes: int | None = None) -> bytes:
+    """Bytes de um arquivo guardado pelo PetOrlândia (S3 público ou ``/static`` local)."""
+    url = url or ''
     if url.startswith('/static/'):
         caminho = os.path.realpath(os.path.join(current_app.root_path, url.lstrip('/')))
         raiz = os.path.realpath(os.path.join(current_app.root_path, 'static'))
@@ -85,7 +90,7 @@ def ler(arquivo) -> bytes:
     from security.url_safe import safe_fetch_url
     from services.laudo_imagem_pdf import MAX_BYTES_IMAGEM
 
-    return safe_fetch_url(url, timeout=20, max_bytes=MAX_BYTES_IMAGEM).content
+    return safe_fetch_url(url, timeout=30, max_bytes=max_bytes or MAX_BYTES_IMAGEM).content
 
 
 def carregar(exame) -> list[bytes]:
