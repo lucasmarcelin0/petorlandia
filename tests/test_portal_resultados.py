@@ -842,7 +842,7 @@ def test_laudante_monta_pdf_com_imagens_pela_pagina(app, monkeypatch):
         # A liberação para a clínica continua valendo depois do novo PDF.
         assert exame.status == 'liberado_para_clinica'
         assert exame.liberado_para_clinica is True
-    pdf = next(iter(enviados.values()))
+    pdf = next(conteudo for nome, conteudo in enviados.items() if nome.endswith('.pdf'))
     assert pdf.startswith(b'%PDF') and _paginas(pdf) == 2
 
 
@@ -1093,3 +1093,410 @@ def test_script_cadastra_clinicas_parceiras_sem_sobrescrever(app, monkeypatch):
         assert ExternalOnboardingInvite.query.filter_by(
             invite_type='clinic', created_by_id=ids['laudante_id'],
         ).count() == len(script.CLINICAS)
+
+
+# ---------------------------------------------------------------------------
+# Galeria de imagens do exame e Google Drive do laudante
+# ---------------------------------------------------------------------------
+
+def _guardar_bytes_da_galeria(monkeypatch, enviados):
+    """A galeria lê de volta o que o upload falso guardou em memória."""
+    import services.exame_imagem_galeria as galeria
+
+    monkeypatch.setattr(galeria, 'ler', lambda arquivo: enviados[arquivo.url.rsplit('/', 1)[-1]])
+
+
+def test_imagens_ficam_na_galeria_do_laudo_para_laudante_e_clinica(app, monkeypatch):
+    from models import ExameImagemArquivo
+
+    enviados = _fake_upload(app, monkeypatch)
+    _guardar_bytes_da_galeria(monkeypatch, enviados)
+    ids = _seed(app)
+    laudante = _as(app, ids['laudante_id'])
+    resposta = laudante.post(
+        f"/exames-imagem/{ids['exame_id']}/imagens",
+        data={'imagens': [(io.BytesIO(_png()), 'a.png'), (io.BytesIO(_png((90, 90, 90))), 'b.png')]},
+        content_type='multipart/form-data',
+    )
+    assert resposta.status_code == 302
+    with app.app_context():
+        arquivos = ExameImagemArquivo.query.filter_by(exame_imagem_id=ids['exame_id']).order_by(ExameImagemArquivo.ordem).all()
+        assert [a.ordem for a in arquivos] == [1, 2]
+        assert {a.origem for a in arquivos} == {'upload'}
+        assert all('laudos_exames/imagens' in a.url for a in arquivos)
+        arquivo_id = arquivos[0].id
+
+    pagina = laudante.get(f"/resultados/laudo/{ids['exame_id']}").get_data(as_text=True)
+    assert 'imagens-exame' in pagina and f"/resultados/laudo/{ids['exame_id']}/imagem/{arquivo_id}" in pagina
+
+    clinica = _as(app, ids['membro_id'])
+    assert 'imagens-exame' in clinica.get(f"/resultados/laudo/{ids['exame_id']}").get_data(as_text=True)
+    imagem = clinica.get(f"/resultados/laudo/{ids['exame_id']}/imagem/{arquivo_id}")
+    assert imagem.status_code == 302 and 'laudos_exames/imagens' in imagem.headers['Location']
+    assert _as(app, ids['membro_outra_id']).get(f"/resultados/laudo/{ids['exame_id']}/imagem/{arquivo_id}").status_code in (403, 404)
+
+    codigo = _codigo(app, ids['exame_id'])
+    publica = _as(app, ids['tutor_id']).get(f"/resultados/{ids['exame_id']}/{codigo}")
+    assert f"/resultados/{ids['exame_id']}/{codigo}/imagem/{arquivo_id}" in publica.get_data(as_text=True)
+    assert _as(app, ids['tutor_id']).get(f"/resultados/{ids['exame_id']}/{codigo}/imagem/{arquivo_id}").status_code == 302
+    assert _as(app, ids['tutor_id']).get(f"/resultados/{ids['exame_id']}/ERRADO23/imagem/{arquivo_id}").status_code == 404
+    assert clinica.get(f"/resultados/laudo/{ids['exame_id']}/imagem/999999").status_code == 404
+
+    # Refazer o PDF sem mandar as imagens de novo reaproveita as guardadas.
+    with app.app_context():
+        token = _mcp_token(ids['laudante_id'], 'profile exams:write exams:read')
+    enviados.clear()
+    monkeypatch.setattr('services.exame_imagem_galeria.ler', lambda arquivo: _png())
+    resultado = _mcp_call(app.test_client(), token, 'montar_laudo_pdf_exame_imagem', {
+        'exame_id': ids['exame_id'], 'confirmar_gravacao': 'sim',
+    }).get_json()['result']['structuredContent']
+    assert resultado['pdf_montado'] is True and resultado['imagens_incluidas'] == 2
+    pdf = next(conteudo for nome, conteudo in enviados.items() if nome.endswith('.pdf'))
+    assert _paginas(pdf) == 2  # texto + página com as 2 imagens
+    with app.app_context():
+        assert ExameImagemArquivo.query.filter_by(exame_imagem_id=ids['exame_id']).count() == 2
+
+
+class _RespostaGoogle:
+    def __init__(self, status=200, dados=None, texto=None):
+        import json
+
+        self.status_code = status
+        self._dados = dados or {}
+        self.text = texto if texto is not None else json.dumps(self._dados)
+        self.content = self.text.encode()
+
+    def json(self):
+        return self._dados
+
+
+class _GoogleFalso:
+    """Imita o Google (tokens e Drive) e registra cada chamada."""
+
+    def __init__(self, *, api_desativada=False):
+        import requests as requests_real
+
+        self.RequestException = requests_real.RequestException
+        self.api_desativada = api_desativada
+        self.chamadas = []
+        self.criados = 0
+
+    def post(self, url, params=None, data=None, headers=None, timeout=None):
+        from services import google_drive
+
+        self.chamadas.append(('POST', url, params or {}, data))
+        if url == google_drive.google_login.TOKEN_ENDPOINT:
+            if data.get('grant_type') == 'authorization_code':
+                return _RespostaGoogle(200, {
+                    'refresh_token': 'refresh-secreto',
+                    'access_token': 'acesso-1',
+                    'scope': 'openid email https://www.googleapis.com/auth/drive.file',
+                    'id_token': 'id-token',
+                })
+            return _RespostaGoogle(200, {'access_token': 'acesso-2'})
+        if url == google_drive.REVOKE_ENDPOINT:
+            return _RespostaGoogle(200)
+        if self.api_desativada:
+            return _RespostaGoogle(403, texto='{"error": {"errors": [{"reason": "accessNotConfigured"}]}}')
+        self.criados += 1
+        return _RespostaGoogle(200, {'id': f'drive-{self.criados}'})
+
+    def get(self, url, params=None, headers=None, timeout=None):
+        self.chamadas.append(('GET', url, params or {}, None))
+        return _RespostaGoogle(200, {'id': url.rsplit('/', 1)[-1], 'trashed': False})
+
+    def patch(self, url, params=None, data=None, headers=None, timeout=None):
+        self.chamadas.append(('PATCH', url, params or {}, None))
+        return _RespostaGoogle(200, {'id': url.rsplit('/', 1)[-1]})
+
+    def envios(self, metodo='POST'):
+        return [c for c in self.chamadas if c[0] == metodo and 'upload/drive' in c[1]]
+
+
+def _ligar_drive(app, monkeypatch, google):
+    from services import google_drive, google_login
+
+    monkeypatch.setitem(app.config, 'GOOGLE_OAUTH_CLIENT_ID', 'cliente-teste')
+    monkeypatch.setitem(app.config, 'GOOGLE_OAUTH_CLIENT_SECRET', 'segredo-teste')
+    monkeypatch.setitem(app.config, 'GOOGLE_DRIVE_ENABLED', '1')
+    monkeypatch.setenv('FISCAL_MASTER_KEY', 'test-master-key')
+    monkeypatch.setattr(google_drive, 'requests', google)
+    monkeypatch.setattr(google_login, 'verify_id_token', lambda token: {'email': 'robson-drive@gmail.com'})
+
+
+def _conectar_drive(app, cliente):
+    from services import google_drive
+
+    ida = cliente.post('/resultados/google-drive/conectar')
+    assert ida.status_code == 302
+    destino = ida.headers['Location']
+    assert destino.startswith('https://accounts.google.com/')
+    assert 'drive.file' in destino and 'access_type=offline' in destino
+    assert '%2Fauth%2Fgoogle%2Fcallback' in destino
+    with cliente.session_transaction() as sess:
+        state = sess[google_drive.STATE_SESSION_KEY]
+    volta = cliente.get(f'/auth/google/callback?state={state}&code=codigo-google')
+    assert volta.status_code == 302 and '/resultados/google-drive' in volta.headers['Location']
+    return volta
+
+
+def test_laudante_conecta_drive_e_laudo_vai_para_a_pasta(app, monkeypatch):
+    from models import ExameImagemDrive, GoogleDriveConexao
+
+    enviados = _fake_upload(app, monkeypatch)
+    _guardar_bytes_da_galeria(monkeypatch, enviados)
+    google = _GoogleFalso()
+    _ligar_drive(app, monkeypatch, google)
+    ids = _seed(app)
+    assert _as(app, ids['membro_id']).get('/resultados/google-drive').status_code in (403, 404)
+    laudante = _as(app, ids['laudante_id'])
+
+    pagina = laudante.get('/resultados/google-drive')
+    assert pagina.status_code == 200 and 'botao-conectar-drive' in pagina.get_data(as_text=True)
+
+    _conectar_drive(app, laudante)
+    with app.app_context():
+        conexao = GoogleDriveConexao.query.filter_by(user_id=ids['laudante_id']).one()
+        assert conexao.ativo and conexao.google_email == 'robson-drive@gmail.com'
+        assert conexao.refresh_token and 'refresh-secreto' not in conexao.refresh_token
+    assert 'Conectado' in laudante.get('/resultados/google-drive').get_data(as_text=True)
+
+    resposta = laudante.post(
+        f"/exames-imagem/{ids['exame_id']}/imagens",
+        data={'imagens': [(io.BytesIO(_png()), 'a.png'), (io.BytesIO(_png((90, 90, 90))), 'b.png')]},
+        content_type='multipart/form-data',
+    )
+    assert resposta.status_code == 302
+    nomes_pastas = [c[3] for c in google.chamadas if c[0] == 'POST' and c[1] == 'https://www.googleapis.com/drive/v3/files']
+    assert len(nomes_pastas) == 2  # pasta raiz + pasta do exame
+    assert len(google.envios()) == 3  # 2 imagens + PDF
+    with app.app_context():
+        registro = ExameImagemDrive.query.filter_by(exame_imagem_id=ids['exame_id']).one()
+        assert registro.status == 'enviado' and registro.pasta_id and registro.pdf_id
+        assert registro.imagens_enviadas == 2
+        conexao = GoogleDriveConexao.query.filter_by(user_id=ids['laudante_id']).one()
+        assert conexao.pasta_raiz_id and conexao.ultimo_envio_em
+
+    pagina = laudante.get(f"/resultados/laudo/{ids['exame_id']}").get_data(as_text=True)
+    assert 'Abrir pasta do exame' in pagina and 'drive.google.com/drive/folders/' in pagina
+
+    # Pelo Claude com imagens do próprio Drive: só o PDF é atualizado lá.
+    import security.url_safe as url_safe
+
+    monkeypatch.setattr(url_safe, 'safe_fetch_url', lambda url, **kwargs: url_safe.SafeURLResponse(200, {'Content-Type': 'image/jpeg'}, _png()))
+    with app.app_context():
+        token = _mcp_token(ids['laudante_id'], 'profile exams:write exams:read')
+    antes = len(google.envios())
+    resultado = _mcp_call(app.test_client(), token, 'montar_laudo_pdf_exame_imagem', {
+        'exame_id': ids['exame_id'],
+        'imagens': ['https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0/view'],
+        'confirmar_gravacao': 'sim',
+    }).get_json()['result']['structuredContent']
+    assert resultado['pdf_montado'] is True
+    assert len(google.envios()) == antes  # nada novo criado: imagem já estava no Drive
+    assert len(google.envios('PATCH')) == 1  # PDF substituído no mesmo arquivo
+
+    # Desconectar revoga a autorização e para os envios.
+    assert laudante.post('/resultados/google-drive/desconectar').status_code == 302
+    assert any(c[1].endswith('/revoke') for c in google.chamadas)
+    with app.app_context():
+        conexao = GoogleDriveConexao.query.filter_by(user_id=ids['laudante_id']).one()
+        assert conexao.ativo is False and conexao.refresh_token is None
+
+
+def test_falha_no_drive_nao_impede_o_laudo(app, monkeypatch):
+    from models import ExameImagemDrive, GoogleDriveConexao
+
+    _fake_upload(app, monkeypatch)
+    google = _GoogleFalso(api_desativada=True)
+    _ligar_drive(app, monkeypatch, google)
+    ids = _seed(app)
+    laudante = _as(app, ids['laudante_id'])
+    _conectar_drive(app, laudante)
+
+    resposta = laudante.post(
+        f"/exames-imagem/{ids['exame_id']}/imagens",
+        data={'imagens': [(io.BytesIO(_png()), 'a.png')]},
+        content_type='multipart/form-data',
+    )
+    assert resposta.status_code == 302
+    with app.app_context():
+        exame = db.session.get(ExameImagem, ids['exame_id'])
+        assert exame.arquivo_pdf_url and exame.liberado_para_clinica is True
+        registro = ExameImagemDrive.query.filter_by(exame_imagem_id=ids['exame_id']).one()
+        assert registro.status == 'erro' and 'API do Google Drive' in registro.erro
+        assert 'API do Google Drive' in GoogleDriveConexao.query.filter_by(user_id=ids['laudante_id']).one().ultimo_erro
+    assert 'Não foi possível salvar no Google Drive' in laudante.get(f"/resultados/laudo/{ids['exame_id']}").get_data(as_text=True)
+
+
+def test_conectar_drive_fica_oculto_sem_liberacao(app, monkeypatch):
+    from services import google_drive
+
+    monkeypatch.setitem(app.config, 'GOOGLE_OAUTH_CLIENT_ID', 'cliente-teste')
+    monkeypatch.setitem(app.config, 'GOOGLE_OAUTH_CLIENT_SECRET', 'segredo-teste')
+    monkeypatch.setitem(app.config, 'GOOGLE_DRIVE_ENABLED', None)
+    monkeypatch.delenv('GOOGLE_DRIVE_ENABLED', raising=False)
+    ids = _seed(app)
+    laudante = _as(app, ids['laudante_id'])
+    pagina = laudante.get('/resultados/google-drive').get_data(as_text=True)
+    assert 'botao-conectar-drive' not in pagina and 'sendo liberada' in pagina
+    assert 'google.com' not in laudante.post('/resultados/google-drive/conectar').headers['Location']
+    with laudante.session_transaction() as sess:
+        assert google_drive.STATE_SESSION_KEY not in sess
+
+
+def test_callback_do_google_continua_fazendo_login(app, client, monkeypatch):
+    """O retorno do Drive não interfere no login com Google (state diferente)."""
+    from services import google_drive, google_login
+
+    monkeypatch.setitem(app.config, 'GOOGLE_OAUTH_CLIENT_ID', 'cliente-teste')
+    monkeypatch.setitem(app.config, 'GOOGLE_OAUTH_CLIENT_SECRET', 'segredo-teste')
+    with client.session_transaction() as sess:
+        sess[google_drive.STATE_SESSION_KEY] = 'estado-drive'
+        sess[google_login.STATE_SESSION_KEY] = 'estado-login'
+    monkeypatch.setattr(google_login, 'exchange_code', lambda code, redirect_uri: 'id-token')
+    monkeypatch.setattr(google_login, 'verify_id_token', lambda token: {'email': 'novo-google@example.com', 'email_verified': True, 'name': 'Novo Google'})
+    resposta = client.get('/auth/google/callback?state=estado-login&code=abc')
+    assert resposta.status_code == 302
+    assert '/resultados/google-drive' not in resposta.headers['Location']
+    with client.session_transaction() as sess:
+        assert sess.get(google_drive.STATE_SESSION_KEY) == 'estado-drive'
+
+
+# ---------------------------------------------------------------------------
+# Clínica pelo nome curto (Claude/MCP) e convite com WhatsApp sem laudo
+# ---------------------------------------------------------------------------
+
+_PARCEIRAS = [
+    'UBS Vet - Clínica Veterinária 24h',
+    'Hospital Veterinário Pet Center',
+    'Betim Pet Clínica Veterinária',
+    'Centro Médico Veterinário Una Linha Verde',
+    'Centro Médico Veterinário Una Liberdade',
+    'Solares Clínica Veterinária',
+    'Hospital Veterinário Angrisano - Céu Azul',
+]
+
+
+def _parceiras_convidadas(app, ids):
+    with app.app_context():
+        por_nome = {}
+        for nome in _PARCEIRAS:
+            clinica = Clinica(nome=nome, telefone='3132362371')
+            db.session.add(clinica)
+            db.session.flush()
+            db.session.add(ExternalOnboardingInvite(
+                token=f'tok-{clinica.id}', invite_type='clinic', clinica_id=clinica.id,
+                created_by_id=ids['laudante_id'], expires_at=utcnow() + timedelta(days=30),
+            ))
+            por_nome[nome] = clinica.id
+        db.session.commit()
+        return por_nome
+
+
+def test_clinica_atendida_e_achada_pelo_nome_curto(app):
+    from app import _integration_find_or_create_external_clinic
+    from services.portal_resultados import localizar_clinica_atendida
+
+    ids = _seed(app)
+    parceiras = _parceiras_convidadas(app, ids)
+    esperado = {
+        'UBS Pet': 'UBS Vet - Clínica Veterinária 24h',
+        'Clinica veterinaria ubs pet': 'UBS Vet - Clínica Veterinária 24h',
+        'Pet Center': 'Hospital Veterinário Pet Center',
+        'Petcenter': 'Hospital Veterinário Pet Center',
+        'Angrisano Céu Azul': 'Hospital Veterinário Angrisano - Céu Azul',
+        'clinica angrisano': 'Hospital Veterinário Angrisano - Céu Azul',
+        'Una Linha Verde': 'Centro Médico Veterinário Una Linha Verde',
+        'Clinica veterinaria Solaris (barreiro)': 'Solares Clínica Veterinária',
+        'Betim Pet': 'Betim Pet Clínica Veterinária',
+        'Clínica Solicitante': 'Clínica Solicitante',
+    }
+    with app.app_context():
+        laudante = db.session.get(User, ids['laudante_id'])
+        for consulta, nome in esperado.items():
+            clinica, candidatas = localizar_clinica_atendida(laudante, consulta)
+            assert clinica is not None and clinica.nome == nome, (consulta, candidatas)
+        clinica, candidatas = localizar_clinica_atendida(laudante, 'Una')
+        assert clinica is None and len(candidatas) == 2
+        assert localizar_clinica_atendida(laudante, 'Clínica Amigo Fiel') == (None, [])
+        # Outro usuário não "acha" as clínicas do laudante.
+        outro = db.session.get(User, ids['membro_outra_id'])
+        assert localizar_clinica_atendida(outro, 'UBS Pet') == (None, [])
+
+        total = Clinica.query.count()
+        clinica, criada = _integration_find_or_create_external_clinic(laudante, {'nome': 'UBS Pet'}, aproximado=True)
+        assert clinica.id == parceiras['UBS Vet - Clínica Veterinária 24h'] and criada is False
+        try:
+            _integration_find_or_create_external_clinic(laudante, {'nome': 'Una'}, aproximado=True)
+        except ValueError as exc:
+            assert 'Una Liberdade' in str(exc) and 'clinica_id' in str(exc)
+        else:
+            raise AssertionError('nome ambíguo deveria pedir escolha')
+        nova, criada = _integration_find_or_create_external_clinic(laudante, {'nome': 'Una Centro', 'criar_nova': True}, aproximado=True)
+        assert criada is True and Clinica.query.count() == total + 1
+        # Sem aproximação (página web), o comportamento antigo continua.
+        exata, criada = _integration_find_or_create_external_clinic(laudante, {'nome': 'UBS Pet'})
+        assert criada is True and exata.id != parceiras['UBS Vet - Clínica Veterinária 24h']
+        db.session.rollback()
+
+
+def test_mcp_registra_laudo_para_clinica_pelo_nome_curto(app, client, monkeypatch):
+    _fake_upload(app, monkeypatch)
+    ids = _seed(app)
+    parceiras = _parceiras_convidadas(app, ids)
+    with app.app_context():
+        token = _mcp_token(ids['laudante_id'], 'profile exams:write exams:read tutors:write pets:write')
+        total = Clinica.query.count()
+    resposta = _mcp_call(client, token, 'registrar_laudo_imagem', {
+        'tipo_exame': 'Ultrassonografia abdominal', 'data_exame': '2026-12-10',
+        'nome_clinica': 'Clinica veterinaria ubs pet', 'nome_animal': 'Gueto', 'nome_tutor': 'Ana Paula',
+        'especie': 'Canina', 'laudo_texto': 'Fígado sem alterações.', 'confirmar_gravacao': 'sim',
+    }).get_json()
+    assert 'result' in resposta, resposta
+    dados = resposta['result']['structuredContent']
+    assert dados['clinica']['id'] == parceiras['UBS Vet - Clínica Veterinária 24h']
+    ambiguo = _mcp_call(client, token, 'registrar_laudo_imagem', {
+        'tipo_exame': 'Ultrassonografia abdominal', 'data_exame': '2026-12-10',
+        'nome_clinica': 'Una', 'nome_animal': 'Bidu', 'nome_tutor': 'Carlos',
+        'laudo_texto': 'Sem alterações.', 'confirmar_gravacao': 'sim',
+    }).get_json()
+    assert 'error' in ambiguo and 'clinica_id' in ambiguo['error']['message']
+    escolhido = _mcp_call(client, token, 'registrar_laudo_imagem', {
+        'tipo_exame': 'Ultrassonografia abdominal', 'data_exame': '2026-12-10',
+        'nome_clinica': 'Una', 'clinica_id': parceiras['Centro Médico Veterinário Una Liberdade'],
+        'nome_animal': 'Bidu', 'nome_tutor': 'Carlos', 'laudo_texto': 'Sem alterações.', 'confirmar_gravacao': 'sim',
+    }).get_json()
+    assert escolhido['result']['structuredContent']['clinica']['id'] == parceiras['Centro Médico Veterinário Una Liberdade']
+    with app.app_context():
+        assert Clinica.query.count() == total
+
+
+def test_mcp_convite_de_clinica_atendida_sem_laudo_traz_whatsapp(app, client):
+    ids = _seed(app)
+    parceiras = _parceiras_convidadas(app, ids)
+    with app.app_context():
+        token = _mcp_token(ids['laudante_id'], 'profile exams:write exams:read')
+        estranha = Clinica(nome='Clínica Desconhecida', telefone='3130000000')
+        db.session.add(estranha)
+        db.session.commit()
+        estranha_id = estranha.id
+    resposta = _mcp_call(client, token, 'gerar_convite_primeiro_acesso_clinica', {
+        'nome_clinica': 'Solaris', 'confirmar_gravacao': 'sim',
+    }).get_json()
+    convite = resposta['result']['structuredContent']['convite']
+    assert convite['clinica_id'] == parceiras['Solares Clínica Veterinária']
+    assert '/resultados/acesso-clinica/' in convite['acesso_url']
+    assert convite['whatsapp_url'].startswith('https://wa.me/553132362371?text=')
+    assert 'Solares' in convite['mensagem_whatsapp']
+
+    negado = _mcp_call(client, token, 'gerar_convite_primeiro_acesso_clinica', {
+        'clinica_id': estranha_id, 'confirmar_gravacao': 'sim',
+    }).get_json()
+    assert 'error' in negado
+
+    # Com exame continua como antes e também traz o WhatsApp.
+    com_exame = _mcp_call(client, token, 'gerar_convite_primeiro_acesso_clinica', {
+        'nome_clinica': 'Clínica Solicitante', 'exame_id': ids['exame_id'], 'confirmar_gravacao': 'sim',
+    }).get_json()['result']['structuredContent']['convite']
+    assert com_exame['exame_id'] == ids['exame_id'] and com_exame['whatsapp_url']

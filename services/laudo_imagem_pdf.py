@@ -363,6 +363,11 @@ def url_download(referencia: str) -> str:
 def baixar_imagens(referencias) -> list[bytes]:
     """Baixa e prepara as imagens. Arquivos do Drive precisam estar com
     "Qualquer pessoa com o link" (o PetOrlândia não entra na conta do laudante)."""
+    return [dados for dados, _origem in baixar_imagens_com_origem(referencias)]
+
+
+def baixar_imagens_com_origem(referencias) -> list[tuple[bytes, str]]:
+    """Como ``baixar_imagens``, dizendo de onde veio cada uma: ``drive`` ou ``link``."""
     from security.url_safe import ExternalFetchError, ExternalResponseTooLarge, UnsafeExternalURL, safe_fetch_url
 
     if isinstance(referencias, str):
@@ -382,7 +387,7 @@ def baixar_imagens(referencias) -> list[bytes]:
         if 'text/html' in tipo:
             raise ValueError(_erro_download(referencia, posicao))
         try:
-            imagens.append(preparar_imagem(resposta.content))
+            imagens.append((preparar_imagem(resposta.content), 'drive' if id_drive(referencia) else 'link'))
         except ValueError as exc:
             raise ValueError(f'A imagem {posicao} não é uma imagem válida (JPG, PNG ou HEIC).') from exc
     return imagens

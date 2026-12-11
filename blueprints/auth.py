@@ -692,6 +692,34 @@ def google_login():
     )
 
 
+def _google_drive_callback():
+    """Conclui a conexão do Google Drive iniciada em /resultados/google-drive."""
+    from services import google_drive
+
+    session.pop(google_drive.STATE_SESSION_KEY, None)
+    destino = url_for('google_drive_conexao')
+    if not current_user.is_authenticated:
+        flash('Entre na sua conta para conectar o Google Drive.', 'warning')
+        return redirect(url_for('login_view', next=destino))
+    if request.args.get('error'):
+        flash('Conexão com o Google Drive cancelada.', 'info')
+        return redirect(destino)
+    code = request.args.get('code')
+    if not code:
+        flash('O Google não devolveu a autorização do Drive.', 'danger')
+        return redirect(destino)
+    try:
+        google_drive.concluir_conexao(
+            current_user, code, redirect_uri=url_for('google_callback', _external=True)
+        )
+    except google_drive.GoogleDriveError as exc:
+        flash(str(exc), 'danger')
+        return redirect(destino)
+    track_event('google_drive_conectado')
+    flash('Google Drive conectado. Os próximos laudos montados vão para a sua pasta no Drive.', 'success')
+    return redirect(destino)
+
+
 @bp.route('/auth/google/callback')
 def google_callback():
     """Recebe o retorno do Google, valida e entra na conta."""
@@ -706,6 +734,14 @@ def google_callback():
             'info',
         )
         return redirect(url_for('login_view'))
+
+    # Mesmo endereço de retorno serve para conectar o Google Drive do laudante:
+    # o state próprio desse fluxo separa os dois sem mexer no login.
+    from services import google_drive
+
+    drive_state = session.get(google_drive.STATE_SESSION_KEY)
+    if drive_state and request.args.get('state') == drive_state:
+        return _google_drive_callback()
 
     next_url = session.pop(google.NEXT_SESSION_KEY, None) or url_for('index')
     expected_state = session.pop(google.STATE_SESSION_KEY, None)

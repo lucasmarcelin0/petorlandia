@@ -78,6 +78,21 @@
     <p class="mt-4 mb-0 no-print">O laudo completo está no PDF assinado pelo laudante.</p>
     {% endif %}
 
+    {% if imagens %}
+    <section id="imagens-exame" aria-labelledby="imagens-titulo">
+      <h2 id="imagens-titulo">Imagens do exame <span class="text-muted fw-normal small">({{ imagens|length }})</span></h2>
+      <div class="row g-2">
+        {% for imagem_url in imagens %}
+        <div class="col-6 col-md-4 col-lg-3">
+          <a href="{{ imagem_url }}" target="_blank" rel="noopener" class="d-block border rounded overflow-hidden bg-dark">
+            <img src="{{ imagem_url }}" alt="Imagem {{ loop.index }} do exame" loading="lazy" class="w-100" style="aspect-ratio: 4 / 3; object-fit: contain;">
+          </a>
+        </div>
+        {% endfor %}
+      </div>
+    </section>
+    {% endif %}
+
     <p class="small text-muted mt-4 mb-0 pt-3 border-top">
       Resultado entregue pelo Portal de Resultados PetOrlândia. A interpretação clínica cabe ao médico-veterinário responsável pelo paciente.
     </p>
@@ -123,6 +138,24 @@
           <i class="fa-solid fa-sliders" aria-hidden="true"></i> Liberar no painel de laudos
         </a>
       </div>
+    {% endif %}
+    {% if drive and (drive.conectado or drive.situacao or drive.disponivel) %}
+    <div class="border-top mt-3 pt-3 small" id="google-drive-exame">
+      <i class="fa-brands fa-google-drive" aria-hidden="true"></i>
+      {% set sit = drive.situacao %}
+      {% if sit and sit.status == 'enviado' %}
+        Imagens e PDF guardados no seu Google Drive.
+        {% if sit.pasta_url %}<a href="{{ sit.pasta_url }}" target="_blank" rel="noopener">Abrir pasta do exame</a>{% endif %}
+      {% elif sit and sit.status == 'erro' %}
+        <span class="text-danger">Não foi possível salvar no Google Drive: {{ sit.erro }}</span>
+        <a href="{{ url_for('google_drive_conexao') }}">Ver conexão</a>
+      {% elif drive.conectado %}
+        Google Drive conectado: o próximo PDF montado vai para a pasta do exame.
+      {% else %}
+        Quer uma cópia das imagens e do PDF no seu Google Drive?
+        <a href="{{ url_for('google_drive_conexao') }}">Conectar Google Drive</a>
+      {% endif %}
+    </div>
     {% endif %}
   </section>
   {% endif %}

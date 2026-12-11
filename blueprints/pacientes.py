@@ -499,8 +499,23 @@ def _portal_render_exame(exame, *, via_codigo, codigo=None):
         pdf_url = url_for('portal_resultado_pdf', exame_id=exame.id, codigo=codigo) if exame.arquivo_pdf_url else None
     else:
         pdf_url = url_for('portal_resultado_logado_pdf', exame_id=exame.id) if exame.arquivo_pdf_url else None
+    from services import exame_imagem_galeria, google_drive
+
     gerencia = (not via_codigo) and portal.usuario_gerencia(current_user, exame)
     portal_info = portal.resumo_portal(exame) if gerencia else None
+    imagens = [
+        url_for('portal_resultado_imagem', exame_id=exame.id, codigo=codigo, arquivo_id=arquivo.id)
+        if via_codigo
+        else url_for('portal_resultado_logado_imagem', exame_id=exame.id, arquivo_id=arquivo.id)
+        for arquivo in exame_imagem_galeria.arquivos(exame)
+    ]
+    drive = None
+    if gerencia:
+        drive = {
+            'situacao': google_drive.situacao_exame(exame),
+            'conectado': bool(google_drive.conexao_do_usuario(current_user)),
+            'disponivel': google_drive.disponivel_para(current_user),
+        }
     whatsapp_url = None
     if portal_info and portal_info.get('publicado'):
         from app import _web_whatsapp_url
@@ -516,7 +531,20 @@ def _portal_render_exame(exame, *, via_codigo, codigo=None):
         gerencia=gerencia,
         portal_info=portal_info,
         whatsapp_url=whatsapp_url,
+        imagens=imagens,
+        drive=drive,
     )
+
+
+def _portal_redirecionar_imagem(exame, arquivo_id):
+    """Imagem da galeria; o acesso já fica registrado na abertura da página do laudo."""
+    from app import _integration_absolute_public_url
+    from models import ExameImagemArquivo
+
+    arquivo = db.session.get(ExameImagemArquivo, arquivo_id)
+    if not arquivo or arquivo.exame_imagem_id != exame.id:
+        abort(404)
+    return redirect(_integration_absolute_public_url(arquivo.url))
 
 
 @bp.route('/resultados', methods=['GET'])
@@ -592,6 +620,26 @@ def portal_resultado_pdf(exame_id, codigo):
     return redirect(_integration_absolute_public_url(exame.arquivo_pdf_url))
 
 
+@bp.route('/resultados/<int:exame_id>/<string:codigo>/imagem/<int:arquivo_id>', methods=['GET'])
+@limiter.limit('120 per minute')
+def portal_resultado_imagem(exame_id, codigo, arquivo_id):
+    exame = _portal_exame_por_codigo(exame_id, codigo)
+    return _portal_redirecionar_imagem(exame, arquivo_id)
+
+
+@bp.route('/resultados/laudo/<int:exame_id>/imagem/<int:arquivo_id>', methods=['GET'])
+@login_required
+def portal_resultado_logado_imagem(exame_id, arquivo_id):
+    from services import portal_resultados as portal
+
+    exame = db.session.get(ExameImagem, exame_id)
+    if not exame:
+        abort(404)
+    if not portal.usuario_pode_ver(current_user, exame):
+        abort(403)
+    return _portal_redirecionar_imagem(exame, arquivo_id)
+
+
 @bp.route('/resultados/laudo/<int:exame_id>', methods=['GET'])
 @login_required
 def portal_resultado_logado(exame_id):
@@ -664,7 +712,7 @@ def exames_imagem_montar_laudo(exame_id):
     texto já está no exame (registrado pelo Claude/ChatGPT ou pela página).
     """
     from app import _integration_montar_pdf_laudo_imagem
-    from services.laudo_imagem_pdf import MAX_IMAGENS, baixar_imagens, preparar_imagem
+    from services.laudo_imagem_pdf import MAX_IMAGENS, baixar_imagens_com_origem, preparar_imagem
 
     _web_exame_imagem_operator_required()
     exame = db.session.get(ExameImagem, exame_id)
@@ -680,15 +728,18 @@ def exames_imagem_montar_laudo(exame_id):
             if len(arquivos) > MAX_IMAGENS:
                 raise ValueError(f'Envie no máximo {MAX_IMAGENS} imagens por laudo.')
             imagens = [preparar_imagem(arquivo.read()) for arquivo in arquivos]
+            origens = ['upload'] * len(imagens)
             if links:
-                imagens.extend(baixar_imagens(links))
+                for dados, origem in baixar_imagens_com_origem(links):
+                    imagens.append(dados)
+                    origens.append(origem)
             if len(imagens) > MAX_IMAGENS:
                 raise ValueError(f'Envie no máximo {MAX_IMAGENS} imagens por laudo.')
-            exame = _integration_montar_pdf_laudo_imagem(current_user, exame, imagens)
+            exame = _integration_montar_pdf_laudo_imagem(current_user, exame, imagens, origens=origens)
         except ValueError as exc:
             db.session.rollback()
             flash(str(exc), 'warning')
-            return render_template('resultados/montar_laudo.html', exame=exame, max_imagens=MAX_IMAGENS), 400
+            return render_template('resultados/montar_laudo.html', exame=exame, max_imagens=MAX_IMAGENS, **_montar_laudo_contexto(exame)), 400
         track_event('laudo_imagem_pdf_montado', channel='web')
         flash(
             f'PDF do laudo montado com {len(imagens)} imagem(ns).' if imagens
@@ -697,7 +748,66 @@ def exames_imagem_montar_laudo(exame_id):
         )
         return redirect(url_for('portal_resultado_logado', exame_id=exame.id))
 
-    return render_template('resultados/montar_laudo.html', exame=exame, max_imagens=MAX_IMAGENS)
+    return render_template('resultados/montar_laudo.html', exame=exame, max_imagens=MAX_IMAGENS, **_montar_laudo_contexto(exame))
+
+
+def _montar_laudo_contexto(exame) -> dict:
+    from services import exame_imagem_galeria, google_drive
+
+    return {
+        'imagens_guardadas': len(exame_imagem_galeria.arquivos(exame)),
+        'drive_conectado': bool(google_drive.conexao_do_usuario(current_user)),
+        'drive_disponivel': google_drive.disponivel_para(current_user),
+    }
+
+
+@bp.route('/resultados/google-drive', methods=['GET'])
+@login_required
+def google_drive_conexao():
+    """Laudante conecta o Google Drive para guardar imagens e PDFs dos laudos."""
+    from services import google_drive
+
+    _web_exame_imagem_operator_required()
+    conexao = google_drive.conexao_do_usuario(current_user, so_ativa=False)
+    ativa = bool(conexao and conexao.ativo and conexao.refresh_token)
+    return render_template(
+        'resultados/google_drive.html',
+        conexao=conexao,
+        ativa=ativa,
+        disponivel=google_drive.disponivel_para(current_user),
+        pasta_url=google_drive.url_pasta(conexao.pasta_raiz_id) if ativa and conexao.pasta_raiz_id else None,
+        pasta_nome=google_drive.PASTA_RAIZ_NOME,
+    )
+
+
+@bp.route('/resultados/google-drive/conectar', methods=['POST'])
+@login_required
+def google_drive_conectar():
+    from services import google_drive
+
+    _web_exame_imagem_operator_required()
+    if not google_drive.disponivel_para(current_user):
+        flash('A conexão com o Google Drive ainda não está disponível.', 'warning')
+        return redirect(url_for('google_drive_conexao'))
+    state = google_drive.new_state()
+    session[google_drive.STATE_SESSION_KEY] = state
+    track_event('google_drive_conexao_iniciada', channel='web')
+    return redirect(google_drive.build_authorization_url(
+        redirect_uri=url_for('google_callback', _external=True),
+        state=state,
+        login_hint=getattr(current_user, 'email', None),
+    ))
+
+
+@bp.route('/resultados/google-drive/desconectar', methods=['POST'])
+@login_required
+def google_drive_desconectar():
+    from services import google_drive
+
+    _web_exame_imagem_operator_required()
+    if google_drive.desconectar(current_user):
+        flash('Google Drive desconectado. Os arquivos que já estão lá continuam no seu Drive.', 'info')
+    return redirect(url_for('google_drive_conexao'))
 
 
 # ---------------------------------------------------------------------------

@@ -2428,7 +2428,9 @@ def mcp_server():
                     'paciente, achados, impressao diagnostica, assinatura). Para incluir as imagens do exame, passe '
                     'em imagens os links do Google Drive (pasta compartilhada como "qualquer pessoa com o link") '
                     'encontrados com o conector do Drive; o arquivo anexado no chat do Claude nao chega ao servidor, '
-                    'entao sem Drive entregue portal_resultado.envio_imagens_url. Se a clinica ainda nao acessa o portal, '
+                    'entao sem Drive entregue portal_resultado.envio_imagens_url. As imagens ficam guardadas na galeria '
+                    'do laudo no PetOrlandia e, se o laudante conectou o Google Drive no PetOrlandia, o PDF tambem vai '
+                    'para a pasta dele no Drive. Se a clinica ainda nao acessa o portal, '
                     'acesso_inicial_clinica.url traz o link para ela ativar a conta (ja incluido na mensagem_whatsapp). '
                     'Peca confirmacao antes de gravar.'
                 ),
@@ -2437,7 +2439,9 @@ def mcp_server():
                     'properties': {
                         'tipo_exame': {'type': 'string', 'description': 'Ex.: Ultrassonografia abdominal, Radiografia de torax (2 projecoes).'},
                         'data_exame': {'type': 'string', 'description': 'AAAA-MM-DD ou DD/MM/AAAA.'},
-                        'nome_clinica': {'type': 'string', 'description': 'Clinica solicitante (busca ou cria pelo nome).'},
+                        'nome_clinica': {'type': 'string', 'description': 'Clinica solicitante: aceita nome curto de clinica ja atendida ("UBS Pet"); cria se nao existir.'},
+                        'clinica_id': {'type': 'integer', 'description': 'Opcional: id de clinica ja atendida, quando o nome for ambiguo.'},
+                        'criar_nova_clinica': {'type': 'boolean', 'description': 'true para cadastrar clinica nova mesmo com nome parecido com uma atendida.'},
                         'telefone_clinica': {'type': 'string'},
                         'email_clinica': {'type': 'string', 'description': 'E-mail do responsavel; usado no convite de primeiro acesso.'},
                         'nome_tutor': {'type': 'string'},
@@ -2476,9 +2480,12 @@ def mcp_server():
                     'Monta (ou refaz) o PDF de um laudo de imagem ja registrado, no modelo da clinica do laudante, '
                     'incluindo as imagens do exame em paginas de 6. Use quando o laudante pedir para colocar as '
                     'imagens no laudo: encontre as imagens na pasta do Google Drive dele com o conector do Drive e '
-                    'passe os links em imagens (arquivos compartilhados como "qualquer pessoa com o link"). Sem '
-                    'imagens, monta o PDF so com o texto. Substitui o PDF atual do exame e mantem a liberacao. '
-                    'Peca confirmacao antes de gravar.'
+                    'passe os links em imagens (arquivos compartilhados como "qualquer pessoa com o link"). As '
+                    'imagens ficam guardadas no PetOrlandia (galeria da pagina do laudo, para o laudante e a clinica); '
+                    'sem imagens novas, refaz o PDF com as ja guardadas (ou so com o texto, se nao houver). Se o '
+                    'laudante conectou o Google Drive no PetOrlandia, o PDF e as imagens enviadas pelo celular '
+                    'tambem vao para a pasta "PetOrlandia - Laudos" do Drive dele (exame.google_drive.pasta_url). '
+                    'Substitui o PDF atual do exame e mantem a liberacao. Peca confirmacao antes de gravar.'
                 ),
                 'inputSchema': {
                     'type': 'object',
@@ -2546,11 +2553,11 @@ def mcp_server():
             },
             {'name': 'liberar_exame_para_clinica', 'description': 'Libera exame para a clinica requisitante.', 'inputSchema': {'type': 'object', 'properties': {'exame_id': {'type': 'integer'}, 'clinica_id': {'type': 'integer'}, 'confirmar_gravacao': {'type': 'string'}}, 'required': ['exame_id', 'clinica_id', 'confirmar_gravacao']}},
             {'name': 'liberar_exame_para_tutor', 'description': 'Libera exame para o tutor vinculado.', 'inputSchema': {'type': 'object', 'properties': {'exame_id': {'type': 'integer'}, 'tutor_id': {'type': 'integer'}, 'confirmar_gravacao': {'type': 'string'}}, 'required': ['exame_id', 'tutor_id', 'confirmar_gravacao']}},
-            {'name': 'gerar_convite_primeiro_acesso_clinica', 'description': 'Gera convite seguro de primeiro acesso gratuito para a clinica requisitante.', 'inputSchema': {'type': 'object', 'properties': {'clinica_id': {'type': 'integer'}, 'nome_clinica': {'type': 'string'}, 'email': {'type': 'string'}, 'telefone': {'type': 'string'}, 'exame_id': {'type': 'integer'}, 'confirmar_gravacao': {'type': 'string'}}, 'required': ['confirmar_gravacao']}},
+            {'name': 'gerar_convite_primeiro_acesso_clinica', 'description': 'Gera convite seguro de primeiro acesso gratuito para a clinica requisitante. exame_id e opcional para clinica que o laudante ja atende (aceita nome curto, ex.: "UBS Pet"). O retorno traz convite.acesso_url e convite.whatsapp_url, que abre o WhatsApp da clinica com a mensagem pronta: entregue esse link ao laudante.', 'inputSchema': {'type': 'object', 'properties': {'clinica_id': {'type': 'integer'}, 'nome_clinica': {'type': 'string'}, 'email': {'type': 'string'}, 'telefone': {'type': 'string'}, 'exame_id': {'type': 'integer'}, 'confirmar_gravacao': {'type': 'string'}}, 'required': ['confirmar_gravacao']}},
             {'name': 'gerar_convite_acesso_tutor', 'description': 'Gera convite seguro de acesso do tutor.', 'inputSchema': {'type': 'object', 'properties': {'tutor_id': {'type': 'integer'}, 'nome_tutor': {'type': 'string'}, 'animal_id': {'type': 'integer'}, 'exame_id': {'type': 'integer'}, 'confirmar_gravacao': {'type': 'string'}}, 'required': ['animal_id', 'confirmar_gravacao']}},
             {'name': 'listar_historico_medico_animal', 'description': 'Lista historico medico com exames de imagem, documentos e PDFs disponiveis. Use pdfs_disponiveis[].url, portal_url ou shareable_url ao compartilhar com clinica/tutor; endpoints internos exigem bearer e nao devem ser enviados como link final.', 'inputSchema': {'type': 'object', 'properties': {'animal_id': {'type': 'integer'}, 'nome_animal': {'type': 'string'}}, 'required': []}},
             {'name': 'obter_documento_clinico', 'description': 'Retorna documento clinico e links humanos de portal/download respeitando permissoes. Use shareable_url para o usuario final; nao apresente URL de API protegida como link do exame.', 'inputSchema': {'type': 'object', 'properties': {'exame_id': {'type': 'integer'}, 'documento_id': {'type': 'integer'}}, 'required': []}},
-            {'name': 'buscar_ou_criar_clinica_requisitante', 'description': 'Busca ou cria clinica requisitante do exame.', 'inputSchema': {'type': 'object', 'properties': {'nome_clinica': {'type': 'string'}, 'cnpj': {'type': 'string'}, 'email': {'type': 'string'}, 'telefone': {'type': 'string'}, 'confirmar_gravacao': {'type': 'string'}}, 'required': ['nome_clinica', 'confirmar_gravacao']}},
+            {'name': 'buscar_ou_criar_clinica_requisitante', 'description': 'Busca ou cria clinica requisitante do exame. Nome curto ou parecido ("UBS Pet", "Solaris") acha a clinica que o laudante ja atende; se servir para mais de uma, o erro lista as opcoes com clinica_id para perguntar ao laudante. Para cadastrar uma clinica nova com nome parecido, envie criar_nova=true.', 'inputSchema': {'type': 'object', 'properties': {'nome_clinica': {'type': 'string'}, 'cnpj': {'type': 'string'}, 'email': {'type': 'string'}, 'telefone': {'type': 'string'}, 'criar_nova': {'type': 'boolean'}, 'confirmar_gravacao': {'type': 'string'}}, 'required': ['nome_clinica', 'confirmar_gravacao']}},
             {'name': 'buscar_ou_criar_tutor_animal', 'description': 'Busca ou cria tutor e animal para o fluxo de exame.', 'inputSchema': {'type': 'object', 'properties': {'clinica_id': {'type': 'integer'}, 'nome_tutor': {'type': 'string'}, 'telefone': {'type': 'string'}, 'email': {'type': 'string'}, 'nome_animal': {'type': 'string'}, 'especie': {'type': 'string'}, 'idade': {'type': 'string'}, 'raca': {'type': 'string'}, 'sexo': {'type': 'string'}, 'confirmar_gravacao': {'type': 'string'}}, 'required': ['nome_tutor', 'nome_animal', 'especie', 'confirmar_gravacao']}},
             {
                 'name': 'abrir_importador_laudo_volante',
@@ -3691,7 +3698,7 @@ def mcp_server():
             if confirmation_error:
                 return confirmation_error
             try:
-                clinic, created = _integration_find_or_create_external_clinic(user, {'nome': tool_args.get('nome_clinica'), 'cnpj': tool_args.get('cnpj'), 'email': tool_args.get('email'), 'telefone': tool_args.get('telefone')})
+                clinic, created = _integration_find_or_create_external_clinic(user, {'nome': tool_args.get('nome_clinica'), 'cnpj': tool_args.get('cnpj'), 'email': tool_args.get('email'), 'telefone': tool_args.get('telefone'), 'criar_nova': tool_args.get('criar_nova')}, aproximado=True)
                 db.session.commit()
             except ValueError as exc:
                 return _mcp_err(req_id, -32602, str(exc))
@@ -3730,20 +3737,34 @@ def mcp_server():
             if confirmation_error:
                 return confirmation_error
             if tool_name.endswith('clinica'):
+                from services import portal_resultados as portal_svc
+
                 clinic = db.session.get(Clinica, int(tool_args.get('clinica_id'))) if tool_args.get('clinica_id') else None
                 if not clinic and tool_args.get('nome_clinica'):
-                    clinic, _created = _integration_find_or_create_external_clinic(user, {'nome': tool_args.get('nome_clinica'), 'email': tool_args.get('email'), 'telefone': tool_args.get('telefone')})
+                    try:
+                        clinic, _created = _integration_find_or_create_external_clinic(user, {'nome': tool_args.get('nome_clinica'), 'email': tool_args.get('email'), 'telefone': tool_args.get('telefone')}, aproximado=True)
+                    except ValueError as exc:
+                        return _mcp_err(req_id, -32602, str(exc))
                 if not clinic:
                     return _mcp_err(req_id, -32602, 'Informe clinica_id ou nome_clinica.')
                 if not (tool_args.get('email') or tool_args.get('telefone') or clinic.email or clinic.telefone):
                     return _mcp_err(req_id, -32602, 'Informe email ou telefone para enviar o primeiro acesso da clinica.')
                 exame = db.session.get(ExameImagem, int(tool_args.get('exame_id'))) if tool_args.get('exame_id') else None
-                if not exame or not _integration_user_can_access_exame_imagem(user, exame):
+                if exame:
+                    if not _integration_user_can_access_exame_imagem(user, exame):
+                        return _mcp_err(req_id, -32003, 'Informe um exame de imagem criado ou acessivel por esta conta.')
+                    if exame.clinica_requisitante_id and exame.clinica_requisitante_id != clinic.id:
+                        return _mcp_err(req_id, -32003, 'A clinica nao corresponde ao exame informado.')
+                    _integration_reconcile_exam_documents(exame.animal, [exame])
+                    invite = _create_external_onboarding_invite('clinic', user, clinic=clinic, tutor=getattr(exame, 'tutor', None), animal=getattr(exame, 'animal', None), exam=getattr(exame, 'exame_solicitado', None), exam_image=exame, message='Primeiro acesso gratuito da clinica requisitante.')
+                elif tool_args.get('exame_id') or not portal_svc.usuario_atende_clinica(user, clinic):
+                    # Sem exame, só para clínica que o laudante já atende (ou convidou).
                     return _mcp_err(req_id, -32003, 'Informe um exame de imagem criado ou acessivel por esta conta.')
-                if exame.clinica_requisitante_id and exame.clinica_requisitante_id != clinic.id:
-                    return _mcp_err(req_id, -32003, 'A clinica nao corresponde ao exame informado.')
-                _integration_reconcile_exam_documents(exame.animal, [exame])
-                invite = _create_external_onboarding_invite('clinic', user, clinic=clinic, tutor=getattr(exame, 'tutor', None), animal=getattr(exame, 'animal', None), exam=getattr(exame, 'exame_solicitado', None), exam_image=exame, message='Primeiro acesso gratuito da clinica requisitante.')
+                else:
+                    invite = portal_svc.convite_clinica_vigente(clinic) or _create_external_onboarding_invite('clinic', user, clinic=clinic, message=f'Acesso ao Portal de Resultados para {clinic.nome}.')
+                if tool_args.get('telefone') and not clinic.telefone:
+                    clinic.telefone = str(tool_args.get('telefone')).strip()[:30]
+                    db.session.add(clinic)
             else:
                 tutor = db.session.get(User, int(tool_args.get('tutor_id'))) if tool_args.get('tutor_id') else None
                 animal = db.session.get(Animal, int(tool_args.get('animal_id') or 0))
@@ -3762,6 +3783,16 @@ def mcp_server():
                 invite = _create_external_onboarding_invite('tutor', user, clinic=animal.clinica, tutor=tutor, animal=animal, exam=getattr(exame, 'exame_solicitado', None), exam_image=exame, message='Acesso restrito a ficha do proprio animal.')
             db.session.commit()
             convite = {'token': invite.token if invite else None, **_invite_payload(invite)}
+            if tool_name.endswith('clinica') and invite is not None:
+                # Link do portal da clínica + botão do WhatsApp com a mensagem pronta.
+                acesso_url = portal_svc.url_acesso_clinica(invite)
+                if acesso_url:
+                    mensagem = portal_svc.mensagem_convite_clinica(clinic, acesso_url, getattr(user, 'name', None))
+                    convite.update({
+                        'acesso_url': acesso_url,
+                        'mensagem_whatsapp': mensagem,
+                        'whatsapp_url': portal_svc.whatsapp_url(clinic.telefone, mensagem),
+                    })
             return _mcp_ok(req_id, _mcp_json_content({'convite': convite}))
 
         if tool_name == 'abrir_importador_laudo_volante':

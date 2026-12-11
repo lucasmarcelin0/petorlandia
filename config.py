@@ -250,6 +250,9 @@ class Config:
     # aparece e o fluxo fica desligado — nada quebra no ambiente local.
     GOOGLE_OAUTH_CLIENT_ID = _env_optional("GOOGLE_OAUTH_CLIENT_ID")
     GOOGLE_OAUTH_CLIENT_SECRET = _env_optional("GOOGLE_OAUTH_CLIENT_SECRET")
+    # Laudos no Google Drive do laudante: liga o botão "Conectar Google Drive"
+    # depois de ativar a API do Drive e o escopo drive.file no projeto do Google.
+    GOOGLE_DRIVE_ENABLED = _env_optional("GOOGLE_DRIVE_ENABLED")
 
     VETERINARIAN_TRIAL_DAYS = int(os.environ.get("VETERINARIAN_TRIAL_DAYS", "30"))
     VETERINARIAN_MEMBERSHIP_PRICE = float(
