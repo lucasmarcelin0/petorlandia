@@ -1259,6 +1259,7 @@ def test_laudante_conecta_drive_e_laudo_vai_para_a_pasta(app, monkeypatch):
         conexao = GoogleDriveConexao.query.filter_by(user_id=ids['laudante_id']).one()
         assert conexao.ativo and conexao.google_email == 'robson-drive@gmail.com'
         assert conexao.refresh_token and 'refresh-secreto' not in conexao.refresh_token
+        assert conexao.pasta_raiz_id  # a pasta raiz já nasce ao conectar
     assert 'Conectado' in laudante.get('/resultados/google-drive').get_data(as_text=True)
 
     resposta = laudante.post(
@@ -1268,7 +1269,8 @@ def test_laudante_conecta_drive_e_laudo_vai_para_a_pasta(app, monkeypatch):
     )
     assert resposta.status_code == 302
     nomes_pastas = [c[3] for c in google.chamadas if c[0] == 'POST' and c[1] == 'https://www.googleapis.com/drive/v3/files']
-    assert len(nomes_pastas) == 2  # pasta raiz + pasta do exame
+    assert len(nomes_pastas) == 2  # pasta raiz (criada ao conectar) + pasta do exame
+    assert 'Laudos' in nomes_pastas[0]
     assert len(google.envios()) == 3  # 2 imagens + PDF
     with app.app_context():
         registro = ExameImagemDrive.query.filter_by(exame_imagem_id=ids['exame_id']).one()
@@ -1313,6 +1315,8 @@ def test_falha_no_drive_nao_impede_o_laudo(app, monkeypatch):
     ids = _seed(app)
     laudante = _as(app, ids['laudante_id'])
     _conectar_drive(app, laudante)
+    # O teste feito ao conectar já avisa que a API não está ativa.
+    assert 'API do Google Drive' in laudante.get('/resultados/google-drive').get_data(as_text=True)
 
     resposta = laudante.post(
         f"/exames-imagem/{ids['exame_id']}/imagens",
