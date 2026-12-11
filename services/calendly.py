@@ -19,7 +19,7 @@ import re
 import secrets
 import time
 import unicodedata
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import requests
 from sqlalchemy import func
@@ -42,7 +42,7 @@ class CalendlyErro(ValueError):
 # API do Calendly (só durante conectar/desconectar)
 # ---------------------------------------------------------------------------
 
-def _api(metodo: str, url: str, token: str, json: dict | None = None) -> dict:
+def _api(metodo: str, url: str, token: str, json: dict | None = None, params: dict | None = None) -> dict:
     if not url.startswith(API_BASE + '/'):
         raise CalendlyErro('Endereço do Calendly inválido.')
     try:
@@ -50,6 +50,7 @@ def _api(metodo: str, url: str, token: str, json: dict | None = None) -> dict:
             metodo,
             url,
             json=json,
+            params=params,
             headers={'Authorization': f'Bearer {token}', 'Content-Type': 'application/json'},
             timeout=15,
         )
@@ -156,6 +157,75 @@ def desconectar(integracao: CalendlyIntegracao, token_pessoal: str | None = None
     _desativar(integracao)
     db.session.commit()
     return removido_no_calendly
+
+
+MAX_IMPORTACAO = 300
+DIAS_IMPORTACAO = 180
+
+
+def _pagina_seguinte(resposta: dict) -> str | None:
+    proxima = ((resposta.get('pagination') or {}).get('next_page') or '').strip()
+    return proxima if proxima.startswith(API_BASE + '/') else None
+
+
+def importar_marcados(integracao: CalendlyIntegracao, token_pessoal: str, *, agora: datetime | None = None) -> dict:
+    """Lança na agenda os horários futuros que já estavam marcados no Calendly.
+
+    O webhook só avisa agendamentos novos. Aqui o token (usado e descartado)
+    lista os eventos ativos dos próximos meses e cada convidado passa pelo
+    mesmo caminho do webhook: quem já entrou na agenda não é duplicado.
+    """
+    token_pessoal = (token_pessoal or '').strip()
+    if len(token_pessoal) < 20:
+        raise CalendlyErro('Cole o token pessoal do Calendly para importar os horários já marcados.')
+    conta = (_api('GET', f'{API_BASE}/users/me', token_pessoal).get('resource') or {})
+    if not conta.get('uri') or (integracao.calendly_user_uri and conta['uri'] != integracao.calendly_user_uri):
+        raise CalendlyErro('Este token é de outra conta do Calendly. Use o token da conta conectada.')
+
+    agora = (agora or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    ate = agora + timedelta(days=DIAS_IMPORTACAO)
+    url = f'{API_BASE}/scheduled_events'
+    params = {
+        'user': conta['uri'],
+        'status': 'active',
+        'min_start_time': agora.strftime('%Y-%m-%dT%H:%M:%S.000000Z'),
+        'max_start_time': ate.strftime('%Y-%m-%dT%H:%M:%S.000000Z'),
+        'sort': 'start_time:asc',
+        'count': 100,
+    }
+    eventos = []
+    while url and len(eventos) < MAX_IMPORTACAO:
+        resposta = _api('GET', url, token_pessoal, params=params)
+        eventos.extend(resposta.get('collection') or [])
+        url, params = _pagina_seguinte(resposta), None
+
+    resultado = {'eventos': 0, 'importados': 0, 'ja_existiam': 0, 'falhas': 0}
+    for evento in eventos[:MAX_IMPORTACAO]:
+        evento_uri = (evento.get('uri') or '').strip()
+        if not evento_uri.startswith(API_BASE + '/scheduled_events/'):
+            continue
+        resultado['eventos'] += 1
+        url, params = f'{evento_uri}/invitees', {'status': 'active', 'count': 100}
+        while url:
+            resposta = _api('GET', url, token_pessoal, params=params)
+            for convidado in resposta.get('collection') or []:
+                corpo = {'event': 'invitee.created', 'payload': dict(convidado, scheduled_event=evento)}
+                try:
+                    acao = processar_evento(integracao, corpo, avisar=False).get('acao')
+                except Exception:  # noqa: BLE001 - um convidado com problema não para a importação
+                    db.session.rollback()
+                    resultado['falhas'] += 1
+                    continue
+                if acao in ('criado', 'remarcado'):
+                    resultado['importados'] += 1
+                elif acao == 'ja_registrado':
+                    resultado['ja_existiam'] += 1
+            url, params = _pagina_seguinte(resposta), None
+
+    if resultado['importados']:
+        _avisar(integracao, f'Calendly: {resultado["importados"]} horário(s) já marcado(s) entraram na sua agenda.')
+        db.session.commit()
+    return resultado
 
 
 # ---------------------------------------------------------------------------
@@ -290,7 +360,7 @@ def _quando(horario: datetime) -> str:
     return horario.astimezone(BR_TZ).strftime('%d/%m às %H:%M')
 
 
-def processar_evento(integracao: CalendlyIntegracao, corpo: dict) -> dict:
+def processar_evento(integracao: CalendlyIntegracao, corpo: dict, *, avisar: bool = True) -> dict:
     """Aplica um aviso do Calendly na agenda. Idempotente por convidado."""
     evento = corpo.get('event')
     payload = corpo.get('payload') or {}
@@ -345,8 +415,9 @@ def processar_evento(integracao: CalendlyIntegracao, corpo: dict) -> dict:
             integracao_id=integracao.id, invitee_uri=invitee_uri,
             evento_uri=dados['evento_uri'], appointment_id=appointment.id, status='ativo',
         ))
-        _avisar(integracao, f'Calendly: horário de {appointment.animal.name if appointment.animal else "paciente"} '
-                            f'remarcado de {_quando(de)} para {_quando(dados["horario"])}.')
+        if avisar:
+            _avisar(integracao, f'Calendly: horário de {appointment.animal.name if appointment.animal else "paciente"} '
+                                f'remarcado de {_quando(de)} para {_quando(dados["horario"])}.')
         db.session.commit()
         return {'acao': 'remarcado', 'appointment_id': appointment.id}
 
@@ -379,8 +450,9 @@ def processar_evento(integracao: CalendlyIntegracao, corpo: dict) -> dict:
         integracao_id=integracao.id, invitee_uri=invitee_uri,
         evento_uri=dados['evento_uri'], appointment_id=appointment.id, status='ativo',
     ))
-    _avisar(integracao, f'Calendly: {tutor.name} agendou {dados["evento_nome"] or "um horário"} '
-                        f'para {animal.name} em {_quando(dados["horario"])}.')
+    if avisar:
+        _avisar(integracao, f'Calendly: {tutor.name} agendou {dados["evento_nome"] or "um horário"} '
+                            f'para {animal.name} em {_quando(dados["horario"])}.')
     integracao.ultimo_erro = None
     db.session.commit()
     return {'acao': 'criado', 'appointment_id': appointment.id}
@@ -427,7 +499,8 @@ def resumo_status(veterinario, url_pagina: str) -> dict:
         'agendamentos_recentes': agendamentos,
         'url_conexao': url_pagina,
         'orientacao': (
-            'Calendly conectado: novos horários entram sozinhos na agenda. '
+            'Calendly conectado: novos horários entram sozinhos na agenda. Horários marcados antes da conexão '
+            'entram pelo botão "Importar horários já marcados" em url_conexao. '
             + ('Há um erro no último aviso; veja ultimo_erro. ' if integracao.ultimo_erro else '')
             + 'Para desconectar ou trocar de conta, abra url_conexao.'
         ),
