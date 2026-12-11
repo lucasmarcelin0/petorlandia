@@ -1,0 +1,95 @@
+{% extends "layout.html" %}
+
+{% block page_title %}Montar laudo em PDF — Protocolo {{ exame.id }}{% endblock %}
+{% block head %}<meta name="robots" content="noindex,nofollow">{% endblock %}
+
+{% block main %}
+{% include 'resultados/_estilo.html' %}
+<div class="resultados-page py-4" style="max-width: 680px;">
+  <a class="btn btn-outline-secondary btn-sm mb-3" href="{{ url_for('portal_resultado_logado', exame_id=exame.id) }}">
+    <i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Voltar ao resultado
+  </a>
+  <section class="resultados-card">
+    <span class="resultados-kicker">Protocolo {{ exame.id }}</span>
+    <h1 class="h4 mt-1">Montar o laudo em PDF com as imagens</h1>
+    <p class="text-muted mb-2">
+      {{ exame.tipo_exame }} · {{ exame.animal.name if exame.animal else 'Paciente' }}
+      {% if exame.clinica_requisitante %} · {{ exame.clinica_requisitante.nome }}{% endif %}
+    </p>
+    <p class="small">
+      O PetOrlândia monta o PDF no modelo da sua clínica: cabeçalho com logotipo, dados do paciente,
+      achados, impressão diagnóstica, assinatura e as imagens em páginas de 6. Não precisa passar pelo Word.
+    </p>
+    {% if exame.arquivo_pdf_url %}
+    <div class="alert alert-info small">
+      Já existe um PDF ({{ exame.arquivo_pdf_filename or 'laudo.pdf' }}). Montar de novo substitui o arquivo exibido no portal.
+    </div>
+    {% endif %}
+    <form method="post" enctype="multipart/form-data" id="form-montar-laudo">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <div class="mb-3">
+        <label class="form-label fw-semibold" for="imagens">Imagens do exame</label>
+        <input class="form-control form-control-lg" type="file" id="imagens" name="imagens" accept="image/*,.heic,.heif" multiple>
+        <div class="form-text">Selecione todas de uma vez (até {{ max_imagens }}), na ordem em que devem aparecer.</div>
+      </div>
+      <div class="mb-3">
+        <label class="form-label fw-semibold" for="links">Ou links do Google Drive</label>
+        <textarea class="form-control" id="links" name="links" rows="3" placeholder="Um link por linha"></textarea>
+        <div class="form-text">Os arquivos precisam estar compartilhados como "Qualquer pessoa com o link pode ver".</div>
+      </div>
+      <button class="btn btn-primary btn-lg w-100" type="submit" id="botao-montar">
+        <i class="fa-solid fa-file-pdf" aria-hidden="true"></i> Montar PDF do laudo
+      </button>
+      <p class="small text-muted mt-2 mb-0" id="status-montar" aria-live="polite"></p>
+    </form>
+  </section>
+</div>
+<script>
+  // Reduz as fotos no próprio aparelho antes de enviar: envio rápido mesmo no 4G
+  // e sem estourar o tempo do servidor. O que o navegador não abrir (ex.: HEIC
+  // fora do Safari) segue original e o servidor converte.
+  (function () {
+    var form = document.getElementById('form-montar-laudo');
+    var status = document.getElementById('status-montar');
+    var botao = document.getElementById('botao-montar');
+    function reduzir(arquivo) {
+      return new Promise(function (resolve) {
+        if (!/^image\/(jpeg|png|webp)$/i.test(arquivo.type)) { resolve(arquivo); return; }
+        var url = URL.createObjectURL(arquivo);
+        var img = new Image();
+        img.onload = function () {
+          var lado = 1600, escala = Math.min(1, lado / Math.max(img.width, img.height));
+          var canvas = document.createElement('canvas');
+          canvas.width = Math.round(img.width * escala); canvas.height = Math.round(img.height * escala);
+          canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+          URL.revokeObjectURL(url);
+          canvas.toBlob(function (blob) { resolve(blob ? new File([blob], arquivo.name.replace(/\.\w+$/, '') + '.jpg', { type: 'image/jpeg' }) : arquivo); }, 'image/jpeg', 0.85);
+        };
+        img.onerror = function () { URL.revokeObjectURL(url); resolve(arquivo); };
+        img.src = url;
+      });
+    }
+    form.addEventListener('submit', function (evento) {
+      if (!window.fetch || !window.FormData) { return; }
+      evento.preventDefault();
+      botao.disabled = true;
+      var arquivos = Array.prototype.slice.call(document.getElementById('imagens').files || []);
+      status.textContent = arquivos.length ? 'Preparando ' + arquivos.length + ' imagem(ns)…' : 'Montando o PDF…';
+      Promise.all(arquivos.map(reduzir)).then(function (prontos) {
+        var dados = new FormData();
+        dados.append('csrf_token', form.querySelector('[name=csrf_token]').value);
+        dados.append('links', document.getElementById('links').value);
+        prontos.forEach(function (arquivo) { dados.append('imagens', arquivo, arquivo.name); });
+        status.textContent = 'Enviando e montando o PDF…';
+        return fetch(form.action || window.location.href, { method: 'POST', body: dados, credentials: 'same-origin' });
+      }).then(function (resposta) {
+        if (resposta.redirected) { window.location.href = resposta.url; return; }
+        return resposta.text().then(function (html) { document.open(); document.write(html); document.close(); });
+      }).catch(function () {
+        botao.disabled = false;
+        status.textContent = 'Não foi possível enviar agora. Confira a conexão e tente de novo.';
+      });
+    });
+  })();
+</script>
+{% endblock %}

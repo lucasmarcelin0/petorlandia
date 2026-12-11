@@ -68,6 +68,7 @@ from app import (  # noqa: E402
     _integration_parse_time_arg,
     _integration_reconcile_exam_documents,
     _integration_release_exame_imagem,
+    _integration_montar_laudo_pdf,
     _integration_registrar_laudo_imagem,
     _integration_listar_laudos_imagem,
     _integration_resolve_breed,
@@ -281,8 +282,14 @@ MCP_TOOL_DESCRIPTOR_DEFAULTS = {
     'registrar_laudo_imagem': {
         'title': 'Registrar laudo de ultrassom/raio-X no Portal de Resultados',
         'scopes': ['exams:write'],
-        'annotations': _mcp_annotations(False, idempotent=False),
+        'annotations': _mcp_annotations(False, open_world=True, idempotent=False),
         'outputSchema': _mcp_object_output_schema('Laudo registrado, link, protocolo e codigo do Portal de Resultados.'),
+    },
+    'montar_laudo_pdf_exame_imagem': {
+        'title': 'Montar PDF do laudo de imagem com as imagens',
+        'scopes': ['exams:write'],
+        'annotations': _mcp_annotations(False, open_world=True, idempotent=True),
+        'outputSchema': _mcp_object_output_schema('PDF do laudo montado no modelo da clinica, com as imagens do exame.'),
     },
     'listar_laudos_imagem': {
         'title': 'Listar laudos de imagem emitidos',
@@ -2409,8 +2416,11 @@ def mcp_server():
                     'fielmente o laudo enviado (PDF, foto ou texto) em laudo_texto e a conclusao em '
                     'impressao_diagnostica; nunca invente medidas, achados ou conclusoes. O retorno traz '
                     'portal_resultado.url, protocolo, codigo_acesso e mensagem_whatsapp para repassar a clinica, '
-                    'e portal_resultado.envio_pdf_url para o laudante anexar o PDF original assinado (o arquivo '
-                    'anexado no chat nao chega ao servidor no Claude). Se a clinica ainda nao acessa o portal, '
+                    'O PetOrlandia monta o PDF do laudo no modelo da clinica do laudante (logotipo, dados do '
+                    'paciente, achados, impressao diagnostica, assinatura). Para incluir as imagens do exame, passe '
+                    'em imagens os links do Google Drive (pasta compartilhada como "qualquer pessoa com o link") '
+                    'encontrados com o conector do Drive; o arquivo anexado no chat do Claude nao chega ao servidor, '
+                    'entao sem Drive entregue portal_resultado.envio_imagens_url. Se a clinica ainda nao acessa o portal, '
                     'acesso_inicial_clinica.url traz o link para ela ativar a conta (ja incluido na mensagem_whatsapp). '
                     'Peca confirmacao antes de gravar.'
                 ),
@@ -2439,9 +2449,41 @@ def mcp_server():
                         'profissional_crmv': {'type': 'string'},
                         'liberar_para_clinica': {'type': 'boolean', 'description': 'Padrao true: publica para a clinica solicitante.'},
                         'liberar_para_tutor': {'type': 'boolean', 'description': 'Padrao false.'},
+                        'imagens': {
+                            'type': 'array',
+                            'items': {'type': 'string'},
+                            'description': (
+                                'Opcional: links (ou IDs) do Google Drive das imagens do exame, na ordem do laudo, '
+                                'ate 30. Os arquivos precisam estar compartilhados como "qualquer pessoa com o link".'
+                            ),
+                        },
                         'confirmar_gravacao': {'type': 'string'},
                     },
                     'required': ['tipo_exame', 'data_exame', 'nome_clinica', 'nome_animal', 'confirmar_gravacao'],
+                },
+            },
+            {
+                'name': 'montar_laudo_pdf_exame_imagem',
+                'description': (
+                    'Monta (ou refaz) o PDF de um laudo de imagem ja registrado, no modelo da clinica do laudante, '
+                    'incluindo as imagens do exame em paginas de 6. Use quando o laudante pedir para colocar as '
+                    'imagens no laudo: encontre as imagens na pasta do Google Drive dele com o conector do Drive e '
+                    'passe os links em imagens (arquivos compartilhados como "qualquer pessoa com o link"). Sem '
+                    'imagens, monta o PDF so com o texto. Substitui o PDF atual do exame e mantem a liberacao. '
+                    'Peca confirmacao antes de gravar.'
+                ),
+                'inputSchema': {
+                    'type': 'object',
+                    'properties': {
+                        'exame_id': {'type': 'integer', 'description': 'Protocolo do exame (listar_laudos_imagem).'},
+                        'imagens': {
+                            'type': 'array',
+                            'items': {'type': 'string'},
+                            'description': 'Links (ou IDs) do Google Drive ou URLs HTTPS das imagens, na ordem, ate 30.',
+                        },
+                        'confirmar_gravacao': {'type': 'string'},
+                    },
+                    'required': ['exame_id', 'confirmar_gravacao'],
                 },
             },
             {
@@ -3473,16 +3515,18 @@ def mcp_server():
             except ValueError as exc:
                 if file_ref:
                     return _mcp_err(req_id, -32602, str(exc))
-                from services.portal_resultados import url_envio_pdf
+                from services.portal_resultados import url_envio_imagens, url_envio_pdf
 
                 envio_url = url_envio_pdf(exame)
                 pending = {
                     'pdf_anexado': False,
                     'exame_id': exame.id,
                     'envio_pdf_url': envio_url,
+                    'envio_imagens_url': url_envio_imagens(exame),
                     'orientacao': (
-                        'O arquivo anexado ao chat nao foi transferido ao PetOrlandia. Entregue envio_pdf_url ao '
-                        'laudante para enviar o PDF original pelo navegador (celular ou computador).'
+                        'O arquivo anexado ao chat nao foi transferido ao PetOrlandia. Para montar o PDF com as '
+                        'imagens, use montar_laudo_pdf_exame_imagem com os links do Google Drive, ou entregue '
+                        'envio_imagens_url (imagens) ou envio_pdf_url (PDF pronto) para o laudante enviar pelo navegador.'
                     ),
                 }
                 response = _mcp_json_content(pending)
@@ -3501,6 +3545,25 @@ def mcp_server():
                 return _mcp_err(req_id, -32003, 'This MCP tool is restricted to veterinarian accounts.')
             try:
                 result = _integration_registrar_laudo_imagem(user, tool_args)
+            except PermissionError as exc:
+                db.session.rollback()
+                return _mcp_err(req_id, -32003, str(exc))
+            except ValueError as exc:
+                db.session.rollback()
+                return _mcp_err(req_id, -32602, str(exc))
+            response = _mcp_json_content(result)
+            response['structuredContent'] = result
+            return _mcp_ok(req_id, response)
+
+        if tool_name == 'montar_laudo_pdf_exame_imagem':
+            scope_error = _mcp_require_scopes(req_id, token_scope_set, 'exams:write')
+            if scope_error:
+                return scope_error
+            confirmation_error = _mcp_require_confirmation(req_id, tool_args)
+            if confirmation_error:
+                return confirmation_error
+            try:
+                result = _integration_montar_laudo_pdf(user, tool_args)
             except PermissionError as exc:
                 db.session.rollback()
                 return _mcp_err(req_id, -32003, str(exc))
