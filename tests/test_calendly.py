@@ -50,8 +50,9 @@ def _seed(app):
 
 
 class _Resposta:
-    def __init__(self, status_code, corpo=None):
+    def __init__(self, status_code, corpo=None, headers=None):
         self.status_code = status_code
+        self.headers = headers or {}
         self._corpo = corpo
         self.content = json.dumps(corpo).encode() if corpo is not None else b''
 
@@ -424,3 +425,108 @@ def test_importar_depois_nao_duplica_e_exige_a_mesma_conta(app, monkeypatch):
     outra = client.post('/agenda/calendly', data={'acao': 'importar', 'token': TOKEN_PESSOAL})
     assert outra.status_code == 400
     assert 'outra conta do Calendly' in outra.get_data(as_text=True)
+
+
+
+def _com_limite(monkeypatch, eventos, *, limitar):
+    """Calendly simulado que responde 429 nas consultas de convidados escolhidas."""
+    import services.calendly as calendly
+
+    chamadas = _api_falsa(monkeypatch, eventos=eventos)
+    original = calendly.requests.request
+    vezes = {'n': 0}
+
+    def request(metodo, url, json=None, headers=None, timeout=None, params=None):
+        if url.endswith('/invitees') and limitar(vezes['n']):
+            vezes['n'] += 1
+            chamadas.append({'metodo': metodo, 'url': url, 'limite': True})
+            return _Resposta(429, {'message': 'Too many requests'}, headers={'X-RateLimit-Reset': '7'})
+        if url.endswith('/invitees'):
+            vezes['n'] += 1
+        return original(metodo, url, json=json, headers=headers, timeout=timeout, params=params)
+
+    monkeypatch.setattr(calendly.requests, 'request', request)
+    return chamadas
+
+
+def test_limite_do_calendly_na_pagina_guarda_o_que_entrou_e_retoma_sem_repetir(app, monkeypatch):
+    ids = _seed(app)
+    eventos = dict([
+        _evento_marcado('L1', '2026-12-20T13:00:00Z', [('Ana', 'Thor')]),
+        _evento_marcado('L2', '2026-12-21T13:00:00Z', [('Bia', 'Mel')]),
+    ])
+    # Ao conectar, a segunda consulta de convidados bate no limite.
+    _com_limite(monkeypatch, eventos, limitar=lambda n: n == 1)
+    client = _as(app, ids['vet_user_id'])
+    pagina = client.post('/agenda/calendly', data={'acao': 'conectar', 'token': TOKEN_PESSOAL},
+                         follow_redirects=True).get_data(as_text=True)
+    assert '1 horário(s) já marcado(s) entraram na agenda' in pagina
+    assert 'limitou as consultas' in pagina and 'HTTP 429' not in pagina
+    with app.app_context():
+        assert [a.animal.name for a in Appointment.query.all()] == ['Thor']
+
+    # Depois do limite: o evento já importado nem é consultado de novo.
+    chamadas = _com_limite(monkeypatch, eventos, limitar=lambda n: False)
+    pagina = client.post('/agenda/calendly', data={'acao': 'importar', 'token': TOKEN_PESSOAL},
+                         follow_redirects=True).get_data(as_text=True)
+    assert '1 horário(s) já marcado(s) entraram na agenda; 1 já estavam na agenda.' in pagina
+    consultados = [c['url'] for c in chamadas if c['url'].endswith('/invitees')]
+    assert consultados == ['https://api.calendly.com/scheduled_events/L2/invitees']
+    with app.app_context():
+        assert sorted(a.animal.name for a in Appointment.query.all()) == ['Mel', 'Thor']
+
+
+def test_importacao_em_segundo_plano_espera_o_limite_e_avisa(app, monkeypatch):
+    import services.calendly as calendly
+
+    ids = _seed(app)
+    token, _signing_key, _ = _conectar(app, ids, monkeypatch)
+    eventos = dict([_evento_marcado('B1', '2026-12-20T13:00:00Z', [('Ana', 'Thor')])])
+    _com_limite(monkeypatch, eventos, limitar=lambda n: n == 0)
+    esperas = []
+    monkeypatch.setattr(calendly, '_dormir', esperas.append)
+
+    with app.app_context():
+        integracao_id = CalendlyIntegracao.query.filter_by(webhook_token=token).one().id
+    calendly._IMPORTANDO.add(integracao_id)
+    calendly._executar_importacao(app, integracao_id, TOKEN_PESSOAL)
+
+    assert esperas == [7.0]
+    assert integracao_id not in calendly._IMPORTANDO
+    with app.app_context():
+        assert [a.animal.name for a in Appointment.query.all()] == ['Thor']
+        aviso = Notification.query.filter_by(user_id=ids['vet_user_id']).order_by(Notification.id.desc()).first()
+        assert '1 horário(s) já marcado(s) entraram na agenda' in aviso.message
+
+
+def test_importacao_em_andamento_nao_comeca_outra(app, monkeypatch):
+    import services.calendly as calendly
+
+    ids = _seed(app)
+    token, _signing_key, chamadas = _conectar(app, ids, monkeypatch)
+    with app.app_context():
+        integracao_id = CalendlyIntegracao.query.filter_by(webhook_token=token).one().id
+    antes = len(chamadas)
+    calendly._IMPORTANDO.add(integracao_id)
+    try:
+        pagina = _as(app, ids['vet_user_id']).post(
+            '/agenda/calendly', data={'acao': 'importar', 'token': TOKEN_PESSOAL}, follow_redirects=True,
+        ).get_data(as_text=True)
+    finally:
+        calendly._IMPORTANDO.discard(integracao_id)
+    assert 'Já existe uma importação em andamento' in pagina
+    assert len(chamadas) == antes
+
+
+def test_limite_ao_conectar_explica_sem_codigo_http(app, monkeypatch):
+    import services.calendly as calendly
+
+    ids = _seed(app)
+    monkeypatch.setattr(
+        calendly.requests, 'request',
+        lambda *a, **k: _Resposta(429, {'message': 'Too many'}, headers={'Retry-After': '60'}),
+    )
+    response = _as(app, ids['vet_user_id']).post('/agenda/calendly', data={'acao': 'conectar', 'token': TOKEN_PESSOAL})
+    assert response.status_code == 400
+    texto = response.get_data(as_text=True)
+    assert 'limitou as consultas' in texto and 'HTTP 429' not in texto
