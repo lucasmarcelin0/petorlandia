@@ -54,7 +54,8 @@
         <h2 class="h6 mb-1"><i class="fa-solid fa-clock-rotate-left me-1" aria-hidden="true"></i>Importar horários já marcados</h2>
         <p class="small text-muted mb-2">
           O Calendly só avisa os agendamentos feitos depois da conexão. Para trazer os horários futuros que já
-          estavam marcados (próximos 6 meses), cole o token pessoal de novo. Quem já está na agenda não é duplicado.
+          estavam marcados (próximos 6 meses), cole o token pessoal de novo. A importação continua mesmo se você
+          sair da página, e você recebe uma notificação com o total. Quem já está na agenda não é duplicado.
         </p>
         <form method="post" class="d-flex flex-column flex-sm-row gap-2">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

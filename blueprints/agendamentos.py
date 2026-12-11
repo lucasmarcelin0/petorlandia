@@ -2913,13 +2913,13 @@ def calendly_integracao():
                 nova = calendly.conectar(current_user, veterinario, token, _calendly_url_webhook)
                 flash('Calendly conectado. Os próximos agendamentos entram sozinhos na sua agenda.', 'success')
                 try:
-                    _calendly_flash_importacao(calendly.importar_marcados(nova, token))
+                    _calendly_flash_importacao(calendly.agendar_importacao(nova, token))
                 except calendly.CalendlyErro as exc:
                     db.session.rollback()
                     flash(f'Não consegui trazer os horários já marcados agora ({exc}). '
                           'Use "Importar horários já marcados".', 'warning')
             elif acao == 'importar' and integracao is not None:
-                _calendly_flash_importacao(calendly.importar_marcados(integracao, token))
+                _calendly_flash_importacao(calendly.agendar_importacao(integracao, token))
             elif acao == 'desconectar' and integracao is not None:
                 no_calendly = calendly.desconectar(integracao, token)
                 flash(
@@ -2992,15 +2992,19 @@ def calendly_webhook(token):
 
 
 def _calendly_flash_importacao(resultado):
-    importados = resultado.get('importados', 0)
-    partes = [f'{importados} horário(s) já marcado(s) entraram na agenda'] if importados else [
-        'Nenhum horário futuro novo para importar'
-    ]
-    if resultado.get('ja_existiam'):
-        partes.append(f"{resultado['ja_existiam']} já estavam na agenda")
-    if resultado.get('falhas'):
-        partes.append(f"{resultado['falhas']} não puderam ser lançados")
-    flash('; '.join(partes) + '.', 'warning' if resultado.get('falhas') else 'success')
+    from services.calendly import resumo_importacao
+
+    if resultado is None:
+        flash('Já existe uma importação em andamento. Você recebe uma notificação quando ela terminar.', 'info')
+    elif resultado.get('em_andamento'):
+        flash(
+            'Importando os horários já marcados no Calendly. Eles vão aparecendo na agenda e você recebe '
+            'uma notificação com o total quando terminar.',
+            'success',
+        )
+    else:
+        flash(resumo_importacao(resultado),
+              'warning' if resultado.get('falhas') or resultado.get('interrompido') else 'success')
 
 
 def _calendly_registrar_erro(integracao_id, mensagem):

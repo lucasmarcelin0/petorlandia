@@ -17,6 +17,7 @@ import hashlib
 import hmac
 import re
 import secrets
+import threading
 import time
 import unicodedata
 from datetime import datetime, timedelta, timezone
@@ -42,20 +43,54 @@ class CalendlyErro(ValueError):
 # API do Calendly (só durante conectar/desconectar)
 # ---------------------------------------------------------------------------
 
-def _api(metodo: str, url: str, token: str, json: dict | None = None, params: dict | None = None) -> dict:
+class CalendlyLimite(CalendlyErro):
+    """O Calendly limitou as consultas (HTTP 429)."""
+
+
+ESPERA_MAX_LIMITE_S = 65
+_dormir = time.sleep  # trocado nos testes
+
+
+def _espera_do_limite(resposta) -> float:
+    for cabecalho in ('Retry-After', 'X-RateLimit-Reset'):
+        valor = (resposta.headers or {}).get(cabecalho)
+        try:
+            segundos = float(valor)
+        except (TypeError, ValueError):
+            continue
+        if segundos >= 0:
+            return max(1.0, min(segundos, 3600.0))
+    return 15.0
+
+
+def _api(metodo: str, url: str, token: str, json: dict | None = None, params: dict | None = None,
+         *, paciencia: float = 0) -> dict:
+    """Chama a API. ``paciencia``: segundos que pode esperar quando o Calendly
+    limita as consultas (só em segundo plano; na página a resposta é imediata)."""
     if not url.startswith(API_BASE + '/'):
         raise CalendlyErro('Endereço do Calendly inválido.')
-    try:
-        resposta = requests.request(
-            metodo,
-            url,
-            json=json,
-            params=params,
-            headers={'Authorization': f'Bearer {token}', 'Content-Type': 'application/json'},
-            timeout=15,
-        )
-    except requests.RequestException as exc:
-        raise CalendlyErro('Não consegui falar com o Calendly agora. Tente de novo em instantes.') from exc
+    while True:
+        try:
+            resposta = requests.request(
+                metodo,
+                url,
+                json=json,
+                params=params,
+                headers={'Authorization': f'Bearer {token}', 'Content-Type': 'application/json'},
+                timeout=15,
+            )
+        except requests.RequestException as exc:
+            raise CalendlyErro('Não consegui falar com o Calendly agora. Tente de novo em instantes.') from exc
+        if resposta.status_code != 429:
+            break
+        espera = _espera_do_limite(resposta)
+        if espera > min(paciencia, ESPERA_MAX_LIMITE_S):
+            raise CalendlyLimite(
+                'O Calendly limitou as consultas por alguns minutos (muitas seguidas). '
+                'Aguarde um pouco e tente de novo: o que já entrou na agenda não se repete.'
+            )
+        paciencia -= espera
+        _dormir(espera)
     if resposta.status_code == 401:
         raise CalendlyErro('O Calendly não aceitou o token. Gere um token pessoal novo e cole aqui.')
     if resposta.status_code == 403:
@@ -168,17 +203,28 @@ def _pagina_seguinte(resposta: dict) -> str | None:
     return proxima if proxima.startswith(API_BASE + '/') else None
 
 
-def importar_marcados(integracao: CalendlyIntegracao, token_pessoal: str, *, agora: datetime | None = None) -> dict:
+PACIENCIA_IMPORTACAO_S = 15 * 60
+
+
+def importar_marcados(integracao: CalendlyIntegracao, token_pessoal: str, *, agora: datetime | None = None,
+                      paciencia: float = 0) -> dict:
     """Lança na agenda os horários futuros que já estavam marcados no Calendly.
 
     O webhook só avisa agendamentos novos. Aqui o token (usado e descartado)
     lista os eventos ativos dos próximos meses e cada convidado passa pelo
-    mesmo caminho do webhook: quem já entrou na agenda não é duplicado.
+    mesmo caminho do webhook: quem já entrou na agenda não é duplicado, e o
+    evento que já tem agendamento nem é consultado de novo. Se o Calendly
+    limitar as consultas, para e devolve o que já entrou (``interrompido``).
     """
     token_pessoal = (token_pessoal or '').strip()
     if len(token_pessoal) < 20:
         raise CalendlyErro('Cole o token pessoal do Calendly para importar os horários já marcados.')
-    conta = (_api('GET', f'{API_BASE}/users/me', token_pessoal).get('resource') or {})
+    prazo = time.monotonic() + max(paciencia, 0)
+
+    def _restante():
+        return max(prazo - time.monotonic(), 0)
+
+    conta = (_api('GET', f'{API_BASE}/users/me', token_pessoal, paciencia=_restante()).get('resource') or {})
     if not conta.get('uri') or (integracao.calendly_user_uri and conta['uri'] != integracao.calendly_user_uri):
         raise CalendlyErro('Este token é de outra conta do Calendly. Use o token da conta conectada.')
 
@@ -195,19 +241,37 @@ def importar_marcados(integracao: CalendlyIntegracao, token_pessoal: str, *, ago
     }
     eventos = []
     while url and len(eventos) < MAX_IMPORTACAO:
-        resposta = _api('GET', url, token_pessoal, params=params)
+        resposta = _api('GET', url, token_pessoal, params=params, paciencia=_restante())
         eventos.extend(resposta.get('collection') or [])
         url, params = _pagina_seguinte(resposta), None
 
-    resultado = {'eventos': 0, 'importados': 0, 'ja_existiam': 0, 'falhas': 0}
+    ja_importados = dict(
+        db.session.query(CalendlyAgendamento.evento_uri, func.count(CalendlyAgendamento.id))
+        .filter(
+            CalendlyAgendamento.integracao_id == integracao.id,
+            CalendlyAgendamento.evento_uri.isnot(None),
+            CalendlyAgendamento.status.in_(('ativo', 'remarcando')),
+        )
+        .group_by(CalendlyAgendamento.evento_uri)
+        .all()
+    )
+    resultado = {'eventos': 0, 'importados': 0, 'ja_existiam': 0, 'falhas': 0, 'interrompido': False}
     for evento in eventos[:MAX_IMPORTACAO]:
         evento_uri = (evento.get('uri') or '').strip()
         if not evento_uri.startswith(API_BASE + '/scheduled_events/'):
             continue
         resultado['eventos'] += 1
+        if evento_uri in ja_importados:
+            # Já está na agenda: nem consulta o Calendly de novo (poupa o limite).
+            resultado['ja_existiam'] += ja_importados[evento_uri]
+            continue
         url, params = f'{evento_uri}/invitees', {'status': 'active', 'count': 100}
         while url:
-            resposta = _api('GET', url, token_pessoal, params=params)
+            try:
+                resposta = _api('GET', url, token_pessoal, params=params, paciencia=_restante())
+            except CalendlyLimite:
+                resultado['interrompido'] = True
+                return resultado
             for convidado in resposta.get('collection') or []:
                 corpo = {'event': 'invitee.created', 'payload': dict(convidado, scheduled_event=evento)}
                 try:
@@ -221,11 +285,80 @@ def importar_marcados(integracao: CalendlyIntegracao, token_pessoal: str, *, ago
                 elif acao == 'ja_registrado':
                     resultado['ja_existiam'] += 1
             url, params = _pagina_seguinte(resposta), None
-
-    if resultado['importados']:
-        _avisar(integracao, f'Calendly: {resultado["importados"]} horário(s) já marcado(s) entraram na sua agenda.')
-        db.session.commit()
     return resultado
+
+
+def resumo_importacao(resultado: dict) -> str:
+    importados = resultado.get('importados', 0)
+    partes = [f'{importados} horário(s) já marcado(s) entraram na agenda'] if importados else [
+        'Nenhum horário futuro novo para importar'
+    ]
+    if resultado.get('ja_existiam'):
+        partes.append(f"{resultado['ja_existiam']} já estavam na agenda")
+    if resultado.get('falhas'):
+        partes.append(f"{resultado['falhas']} não puderam ser lançados")
+    texto = '; '.join(partes) + '.'
+    if resultado.get('interrompido'):
+        texto += (' O Calendly limitou as consultas antes do fim: toque em "Importar horários" de novo '
+                  'daqui a alguns minutos para trazer o restante (nada se repete).')
+    return texto
+
+
+_IMPORTANDO: set[int] = set()
+_TRAVA_IMPORTACAO = threading.Lock()
+
+
+def _executar_importacao(app, integracao_id: int, token_pessoal: str) -> None:
+    with app.app_context():
+        try:
+            integracao = db.session.get(CalendlyIntegracao, integracao_id)
+            if integracao is None or not integracao.ativo:
+                return
+            try:
+                resultado = importar_marcados(integracao, token_pessoal, paciencia=PACIENCIA_IMPORTACAO_S)
+                mensagem = 'Calendly: ' + resumo_importacao(resultado)
+            except CalendlyErro as exc:
+                db.session.rollback()
+                mensagem = f'Calendly: a importação dos horários já marcados parou. {exc}'
+            _avisar(integracao, mensagem)
+            db.session.commit()
+        except Exception:  # noqa: BLE001
+            db.session.rollback()
+            app.logger.exception('Importação do Calendly falhou (integração %s)', integracao_id)
+        finally:
+            with _TRAVA_IMPORTACAO:
+                _IMPORTANDO.discard(integracao_id)
+            db.session.remove()
+
+
+def agendar_importacao(integracao: CalendlyIntegracao, token_pessoal: str) -> dict | None:
+    """Importa em segundo plano (a página responde na hora e o aviso chega
+    por notificação). Devolve ``None`` se já há importação em andamento."""
+    from flask import current_app
+
+    token_pessoal = (token_pessoal or '').strip()
+    if len(token_pessoal) < 20:
+        raise CalendlyErro('Cole o token pessoal do Calendly para importar os horários já marcados.')
+    with _TRAVA_IMPORTACAO:
+        if integracao.id in _IMPORTANDO:
+            return None
+        _IMPORTANDO.add(integracao.id)
+    app = current_app._get_current_object()
+    if app.config.get('TESTING') or app.config.get('CALENDLY_IMPORT_INLINE'):
+        try:
+            resultado = importar_marcados(integracao, token_pessoal)
+            if resultado.get('importados'):
+                _avisar(integracao, 'Calendly: ' + resumo_importacao(resultado))
+                db.session.commit()
+            return resultado
+        finally:
+            with _TRAVA_IMPORTACAO:
+                _IMPORTANDO.discard(integracao.id)
+    threading.Thread(
+        target=_executar_importacao, args=(app, integracao.id, token_pessoal),
+        name=f'calendly-importacao-{integracao.id}', daemon=True,
+    ).start()
+    return {'em_andamento': True}
 
 
 # ---------------------------------------------------------------------------
