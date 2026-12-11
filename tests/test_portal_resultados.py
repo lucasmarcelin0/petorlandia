@@ -886,3 +886,210 @@ def test_mcp_monta_pdf_com_links_do_drive(app, client, monkeypatch):
     with app.app_context():
         exame = db.session.get(ExameImagem, ids['exame_id'])
         assert exame.arquivo_pdf_url and exame.liberado_para_clinica is True
+
+
+# ---------------------------------------------------------------------------
+# Clínicas parceiras cadastradas antes do primeiro laudo, pacientes e WhatsApp
+# ---------------------------------------------------------------------------
+
+def _clinica_convidada_sem_exame(app, ids, *, telefone='3171306615', logotipo=None):
+    with app.app_context():
+        clinica = Clinica(nome='Centro Médico Veterinário Parceiro', telefone=telefone, logotipo=logotipo)
+        db.session.add(clinica)
+        db.session.flush()
+        convite = ExternalOnboardingInvite(
+            token=f'tok-parceira-{clinica.id}',
+            invite_type='clinic',
+            clinica_id=clinica.id,
+            created_by_id=ids['laudante_id'],
+            expires_at=utcnow() + timedelta(days=30),
+        )
+        db.session.add(convite)
+        db.session.commit()
+        return clinica.id, convite.token
+
+
+def test_clinica_convidada_aparece_para_o_laudante_antes_do_primeiro_laudo(app):
+    from services import portal_resultados as portal
+
+    ids = _seed(app)
+    clinica_id, _ = _clinica_convidada_sem_exame(app, ids)
+
+    with app.app_context():
+        laudante = db.session.get(User, ids['laudante_id'])
+        clinica = db.session.get(Clinica, clinica_id)
+        assert clinica_id in {item['clinica'].id for item in portal.clinicas_atendidas(laudante)}
+        assert clinica_id in {c.id for c in portal.clinicas_destino(laudante)}
+        assert portal.usuario_atende_clinica(laudante, clinica)
+        assert portal.pode_liberar_para(laudante, clinica)
+        # Quem não convidou nem emitiu laudo continua sem acesso.
+        outro = db.session.get(User, ids['membro_outra_id'])
+        assert not portal.usuario_atende_clinica(outro, clinica)
+
+    pagina = _as(app, ids['laudante_id']).get(f'/resultados/clinicas/{clinica_id}/convite')
+    assert pagina.status_code == 200
+    assert 'wa.me/553171306615' in pagina.get_data(as_text=True)
+
+
+def test_ativacao_aceita_celular_com_ou_sem_nono_digito(app, client):
+    from services import portal_resultados as portal
+
+    ids = _seed(app)
+    clinica_id, token = _clinica_convidada_sem_exame(app, ids, telefone='3171306615')
+
+    with app.app_context():
+        clinica = db.session.get(Clinica, clinica_id)
+        assert portal.contato_confere(clinica, telefone='(31) 97130-6615')
+        assert portal.contato_confere(clinica, telefone='31 7130-6615')
+        assert not portal.contato_confere(clinica, telefone='(31) 97130-6616')
+        assert portal.finais_telefones_da_clinica(clinica) == ['6615']
+
+    pagina = client.get(f'/resultados/acesso-clinica/{token}').get_data(as_text=True)
+    assert 'termina em 6615' in pagina
+
+    ativado = client.post(f'/resultados/acesso-clinica/{token}', data={
+        'acao': 'ativar',
+        'nome': 'Recepção Parceira',
+        'email': 'recepcao-parceira@example.com',
+        'telefone': '(31) 97130-6615',
+        'senha': 'senha123',
+        'confirmar_senha': 'senha123',
+    })
+    assert ativado.status_code == 302
+    with app.app_context():
+        usuario = User.query.filter_by(email='recepcao-parceira@example.com').one()
+        assert db.session.get(Clinica, clinica_id).owner_id == usuario.id
+
+
+def test_clinica_ve_pacientes_e_tutores_dos_laudos_liberados(app):
+    ids = _seed(app)
+    with app.app_context():
+        exame = db.session.get(ExameImagem, ids['exame_id'])
+        tutor = db.session.get(User, ids['tutor_id'])
+        tutor.phone = '31988887777'
+        # Segundo laudo do mesmo paciente e um não liberado de outro paciente.
+        db.session.add(ExameImagem(
+            animal_id=exame.animal_id,
+            tutor_id=exame.tutor_id,
+            clinica_requisitante_id=exame.clinica_requisitante_id,
+            profissional_id=ids['laudante_id'],
+            tipo_exame='Ultrassonografia abdominal',
+            titulo='Ultrassonografia abdominal',
+            data_exame=date(2026, 12, 11),
+            descricao='Rins preservados.',
+            status='liberado_para_clinica',
+            liberado_para_clinica=True,
+        ))
+        oculto = Animal(name='Pipoca', user_id=ids['tutor_id'], clinica_id=exame.clinica_requisitante_id)
+        db.session.add(oculto)
+        db.session.flush()
+        db.session.add(ExameImagem(
+            animal_id=oculto.id,
+            tutor_id=ids['tutor_id'],
+            clinica_requisitante_id=exame.clinica_requisitante_id,
+            profissional_id=ids['laudante_id'],
+            tipo_exame='Ultrassonografia abdominal',
+            titulo='Ultrassonografia abdominal',
+            descricao='Não liberado.',
+            status='finalizado',
+            liberado_para_clinica=False,
+        ))
+        db.session.commit()
+
+    html = _as(app, ids['membro_id']).get('/resultados').get_data(as_text=True)
+    assert 'Pacientes examinados' in html
+    secao = html.split('id="pacientes-examinados"', 1)[1].split('</section>', 1)[0]
+    assert 'Sid' in secao
+    assert 'Rosa Tutora' in secao
+    assert '(31) 98888-7777' in secao
+    assert 'último em 11/12/2026' in secao
+    assert 'Pipoca' not in secao
+
+    # Outra clínica não vê os pacientes desta.
+    outra = _as(app, ids['membro_outra_id']).get('/resultados').get_data(as_text=True)
+    assert 'Pacientes examinados' not in outra
+
+
+def test_resumo_do_portal_traz_whatsapp_da_clinica_com_mensagem_pronta(app):
+    from urllib.parse import unquote
+
+    from services import portal_resultados as portal
+
+    ids = _seed(app)
+    with app.test_request_context('/'):
+        exame = db.session.get(ExameImagem, ids['exame_id'])
+        resumo = portal.resumo_portal(exame)
+        assert resumo['publicado']
+        assert resumo['whatsapp_url'].startswith('https://wa.me/5516999990000?text=')
+        texto = unquote(resumo['whatsapp_url'].split('text=', 1)[1])
+        assert 'Clínica Solicitante' in texto
+        assert f'Protocolo {exame.id}' in texto
+
+        exame.clinica_requisitante.telefone = None
+        assert portal.whatsapp_url_clinica(exame).startswith('https://wa.me/?text=')
+
+        exame.liberado_para_clinica = False
+        assert portal.resumo_portal(exame)['whatsapp_url'] is None
+
+
+def test_script_cadastra_clinicas_parceiras_sem_sobrescrever(app, monkeypatch):
+    import importlib
+
+    ids = _seed(app)
+    with app.app_context():
+        laudante = db.session.get(User, ids['laudante_id'])
+        laudante.email = 'robson-script@example.com'
+        # Clínica que já pediu exame, com nome do apelido e telefone próprio.
+        angrisano = Clinica(nome='Angrisano', telefone='31999990000')
+        # Homônima que nunca pediu exame: não pode ser tocada.
+        homonima = Clinica(nome='Pet Center', telefone='16999990000')
+        db.session.add_all([angrisano, homonima])
+        db.session.flush()
+        db.session.add(ExameImagem(
+            animal_id=db.session.get(ExameImagem, ids['exame_id']).animal_id,
+            tutor_id=ids['tutor_id'],
+            clinica_requisitante_id=angrisano.id,
+            profissional_id=laudante.id,
+            tipo_exame='Ultrassonografia abdominal',
+            titulo='Ultrassonografia abdominal',
+            status='finalizado',
+        ))
+        db.session.commit()
+        angrisano_id, homonima_id = angrisano.id, homonima.id
+        total_antes = Clinica.query.count()
+
+    script = importlib.import_module('scripts.cadastrar_clinicas_parceiras')
+    monkeypatch.setattr('app.app', app)
+
+    # Simulação não grava nada.
+    assert script.main(['--laudante-email', 'robson-script@example.com']) == 0
+    with app.app_context():
+        assert Clinica.query.count() == total_antes
+
+    assert script.main(['--laudante-email', 'robson-script@example.com', '--aplicar']) == 0
+    with app.app_context():
+        angrisano = db.session.get(Clinica, angrisano_id)
+        assert angrisano.nome == 'Angrisano'
+        assert angrisano.telefone == '31999990000'  # não sobrescreve
+        assert angrisano.cnpj == '48.496.099/0001-90'
+        assert angrisano.logotipo == '/static/clinicas_parceiras/angrisano.png'
+        homonima = db.session.get(Clinica, homonima_id)
+        assert homonima.telefone == '16999990000' and not homonima.logotipo
+        criadas = Clinica.query.filter(Clinica.registered_by_id == ids['laudante_id']).all()
+        nomes = {c.nome for c in criadas}
+        assert 'Hospital Veterinário Pet Center' in nomes
+        assert 'Centro Médico Veterinário Una Linha Verde' in nomes
+        assert len(criadas) == len(script.CLINICAS) - 1
+        convites = ExternalOnboardingInvite.query.filter_by(
+            invite_type='clinic', created_by_id=ids['laudante_id'],
+        ).count()
+        assert convites == len(script.CLINICAS)
+        total_depois = Clinica.query.count()
+
+    # Rodar de novo não duplica.
+    assert script.main(['--laudante-email', 'robson-script@example.com', '--aplicar']) == 0
+    with app.app_context():
+        assert Clinica.query.count() == total_depois
+        assert ExternalOnboardingInvite.query.filter_by(
+            invite_type='clinic', created_by_id=ids['laudante_id'],
+        ).count() == len(script.CLINICAS)

@@ -530,10 +530,12 @@ def portal_resultados():
         'do_tutor': [],
         'eh_laudante': False,
         'clinicas_atendidas': [],
+        'pacientes': [],
         'protocolo': request.args.get('protocolo', ''),
     }
     if current_user.is_authenticated:
         contexto['recebidos'] = portal.exames_recebidos(current_user)
+        contexto['pacientes'] = portal.pacientes_examinados(contexto['recebidos'])
         contexto['emitidos'] = portal.exames_emitidos(current_user)
         contexto['do_tutor'] = portal.exames_do_tutor(current_user)
         contexto['eh_laudante'] = bool(
@@ -866,6 +868,7 @@ def portal_acesso_clinica(token):
         dados=dados,
         erros=erros,
         dono_email=portal.mascarar_email(dono.email) if pode_enviar_senha else '',
+        finais_telefone=portal.finais_telefones_da_clinica(clinica),
         pode_enviar_senha=pode_enviar_senha,
         login_url=url_for('login_view', next=request.path),
         laudante=getattr(convite, 'created_by', None),

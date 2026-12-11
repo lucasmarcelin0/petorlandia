@@ -134,6 +134,29 @@ def mensagem_compartilhamento(exame) -> str:
     return '\n'.join(linhas)
 
 
+def whatsapp_url(telefone, mensagem: str) -> str | None:
+    """Link ``wa.me`` com a mensagem pronta; sem telefone, o WhatsApp pede o contato."""
+    from urllib.parse import quote
+
+    if not mensagem:
+        return None
+    digitos = re.sub(r'\D', '', str(telefone or ''))
+    if digitos and not digitos.startswith('55'):
+        digitos = f'55{digitos}'
+    if digitos and len(digitos) < 12:
+        digitos = ''
+    return f'https://wa.me/{digitos}?text={quote(mensagem)}'
+
+
+def whatsapp_url_clinica(exame, mensagem: str | None = None) -> str | None:
+    """Um toque para o laudante avisar a clínica solicitante pelo WhatsApp dela."""
+    if not exame:
+        return None
+    mensagem = mensagem or mensagem_compartilhamento(exame)
+    telefone = getattr(getattr(exame, 'clinica_requisitante', None), 'telefone', None)
+    return whatsapp_url(telefone, mensagem)
+
+
 def resumo_portal(exame) -> dict:
     """Bloco com link, protocolo e código para devolver ao laudante (web/MCP)."""
     publicado = exame_publicado(exame)
@@ -144,6 +167,7 @@ def resumo_portal(exame) -> dict:
         'url': url_resultado(exame) if publicado else None,
         'codigo_acesso': formatar_codigo(codigo_acesso(exame.id)) if publicado else None,
         'mensagem_whatsapp': mensagem_compartilhamento(exame) if publicado else None,
+        'whatsapp_url': whatsapp_url_clinica(exame) if publicado else None,
         'envio_pdf_url': url_envio_pdf(exame),
         'envio_imagens_url': url_envio_imagens(exame),
     }
@@ -366,7 +390,34 @@ def contato_confere(clinica, email=None, telefone=None) -> bool:
         return True
     if emails & _emails_validos(email):
         return True
-    return bool(telefone and any(same_phone(telefone, conhecido) for conhecido in telefones))
+    return bool(telefone and any(
+        same_phone(telefone, conhecido) or _mesmo_celular_sem_nono_digito(telefone, conhecido)
+        for conhecido in telefones
+    ))
+
+
+def _mesmo_celular_sem_nono_digito(a, b) -> bool:
+    """Celular gravado como o WhatsApp mostra (sem o 9) e digitado com o 9, ou vice-versa."""
+    from document_utils import phone_national_digits
+
+    da, db_ = phone_national_digits(a), phone_national_digits(b)
+    if not da or not db_ or {len(da), len(db_)} != {10, 11}:
+        return False
+    longo, curto = (da, db_) if len(da) == 11 else (db_, da)
+    return longo[2] == '9' and longo[:2] + longo[3:] == curto
+
+
+def finais_telefones_da_clinica(clinica) -> list[str]:
+    """Últimos 4 dígitos dos telefones conhecidos: ajudam quem ativa o acesso sem expor o número."""
+    from document_utils import phone_national_digits
+
+    _, telefones = contatos_conhecidos_da_clinica(clinica)
+    finais = []
+    for telefone in telefones:
+        final = phone_national_digits(telefone)[-4:]
+        if final and final not in finais:
+            finais.append(final)
+    return finais
 
 
 def membros_da_equipe(clinica) -> list:
@@ -481,6 +532,31 @@ def convite_clinica_vigente(clinica):
     return None
 
 
+def clinicas_convidadas_por(user) -> set[int]:
+    """Clínicas para as quais o usuário gerou link de acesso ao portal.
+
+    É o vínculo "o laudante atende esta clínica" antes do primeiro laudo:
+    a clínica cadastrada com o convite do laudante já aparece para ele.
+    """
+    from app import _ensure_external_onboarding_invite_table
+    from models import ExternalOnboardingInvite
+
+    if not user or not getattr(user, 'id', None) or not _ensure_external_onboarding_invite_table():
+        return set()
+    rows = (
+        db.session.query(ExternalOnboardingInvite.clinica_id)
+        .filter(
+            ExternalOnboardingInvite.invite_type == 'clinic',
+            ExternalOnboardingInvite.created_by_id == user.id,
+            ExternalOnboardingInvite.clinica_id.isnot(None),
+        )
+        .distinct()
+        .limit(200)
+        .all()
+    )
+    return {row[0] for row in rows}
+
+
 def clinicas_atendidas(user) -> list:
     """Clínicas solicitantes dos laudos que o usuário emitiu, com a situação do acesso."""
     from models import Clinica, ExameImagem
@@ -498,6 +574,7 @@ def clinicas_atendidas(user) -> list:
             return []
         query = query.filter(filtro)
     ids = {row[0] for row in query.distinct().limit(200).all()}
+    ids |= clinicas_convidadas_por(user)
     if not ids:
         return []
     clinicas = Clinica.query.filter(Clinica.id.in_(sorted(ids))).order_by(Clinica.nome).all()
@@ -519,7 +596,9 @@ def usuario_atende_clinica(user, clinica) -> bool:
     query = ExameImagem.query.filter(ExameImagem.clinica_requisitante_id == clinica.id)
     if filtro is not None:
         query = query.filter(filtro)
-    return db.session.query(query.exists()).scalar()
+    if db.session.query(query.exists()).scalar():
+        return True
+    return clinica.id in clinicas_convidadas_por(user)
 
 
 def mensagem_convite_clinica(clinica, url: str, laudante_nome: str | None = None) -> str:
@@ -615,3 +694,38 @@ def liberar_historico(user, clinica) -> int:
         db.session.add(exame)
         total += 1
     return total
+
+
+# ---------------------------------------------------------------------------
+# Pacientes examinados (visão da clínica solicitante)
+# ---------------------------------------------------------------------------
+
+def pacientes_examinados(exames) -> list[dict]:
+    """Animais e tutores dos laudos liberados, um item por paciente, do mais recente.
+
+    Recebe a lista já filtrada (``exames_recebidos``): só aparece quem tem
+    laudo liberado para a clínica.
+    """
+    pacientes: dict = {}
+    for exame in exames or []:
+        animal = getattr(exame, 'animal', None)
+        tutor = getattr(exame, 'tutor', None)
+        if animal is not None:
+            chave = ('animal', animal.id)
+        elif tutor is not None:
+            chave = ('tutor', tutor.id)
+        else:
+            continue
+        item = pacientes.get(chave)
+        if item is None:
+            # ``exames`` vem do mais recente para o mais antigo.
+            item = pacientes[chave] = {
+                'animal': animal,
+                'tutor': tutor,
+                'exames': [],
+                'ultimo_exame': exame,
+            }
+        item['exames'].append(exame)
+        if item['tutor'] is None and tutor is not None:
+            item['tutor'] = tutor
+    return list(pacientes.values())
