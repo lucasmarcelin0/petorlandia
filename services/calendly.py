@@ -384,3 +384,51 @@ def processar_evento(integracao: CalendlyIntegracao, corpo: dict) -> dict:
     integracao.ultimo_erro = None
     db.session.commit()
     return {'acao': 'criado', 'appointment_id': appointment.id}
+
+
+def resumo_status(veterinario, url_pagina: str) -> dict:
+    """Situação da conexão para o veterinário (MCP e página)."""
+    integracao = integracao_ativa(veterinario.id)
+    if integracao is None:
+        return {
+            'conectado': False,
+            'url_conexao': url_pagina,
+            'orientacao': (
+                'O Calendly ainda não está conectado. Abra url_conexao, cole o token pessoal do Calendly '
+                '(Integrações e apps → API e webhooks) e clique em Conectar. Não cole o token no chat.'
+            ),
+        }
+    recentes = (
+        CalendlyAgendamento.query.filter_by(integracao_id=integracao.id)
+        .order_by(CalendlyAgendamento.id.desc())
+        .limit(5)
+        .all()
+    )
+
+    def _iso(valor):
+        return valor.astimezone(BR_TZ).isoformat() if valor else None
+
+    agendamentos = []
+    for item in recentes:
+        appointment = item.appointment
+        agendamentos.append({
+            'appointment_id': item.appointment_id,
+            'situacao': item.status,
+            'horario': _iso(appointment.scheduled_at) if appointment else None,
+            'pet': appointment.animal.name if appointment and appointment.animal else None,
+            'tutor': appointment.tutor.name if appointment and appointment.tutor else None,
+        })
+    return {
+        'conectado': True,
+        'conta_calendly': integracao.calendly_nome,
+        'conectado_desde': _iso(integracao.criado_em),
+        'ultimo_aviso_em': _iso(integracao.ultimo_evento_em),
+        'ultimo_erro': integracao.ultimo_erro,
+        'agendamentos_recentes': agendamentos,
+        'url_conexao': url_pagina,
+        'orientacao': (
+            'Calendly conectado: novos horários entram sozinhos na agenda. '
+            + ('Há um erro no último aviso; veja ultimo_erro. ' if integracao.ultimo_erro else '')
+            + 'Para desconectar ou trocar de conta, abra url_conexao.'
+        ),
+    }

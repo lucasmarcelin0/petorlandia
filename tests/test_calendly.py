@@ -284,3 +284,50 @@ def test_tipo_do_evento(nome, tipo):
     from services.calendly import tipo_do_evento
 
     assert tipo_do_evento(nome) == tipo
+
+
+def _mcp(client, user_id, scope, name):
+    from datetime import timedelta
+
+    from models import OAuthAccessToken
+    from time_utils import utcnow
+
+    import secrets
+
+    token = f'calendly-mcp-{secrets.token_hex(8)}'
+    db.session.add(OAuthAccessToken(
+        client_id='integration-client', user_id=user_id, access_token=token, token_type='Bearer',
+        resource='https://www.petorlandia.com.br/mcp', scope=scope, expires_at=utcnow() + timedelta(minutes=30),
+    ))
+    db.session.commit()
+    return client.post(
+        '/mcp', headers={'Authorization': f'Bearer {token}'},
+        json={'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': name, 'arguments': {}}},
+    ).get_json()
+
+
+def test_mcp_status_calendly_mostra_conexao_e_link_sem_pedir_token(app, client, monkeypatch):
+    ids = _seed(app)
+    with app.app_context():
+        antes = _mcp(client, ids['vet_user_id'], 'profile appointments:read', 'status_calendly')
+    status = antes['result']['structuredContent']
+    assert status['conectado'] is False
+    assert status['url_conexao'].startswith('https://') and status['url_conexao'].endswith('/agenda/calendly')
+    assert 'Não cole o token' in status['orientacao']
+
+    token, signing_key, _ = _conectar(app, ids, monkeypatch)
+    _enviar(app.test_client(), token, signing_key, _criado())
+    with app.app_context():
+        depois = _mcp(client, ids['vet_user_id'], 'profile appointments:read', 'status_calendly')
+        tutor = _mcp(client, ids['tutor_comum_id'], 'profile appointments:read', 'status_calendly')
+        sem_escopo = _mcp(client, ids['vet_user_id'], 'profile', 'status_calendly')
+    status = depois['result']['structuredContent']
+    assert status['conectado'] is True
+    assert status['conta_calendly'] == 'Robson Oliveira'
+    assert status['ultimo_aviso_em']
+    assert status['agendamentos_recentes'][0]['pet'] == 'Luna'
+    assert status['agendamentos_recentes'][0]['horario'].startswith('2026-12-15T10:00')
+    assert 'error' in tutor
+    # Sem o escopo, o MCP pede nova autorização em vez de responder.
+    assert 'conectado' not in (sem_escopo.get('result') or {}).get('structuredContent', {})
+    assert 'appointments:read' in str(sem_escopo)
