@@ -9,6 +9,7 @@ from models import (
     ExameImagem,
     ExameImagemPdfAccessLog,
     ExternalOnboardingInvite,
+    Notification,
     OAuthAccessToken,
     User,
     Veterinario,
@@ -308,6 +309,15 @@ def test_mcp_registrar_laudo_imagem_publica_no_portal(app, client):
     assert '/anexar-pdf' in portal['envio_pdf_url']
     assert 'Protocolo' in portal['mensagem_whatsapp']
     assert '/primeiro-acesso-clinica/' in payload['convite_primeiro_acesso_clinica_url']
+    # Clínica nova (conta criada pelo laudante, ninguém entrou): vai o link de ativação.
+    acesso = payload['acesso_inicial_clinica']
+    assert acesso['situacao'] == 'aguardando'
+    assert '/resultados/acesso-clinica/' in acesso['url']
+    assert acesso['url'] in portal['mensagem_whatsapp']
+    ativacao = app.test_client().get(acesso['url'].split('localhost', 1)[-1])
+    assert ativacao.status_code == 200
+    assert 'pa' in ativacao.get_data(as_text=True) and '@example.com' in ativacao.get_data(as_text=True)
+    assert 'parceira@example.com' not in ativacao.get_data(as_text=True)
 
     exame_id = portal['protocolo']
     with app.app_context():
@@ -353,3 +363,243 @@ def test_mcp_registrar_laudo_exige_texto(app, client):
     assert 'laudo_texto' in response['error']['message']
     with app.app_context():
         assert ExameImagem.query.count() == 0
+
+
+# ---------------------------------------------------------------------------
+# Acesso inicial da clínica solicitante
+# ---------------------------------------------------------------------------
+
+def _clinica_nova_com_convite(app, ids, *, telefone='(16) 98888-7777', email=None, expira_em_dias=30, tipo='clinic'):
+    with app.app_context():
+        clinica = Clinica(nome='Clínica Nova', telefone=telefone, email=email)
+        db.session.add(clinica)
+        db.session.flush()
+        exame = db.session.get(ExameImagem, ids['exame_id'])
+        animal = Animal(name='Mel', user_id=ids['tutor_id'], clinica_id=clinica.id)
+        db.session.add(animal)
+        db.session.flush()
+        novo = ExameImagem(
+            animal_id=animal.id,
+            tutor_id=ids['tutor_id'],
+            clinica_requisitante_id=clinica.id,
+            profissional_id=ids['laudante_id'],
+            tipo_exame='Ultrassonografia abdominal',
+            data_exame=exame.data_exame,
+            titulo='Ultrassonografia abdominal',
+            descricao='Baço homogêneo.',
+            status='liberado_para_clinica',
+            liberado_para_clinica=True,
+        )
+        convite = ExternalOnboardingInvite(
+            token=f'tok-{tipo}-{expira_em_dias}-{clinica.id}',
+            invite_type=tipo,
+            clinica_id=clinica.id,
+            created_by_id=ids['laudante_id'],
+            expires_at=utcnow() + timedelta(days=expira_em_dias),
+        )
+        db.session.add_all([novo, convite])
+        db.session.commit()
+        return clinica.id, convite.token
+
+
+def test_clinica_sem_conta_ativa_acesso_pelo_link_e_ve_laudos(app):
+    ids = _seed(app)
+    clinica_id, token = _clinica_nova_com_convite(app, ids)
+    url = f'/resultados/acesso-clinica/{token}'
+    from flask import g
+    g.pop('_login_user', None)
+    anonimo = app.test_client()
+
+    pagina = anonimo.get(url)
+    assert pagina.status_code == 200
+    assert 'Ativar acesso e ver os laudos' in pagina.get_data(as_text=True)
+
+    # Contato que a clínica não usa: não ativa.
+    errado = anonimo.post(url, data={
+        'acao': 'ativar', 'nome': 'Intruso', 'email': 'intruso@example.com',
+        'telefone': '11911112222', 'senha': 'segredo1', 'confirmar_senha': 'segredo1',
+    })
+    assert errado.status_code == 400
+    with app.app_context():
+        assert db.session.get(Clinica, clinica_id).owner_id is None
+        assert User.query.filter_by(email='intruso@example.com').first() is None
+
+    ok = anonimo.post(url, data={
+        'acao': 'ativar', 'nome': 'Dra. Ana', 'email': 'Ana.Nova@Example.com',
+        'telefone': '+55 16 98888-7777', 'senha': 'segredo1', 'confirmar_senha': 'segredo1',
+    })
+    assert ok.status_code == 302
+    assert ok.headers['Location'].endswith('/resultados')
+    with app.app_context():
+        clinica = db.session.get(Clinica, clinica_id)
+        usuario = User.query.filter_by(email='ana.nova@example.com').one()
+        assert clinica.owner_id == usuario.id
+        assert usuario.clinica_id == clinica_id
+        assert usuario.check_password('segredo1')
+        assert ExternalOnboardingInvite.query.filter_by(token=token).one().used_at is not None
+        assert Notification.query.filter_by(user_id=ids['laudante_id'], kind='exam_report').count() == 1
+        usuario_id = usuario.id
+
+    portal = _as(app, usuario_id).get('/resultados')
+    html = portal.get_data(as_text=True)
+    assert 'Mel' in html
+    assert 'Sid' not in html  # exame de outra clínica
+
+    # O mesmo link não ativa uma segunda conta nem troca o responsável.
+    outro = app.test_client()
+    from flask import g
+    g.pop('_login_user', None)
+    segunda = outro.post(url, data={
+        'acao': 'ativar', 'nome': 'Outra', 'email': 'outra@example.com',
+        'telefone': '16988887777', 'senha': 'segredo1', 'confirmar_senha': 'segredo1',
+    })
+    assert segunda.status_code == 200
+    assert 'já tem conta' in segunda.get_data(as_text=True)
+    with app.app_context():
+        assert db.session.get(Clinica, clinica_id).owner_id == usuario_id
+        assert User.query.filter_by(email='outra@example.com').first() is None
+
+
+def test_clinica_com_conta_nunca_troca_senha_e_envia_link_ao_email(app, monkeypatch):
+    ids = _seed(app)
+    with app.app_context():
+        dono = User(name='Conta da clínica', email='contato@clinicanova.com', role='adotante', worker='colaborador')
+        dono.set_password('senha-original')
+        db.session.add(dono)
+        db.session.commit()
+        dono_id = dono.id
+    clinica_id, token = _clinica_nova_com_convite(app, ids, email='contato@clinicanova.com')
+    with app.app_context():
+        clinica = db.session.get(Clinica, clinica_id)
+        clinica.owner_id = dono_id
+        db.session.commit()
+    url = f'/resultados/acesso-clinica/{token}'
+    from flask import g
+    g.pop('_login_user', None)
+    cliente = app.test_client()
+
+    pagina = cliente.get(url)
+    html = pagina.get_data(as_text=True)
+    assert 'co' in html and '@clinicanova.com' in html
+    assert 'contato@clinicanova.com' not in html
+
+    tentativa = cliente.post(url, data={
+        'acao': 'ativar', 'nome': 'X', 'email': 'contato@clinicanova.com',
+        'telefone': '16988887777', 'senha': 'nova-senha', 'confirmar_senha': 'nova-senha',
+    })
+    assert tentativa.status_code == 200
+    with app.app_context():
+        assert db.session.get(User, dono_id).check_password('senha-original')
+
+    enviados = []
+    import blueprints.auth as auth_bp
+    monkeypatch.setattr(auth_bp.mail, 'send', lambda msg: enviados.append(msg))
+    envio = cliente.post(url, data={'acao': 'enviar_senha'})
+    assert envio.status_code == 302
+    assert '/login' in envio.headers['Location']
+    assert [m.recipients for m in enviados] == [['contato@clinicanova.com']]
+    with app.app_context():
+        assert db.session.get(User, dono_id).check_password('senha-original')
+
+
+def test_link_invalido_expirado_ou_de_tutor_nao_abre(app, client):
+    ids = _seed(app)
+    _, expirado = _clinica_nova_com_convite(app, ids, expira_em_dias=-1)
+    _, de_tutor = _clinica_nova_com_convite(app, ids, tipo='tutor')
+
+    assert client.get('/resultados/acesso-clinica/nao-existe').status_code == 404
+    assert client.get(f'/resultados/acesso-clinica/{expirado}').status_code == 404
+    assert client.get(f'/resultados/acesso-clinica/{de_tutor}').status_code == 404
+    resposta = client.post(f'/resultados/acesso-clinica/{de_tutor}', data={
+        'acao': 'ativar', 'nome': 'X', 'email': 'x@example.com', 'telefone': '16988887777',
+        'senha': 'segredo1', 'confirmar_senha': 'segredo1',
+    })
+    assert resposta.status_code == 404
+    with app.app_context():
+        assert User.query.filter_by(email='x@example.com').first() is None
+
+
+def test_conta_logada_vincula_clinica_sem_conta_com_contato_conferido(app):
+    ids = _seed(app)
+    clinica_id, token = _clinica_nova_com_convite(app, ids)
+    with app.app_context():
+        com_celular = User(name='Vet da Nova', email='vet-nova@example.com', phone='16988887777', role='adotante')
+        com_celular.set_password('x123456')
+        sem_vinculo = User(name='Qualquer', email='qualquer@example.com', role='adotante')
+        sem_vinculo.set_password('x123456')
+        db.session.add_all([com_celular, sem_vinculo])
+        db.session.commit()
+        com_id, sem_id = com_celular.id, sem_vinculo.id
+    url = f'/resultados/acesso-clinica/{token}'
+
+    recusado = _as(app, sem_id).post(url, data={'acao': 'vincular'})
+    assert recusado.status_code == 400
+    with app.app_context():
+        assert db.session.get(Clinica, clinica_id).owner_id is None
+
+    aceito = _as(app, com_id).post(url, data={'acao': 'vincular'})
+    assert aceito.status_code == 302
+    with app.app_context():
+        assert db.session.get(Clinica, clinica_id).owner_id == com_id
+
+
+def test_equipe_da_clinica_vai_direto_ao_portal(app):
+    ids = _seed(app)
+    with app.app_context():
+        clinica_req = db.session.get(ExameImagem, ids['exame_id']).clinica_requisitante_id
+        convite = ExternalOnboardingInvite(
+            token='tok-equipe', invite_type='clinic', clinica_id=clinica_req,
+            created_by_id=ids['laudante_id'], expires_at=utcnow() + timedelta(days=5),
+        )
+        db.session.add(convite)
+        db.session.commit()
+
+    resposta = _as(app, ids['membro_id']).get('/resultados/acesso-clinica/tok-equipe')
+    assert resposta.status_code == 302
+    assert resposta.headers['Location'].endswith('/resultados')
+    # Tutor com clinica_id não é equipe nem toma a clínica, que já tem equipe.
+    tutor = _as(app, ids['tutor_id']).post('/resultados/acesso-clinica/tok-equipe', data={'acao': 'vincular'})
+    assert tutor.status_code == 200
+    with app.app_context():
+        assert db.session.get(Clinica, clinica_req).owner_id is None
+
+
+def test_laudante_gera_link_de_acesso_da_clinica(app):
+    ids = _seed(app)
+    clinica_id, _ = _clinica_nova_com_convite(app, ids, expira_em_dias=-1)
+    laudante = _as(app, ids['laudante_id'])
+
+    portal = laudante.get('/resultados').get_data(as_text=True)
+    assert 'Clínicas que pedem exames' in portal
+    assert 'Clínica Nova' in portal
+    assert f'/resultados/clinicas/{clinica_id}/convite' in portal
+
+    pagina = laudante.get(f'/resultados/clinicas/{clinica_id}/convite')
+    assert pagina.status_code == 200
+    assert 'Gerar link de acesso' in pagina.get_data(as_text=True)
+
+    gerado = laudante.post(f'/resultados/clinicas/{clinica_id}/convite')
+    assert gerado.status_code == 302
+    pagina = laudante.get(f'/resultados/clinicas/{clinica_id}/convite').get_data(as_text=True)
+    assert '/resultados/acesso-clinica/' in pagina
+    assert 'wa.me/5516988887777' in pagina
+    # Gerar de novo reaproveita o link vigente.
+    laudante.post(f'/resultados/clinicas/{clinica_id}/convite')
+    with app.app_context():
+        assert ExternalOnboardingInvite.query.filter(
+            ExternalOnboardingInvite.clinica_id == clinica_id,
+            ExternalOnboardingInvite.expires_at > utcnow(),
+        ).count() == 1
+
+    # Quem não emitiu laudo para a clínica não gera link.
+    assert _as(app, ids['membro_outra_id']).get(f'/resultados/clinicas/{clinica_id}/convite').status_code in (403, 404)
+    assert _as(app, ids['membro_outra_id']).post(f'/resultados/clinicas/{clinica_id}/convite').status_code in (403, 404)
+
+
+def test_convite_antigo_da_clinica_aponta_para_ativacao(app, client):
+    ids = _seed(app)
+    _, token = _clinica_nova_com_convite(app, ids)
+
+    pagina = client.get(f'/primeiro-acesso-clinica/{token}')
+    assert pagina.status_code == 200
+    assert f'/resultados/acesso-clinica/{token}' in pagina.get_data(as_text=True)

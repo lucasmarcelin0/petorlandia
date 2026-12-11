@@ -1,0 +1,71 @@
+{% extends "layout.html" %}
+
+{% block page_title %}Acesso da {{ clinica.nome }} ao Portal de Resultados{% endblock %}
+{% block head %}<meta name="robots" content="noindex,nofollow">{% endblock %}
+
+{% block main %}
+{% include 'resultados/_estilo.html' %}
+<div class="resultados-page py-4" style="max-width: 680px;">
+  <a class="btn btn-outline-secondary btn-sm mb-3" href="{{ url_for('portal_resultados') }}#clinicas-atendidas">
+    <i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Voltar ao portal
+  </a>
+  <section class="resultados-card">
+    <span class="resultados-kicker"><i class="fa-solid fa-hospital" aria-hidden="true"></i> Acesso inicial</span>
+    <h1 class="h4 mt-1">{{ clinica.nome }}</h1>
+    <p class="mb-2">
+      {% if situacao == 'ativa' %}
+        <span class="badge text-bg-success">Acesso ativo</span>
+        A clínica já entra no portal e vê os laudos liberados para ela.
+      {% elif situacao == 'aguardando' %}
+        <span class="badge text-bg-warning">Aguardando primeiro acesso</span>
+        A conta da clínica existe, mas ninguém entrou ainda.
+      {% else %}
+        <span class="badge text-bg-secondary">Sem acesso</span>
+        A clínica ainda não tem conta para ver os laudos no portal.
+      {% endif %}
+    </p>
+    <p class="small text-muted">
+      Envie o link abaixo para a clínica. Ela ativa o acesso em um minuto e passa a ver,
+      reunidos, todos os laudos que você liberar para ela. O link vale por 30 dias.
+    </p>
+
+    {% if link %}
+      <label class="form-label small fw-semibold" for="link-acesso">Link de acesso da clínica</label>
+      <div class="input-group mb-3">
+        <input class="form-control" id="link-acesso" value="{{ link }}" readonly>
+        <button class="btn btn-outline-secondary" type="button" data-copiar="#link-acesso">Copiar</button>
+      </div>
+      <label class="form-label small fw-semibold" for="mensagem-acesso">Mensagem pronta</label>
+      <textarea class="form-control mb-3" id="mensagem-acesso" rows="4" readonly>{{ mensagem }}</textarea>
+      <div class="d-grid gap-2 d-sm-flex">
+        <a class="btn btn-success" href="{{ whatsapp_url }}" target="_blank" rel="noopener">
+          <i class="fa-brands fa-whatsapp" aria-hidden="true"></i> Enviar pelo WhatsApp
+        </a>
+        <button class="btn btn-outline-secondary" type="button" data-copiar="#mensagem-acesso">Copiar mensagem</button>
+      </div>
+    {% else %}
+      <form method="post">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="btn btn-primary btn-lg w-100" type="submit">
+          <i class="fa-solid fa-link" aria-hidden="true"></i> Gerar link de acesso
+        </button>
+      </form>
+    {% endif %}
+  </section>
+</div>
+<script>
+  document.querySelectorAll('[data-copiar]').forEach(function (botao) {
+    botao.addEventListener('click', function () {
+      var campo = document.querySelector(botao.getAttribute('data-copiar'));
+      if (!campo) { return; }
+      var texto = campo.value;
+      var pronto = function () { botao.textContent = 'Copiado'; };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(texto).then(pronto, function () { campo.select(); document.execCommand('copy'); pronto(); });
+      } else {
+        campo.select(); document.execCommand('copy'); pronto();
+      }
+    });
+  });
+</script>
+{% endblock %}

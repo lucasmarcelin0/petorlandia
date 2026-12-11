@@ -329,6 +329,8 @@ def external_onboarding_invite(token):
     register_url = (
         url_for('first_access', token=invite.token, next=request.path)
         if invite.invite_type == 'tutor'
+        else url_for('portal_acesso_clinica', token=invite.token)
+        if invite.invite_type == 'clinic' and invite.clinica_id
         else url_for('register', next=request.path)
     )
     login_url = url_for('login_view', next=request.path)

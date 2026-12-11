@@ -7634,6 +7634,7 @@ def _integration_registrar_laudo_imagem(user: User, payload: dict):
         _web_exame_imagem_notify(exame, invite, 'clinic')
         db.session.commit()
         convites['clinica_url'] = _external_onboarding_url(invite)
+        convites['clinica_invite'] = invite
     if _integration_truthy(payload.get('liberar_para_tutor'), default=False):
         _integration_release_exame_imagem(user, {'exame_id': exame_id}, target='tutor')
         exame = db.session.get(ExameImagem, exame_id)
@@ -7644,11 +7645,22 @@ def _integration_registrar_laudo_imagem(user: User, payload: dict):
 
     exame = db.session.get(ExameImagem, exame_id)
     portal = resumo_portal(exame)
+    acesso_clinica = _integration_acesso_inicial_clinica(exame, convites.get('clinica_invite'))
+    if portal.get('publicado') and acesso_clinica.get('url') and portal.get('mensagem_whatsapp'):
+        portal['mensagem_whatsapp'] = (
+            f"{portal['mensagem_whatsapp']}\n\n"
+            f"Para ver todos os laudos da clínica reunidos no portal, ative o acesso: {acesso_clinica['url']}"
+        )
     if portal.get('publicado'):
         proximo = (
             'Envie portal_resultado.mensagem_whatsapp à clínica solicitante. '
             'Para anexar o PDF original assinado, abra portal_resultado.envio_pdf_url.'
         )
+        if acesso_clinica.get('url'):
+            proximo += (
+                ' A clínica ainda não acessa o portal: a mensagem já inclui o link de '
+                'acesso inicial (acesso_inicial_clinica.url).'
+            )
     else:
         proximo = portal.get('pendencia') or 'Libere o exame para a clínica para publicar no portal.'
     return {
@@ -7659,8 +7671,24 @@ def _integration_registrar_laudo_imagem(user: User, payload: dict):
         'portal_resultado': portal,
         'convite_primeiro_acesso_clinica_url': convites['clinica_url'],
         'convite_tutor_url': convites['tutor_url'],
+        'acesso_inicial_clinica': acesso_clinica,
         'proxima_acao_recomendada': proximo,
     }
+
+
+def _integration_acesso_inicial_clinica(exame: ExameImagem, invite=None) -> dict:
+    """Situação do acesso da clínica solicitante e o link de ativação, se faltar."""
+    from services import portal_resultados as portal
+
+    clinica = getattr(exame, 'clinica_requisitante', None)
+    if not clinica:
+        return {'situacao': None, 'url': None}
+    situacao = portal.situacao_acesso_clinica(clinica)
+    url = None
+    if situacao != portal.SITUACAO_ATIVA:
+        invite = invite if getattr(invite, 'invite_type', None) == 'clinic' else portal.convite_clinica_vigente(clinica)
+        url = portal.url_acesso_clinica(invite) if invite else None
+    return {'situacao': situacao, 'url': url}
 
 
 def _integration_listar_laudos_imagem(user: User, payload: dict):
