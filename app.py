@@ -7628,6 +7628,12 @@ def _integration_registrar_laudo_imagem(user: User, payload: dict):
     impressao = (payload.get('impressao_diagnostica') or payload.get('conclusao') or '').strip()
     if not laudo_texto and not impressao:
         raise ValueError('Informe laudo_texto (texto integral do laudo) e/ou impressao_diagnostica.')
+    # Imagens primeiro: um link sem compartilhamento não pode deixar exame pela metade.
+    imagens = []
+    if payload.get('imagens'):
+        from services.laudo_imagem_pdf import baixar_imagens
+
+        imagens = baixar_imagens(payload.get('imagens'))
     vet_profile = getattr(user, 'veterinario', None)
     create_payload = {
         **payload,
@@ -7638,6 +7644,14 @@ def _integration_registrar_laudo_imagem(user: User, payload: dict):
     }
     created = _integration_create_exame_imagem(user, create_payload)
     exame_id = created['exame']['id']
+    exame = db.session.get(ExameImagem, exame_id)
+    pdf_montado = False
+    try:
+        _integration_montar_pdf_laudo_imagem(user, exame, imagens)
+        pdf_montado = True
+    except Exception:  # noqa: BLE001 - o laudo em texto vale mesmo sem o PDF
+        db.session.rollback()
+        app.logger.exception('Falha ao montar o PDF do laudo de imagem %s', exame_id)
     exame = db.session.get(ExameImagem, exame_id)
 
     convites = {'clinica_url': None, 'tutor_url': None}
@@ -7671,10 +7685,15 @@ def _integration_registrar_laudo_imagem(user: User, payload: dict):
             f"Para ver todos os laudos da clínica reunidos no portal, ative o acesso: {acesso_clinica['url']}"
         )
     if portal.get('publicado'):
-        proximo = (
-            'Envie portal_resultado.mensagem_whatsapp à clínica solicitante. '
-            'Para anexar o PDF original assinado, abra portal_resultado.envio_pdf_url.'
-        )
+        proximo = 'Envie portal_resultado.mensagem_whatsapp à clínica solicitante.'
+        if pdf_montado and imagens:
+            proximo += f' O PDF do laudo foi montado com {len(imagens)} imagem(ns).'
+        elif pdf_montado:
+            proximo += (
+                ' O PDF do laudo foi montado só com o texto. Para incluir as imagens, chame '
+                'montar_laudo_pdf_exame_imagem com os links do Google Drive ou abra '
+                'portal_resultado.envio_imagens_url.'
+            )
         if acesso_clinica.get('url'):
             proximo += (
                 ' A clínica ainda não acessa o portal: a mensagem já inclui o link de '
@@ -7691,7 +7710,33 @@ def _integration_registrar_laudo_imagem(user: User, payload: dict):
         'convite_primeiro_acesso_clinica_url': convites['clinica_url'],
         'convite_tutor_url': convites['tutor_url'],
         'acesso_inicial_clinica': acesso_clinica,
+        'pdf_laudo': {'montado': pdf_montado, 'imagens': len(imagens)},
         'proxima_acao_recomendada': proximo,
+    }
+
+
+def _integration_montar_laudo_pdf(user: User, payload: dict):
+    """MCP: monta (ou refaz) o PDF do laudo com imagens do Drive/links HTTPS."""
+    from services.laudo_imagem_pdf import baixar_imagens
+    from services.portal_resultados import resumo_portal
+
+    exame = db.session.get(ExameImagem, int(payload.get('exame_id') or 0))
+    if not exame:
+        raise ValueError('Exame de imagem nao encontrado.')
+    if not _web_user_can_manage_exame_imagem(user, exame):
+        raise PermissionError('Somente o laudante que emitiu o exame ou admin pode montar o PDF.')
+    imagens = baixar_imagens(payload.get('imagens')) if payload.get('imagens') else []
+    exame = _integration_montar_pdf_laudo_imagem(user, exame, imagens)
+    return {
+        'exame_id': exame.id,
+        'pdf_montado': True,
+        'imagens_incluidas': len(imagens),
+        'arquivo_pdf_filename': exame.arquivo_pdf_filename,
+        'portal_resultado': resumo_portal(exame),
+        'orientacao': (
+            'PDF do laudo atualizado. Se o exame ainda não foi liberado, libere para a clínica '
+            '(liberar_exame_para_clinica) ou pela página de laudos.'
+        ),
     }
 
 
@@ -8097,6 +8142,27 @@ def _integration_store_exame_pdf_upload(user: User, exame: ExameImagem, file_sto
     db.session.add(exame)
     db.session.commit()
     return _integration_serialize_exame_imagem(exame, user)
+
+
+def _integration_montar_pdf_laudo_imagem(user: User, exame: ExameImagem, imagens: list[bytes] | None = None):
+    """Monta o PDF do laudo no modelo da clínica laudante e guarda no exame.
+
+    Mantém o status de liberação: o upload marca "finalizado", mas um exame já
+    liberado para a clínica ou o tutor continua liberado.
+    """
+    from services.laudo_imagem_pdf import gerar_pdf_laudo_imagem, nome_arquivo
+
+    if not (exame.descricao or exame.impressao_diagnostica or imagens):
+        raise ValueError('O exame ainda não tem texto do laudo nem imagens para montar o PDF.')
+    status_anterior = exame.status
+    pdf = gerar_pdf_laudo_imagem(exame, imagens or [])
+    arquivo = FileStorage(stream=BytesIO(pdf), filename=nome_arquivo(exame), content_type='application/pdf')
+    _integration_store_exame_pdf_upload(user, exame, arquivo)
+    exame = db.session.get(ExameImagem, exame.id)
+    if (status_anterior or '').startswith('liberado') and exame.status != status_anterior:
+        exame.status = status_anterior
+        db.session.commit()
+    return exame
 
 
 def _web_exame_imagem_ensure_invite(user: User, exame: ExameImagem, invite_type: str, form=None):

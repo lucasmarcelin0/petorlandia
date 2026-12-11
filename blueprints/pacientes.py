@@ -653,6 +653,51 @@ def exames_imagem_anexar_pdf(exame_id):
     return render_template('resultados/anexar_pdf.html', exame=exame)
 
 
+@bp.route('/exames-imagem/<int:exame_id>/imagens', methods=['GET', 'POST'])
+@login_required
+def exames_imagem_montar_laudo(exame_id):
+    """Monta o PDF do laudo (modelo da clínica laudante) com as imagens do exame.
+
+    As imagens chegam do celular/computador ou por links do Google Drive; o
+    texto já está no exame (registrado pelo Claude/ChatGPT ou pela página).
+    """
+    from app import _integration_montar_pdf_laudo_imagem
+    from services.laudo_imagem_pdf import MAX_IMAGENS, baixar_imagens, preparar_imagem
+
+    _web_exame_imagem_operator_required()
+    exame = db.session.get(ExameImagem, exame_id)
+    if not exame:
+        abort(404)
+    if not _web_user_can_manage_exame_imagem(current_user, exame):
+        abort(403)
+
+    if request.method == 'POST':
+        arquivos = [arquivo for arquivo in request.files.getlist('imagens') if getattr(arquivo, 'filename', '')]
+        links = (request.form.get('links') or '').strip()
+        try:
+            if len(arquivos) > MAX_IMAGENS:
+                raise ValueError(f'Envie no máximo {MAX_IMAGENS} imagens por laudo.')
+            imagens = [preparar_imagem(arquivo.read()) for arquivo in arquivos]
+            if links:
+                imagens.extend(baixar_imagens(links))
+            if len(imagens) > MAX_IMAGENS:
+                raise ValueError(f'Envie no máximo {MAX_IMAGENS} imagens por laudo.')
+            exame = _integration_montar_pdf_laudo_imagem(current_user, exame, imagens)
+        except ValueError as exc:
+            db.session.rollback()
+            flash(str(exc), 'warning')
+            return render_template('resultados/montar_laudo.html', exame=exame, max_imagens=MAX_IMAGENS), 400
+        track_event('laudo_imagem_pdf_montado', channel='web')
+        flash(
+            f'PDF do laudo montado com {len(imagens)} imagem(ns).' if imagens
+            else 'PDF do laudo montado com o texto.',
+            'success',
+        )
+        return redirect(url_for('portal_resultado_logado', exame_id=exame.id))
+
+    return render_template('resultados/montar_laudo.html', exame=exame, max_imagens=MAX_IMAGENS)
+
+
 # ---------------------------------------------------------------------------
 # Acesso inicial da clínica solicitante ao portal
 # ---------------------------------------------------------------------------

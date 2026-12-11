@@ -208,13 +208,20 @@ def test_laudante_e_dono_da_clinica_laudante_veem_emitidos(app, client):
     assert client.get(f"/resultados/laudo/{ids['exame_id']}").status_code == 200
 
 
+def _fake_upload(app, monkeypatch):
+    """Guarda o conteúdo enviado em memória em vez de gravar no disco/S3."""
+    enviados = {}
+
+    def upload(file_storage, filename, folder='uploads'):
+        enviados[filename] = file_storage.read()
+        return f'/static/uploads/{folder}/{filename}'
+
+    monkeypatch.setattr(sys.modules[app.import_name], 'upload_to_s3', upload)
+    return enviados
+
+
 def test_anexar_pdf_preserva_liberacao(app, client, monkeypatch):
-    app_module = sys.modules[app.import_name]
-    monkeypatch.setattr(
-        app_module,
-        'upload_to_s3',
-        lambda file_storage, filename, folder='uploads': f'/static/uploads/{folder}/{filename}',
-    )
+    _fake_upload(app, monkeypatch)
     ids = _seed(app)
 
     client = _as(app, ids['membro_id'])
@@ -259,7 +266,8 @@ def _mcp_call(client, token, name, arguments):
     )
 
 
-def test_mcp_registrar_laudo_imagem_publica_no_portal(app, client):
+def test_mcp_registrar_laudo_imagem_publica_no_portal(app, client, monkeypatch):
+    _fake_upload(app, monkeypatch)
     with app.app_context():
         vet = User(name='Robson MCP', email='robson-mcp@example.com', role='veterinario', worker='veterinario')
         vet.set_password('secret123')
@@ -339,11 +347,13 @@ def test_mcp_registrar_laudo_imagem_publica_no_portal(app, client):
     assert [item['protocolo'] for item in laudos] == [exame_id]
     assert laudos[0]['publicado_no_portal'] is True
 
-    # No Claude o anexo não chega ao servidor: devolve o link de envio em vez de erro.
-    anexo = _mcp_call(client, token, 'anexar_pdf_exame_imagem', {'exame_id': exame_id, 'confirmar_gravacao': 'sim'}).get_json()
-    pendente = anexo['result']['structuredContent']
-    assert pendente['pdf_anexado'] is False
-    assert f'/exames-imagem/{exame_id}/anexar-pdf' in pendente['envio_pdf_url']
+    # O próprio PetOrlândia monta o PDF no modelo da clínica laudante.
+    assert payload['pdf_laudo'] == {'montado': True, 'imagens': 0}
+    assert f'/exames-imagem/{exame_id}/imagens' in portal['envio_imagens_url']
+    with app.app_context():
+        exame = db.session.get(ExameImagem, exame_id)
+        assert exame.arquivo_pdf_url and exame.arquivo_pdf_filename.endswith('.pdf')
+        assert exame.status == 'liberado_para_clinica'
 
 
 def test_mcp_registrar_laudo_exige_texto(app, client):
@@ -710,3 +720,169 @@ def test_laudante_libera_historico_da_clinica_de_uma_vez(app):
         assert not db.session.get(ExameImagem, sem_conteudo_id).liberado_para_clinica
 
     assert 'Sid' in _as(app, ids['membro_id']).get('/resultados').get_data(as_text=True)
+
+
+# ---------------------------------------------------------------------------
+# PDF do laudo montado pelo PetOrlândia (texto + imagens)
+# ---------------------------------------------------------------------------
+
+def _png(cor=(40, 40, 40), tamanho=(800, 600)):
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new('RGB', tamanho, cor).save(buffer, format='PNG')
+    return buffer.getvalue()
+
+
+def _paginas(pdf_bytes):
+    import re
+
+    return len(re.findall(rb'/Type\s*/Page[^s]', pdf_bytes))
+
+
+def test_pdf_do_laudo_tem_texto_e_imagens_em_paginas(app):
+    from services.laudo_imagem_pdf import gerar_pdf_laudo_imagem, nome_arquivo, preparar_imagem
+
+    ids = _seed(app, descricao='Fígado: dimensões preservadas.\nRins: simétricos.')
+    with app.app_context():
+        exame = db.session.get(ExameImagem, ids['exame_id'])
+        so_texto = gerar_pdf_laudo_imagem(exame)
+        imagens = [preparar_imagem(_png()) for _ in range(7)]
+        com_imagens = gerar_pdf_laudo_imagem(exame, imagens)
+        assert nome_arquivo(exame).endswith('.pdf')
+
+    assert so_texto.startswith(b'%PDF')
+    assert _paginas(so_texto) == 1
+    # 6 imagens por página: 7 imagens ocupam mais duas páginas além do texto.
+    assert _paginas(com_imagens) == 3
+
+
+def test_preparar_imagem_recusa_arquivo_que_nao_e_imagem():
+    import pytest
+    from services.laudo_imagem_pdf import LADO_MAX_PX, preparar_imagem
+
+    with pytest.raises(ValueError):
+        preparar_imagem(b'%PDF-1.4 nao e imagem')
+    from PIL import Image
+
+    reduzida = Image.open(io.BytesIO(preparar_imagem(_png(tamanho=(4000, 3000)))))
+    assert reduzida.format == 'JPEG' and max(reduzida.size) <= LADO_MAX_PX
+
+
+def test_links_do_drive_viram_download_direto():
+    import pytest
+    from services.laudo_imagem_pdf import id_drive, url_download
+
+    arquivo = '1AbCdEfGhIjKlMnOpQrStUvWxYz012345'
+    assert id_drive(f'https://drive.google.com/file/d/{arquivo}/view?usp=sharing') == arquivo
+    assert id_drive(f'https://drive.google.com/open?id={arquivo}') == arquivo
+    assert id_drive(arquivo) == arquivo
+    assert id_drive('https://exemplo.com/foto.jpg') is None
+    assert url_download(arquivo) == f'https://drive.usercontent.google.com/download?id={arquivo}&export=download'
+    assert url_download('https://exemplo.com/foto.jpg') == 'https://exemplo.com/foto.jpg'
+    with pytest.raises(ValueError):
+        url_download('http://exemplo.com/foto.jpg')
+
+
+def test_baixar_imagens_do_drive_explica_compartilhamento(monkeypatch):
+    import pytest
+    import security.url_safe as url_safe
+    from services.laudo_imagem_pdf import baixar_imagens
+
+    chamadas = []
+
+    def fetch(url, **kwargs):
+        chamadas.append(url)
+        if 'privado' in url:
+            return url_safe.SafeURLResponse(200, {'Content-Type': 'text/html'}, b'<html>login</html>')
+        return url_safe.SafeURLResponse(200, {'Content-Type': 'image/png'}, _png())
+
+    monkeypatch.setattr(url_safe, 'safe_fetch_url', fetch)
+    publico = '1PublicoAbCdEfGhIjKlMnOpQrStUv'
+    imagens = baixar_imagens(f'https://drive.google.com/file/d/{publico}/view\nhttps://exemplo.com/b.png')
+    assert len(imagens) == 2
+    assert chamadas[0].startswith('https://drive.usercontent.google.com/download?id=' + publico)
+
+    with pytest.raises(ValueError, match='Qualquer pessoa com o link'):
+        baixar_imagens(['https://drive.google.com/file/d/1privadoAbCdEfGhIjKlMnOpQrS/view'])
+
+
+def test_laudante_monta_pdf_com_imagens_pela_pagina(app, monkeypatch):
+    enviados = _fake_upload(app, monkeypatch)
+    ids = _seed(app)
+
+    outro = _as(app, ids['membro_id'])
+    assert outro.get(f"/exames-imagem/{ids['exame_id']}/imagens").status_code in (403, 404)
+
+    client = _as(app, ids['laudante_id'])
+    pagina = client.get(f"/exames-imagem/{ids['exame_id']}/imagens")
+    assert pagina.status_code == 200
+    assert 'Google Drive' in pagina.get_data(as_text=True)
+
+    invalido = client.post(
+        f"/exames-imagem/{ids['exame_id']}/imagens",
+        data={'imagens': [(io.BytesIO(b'texto'), 'nota.txt')]},
+        content_type='multipart/form-data',
+    )
+    assert invalido.status_code == 400
+    with app.app_context():
+        assert db.session.get(ExameImagem, ids['exame_id']).arquivo_pdf_url is None
+
+    response = client.post(
+        f"/exames-imagem/{ids['exame_id']}/imagens",
+        data={'imagens': [(io.BytesIO(_png()), 'a.png'), (io.BytesIO(_png((90, 90, 90))), 'b.png')]},
+        content_type='multipart/form-data',
+    )
+    assert response.status_code == 302
+    assert f"/resultados/laudo/{ids['exame_id']}" in response.headers['Location']
+
+    with app.app_context():
+        exame = db.session.get(ExameImagem, ids['exame_id'])
+        assert exame.arquivo_pdf_filename.endswith('.pdf')
+        # A liberação para a clínica continua valendo depois do novo PDF.
+        assert exame.status == 'liberado_para_clinica'
+        assert exame.liberado_para_clinica is True
+    pdf = next(iter(enviados.values()))
+    assert pdf.startswith(b'%PDF') and _paginas(pdf) == 2
+
+
+def test_mcp_monta_pdf_com_links_do_drive(app, client, monkeypatch):
+    import security.url_safe as url_safe
+
+    _fake_upload(app, monkeypatch)
+    monkeypatch.setattr(
+        url_safe, 'safe_fetch_url',
+        lambda url, **kwargs: url_safe.SafeURLResponse(200, {'Content-Type': 'image/jpeg'}, _png()),
+    )
+    ids = _seed(app)
+    with app.app_context():
+        token = _mcp_token(ids['laudante_id'], 'profile exams:write exams:read')
+        token_outro = _mcp_token(ids['membro_id'], 'profile exams:write exams:read')
+
+    tools = client.post(
+        '/mcp', headers={'Authorization': f'Bearer {token}'},
+        json={'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list', 'params': {}},
+    ).get_json()['result']['tools']
+    assert 'montar_laudo_pdf_exame_imagem' in {tool['name'] for tool in tools}
+
+    # Exame ainda sem PDF: anexar sem arquivo devolve os links de envio.
+    anexo = _mcp_call(client, token, 'anexar_pdf_exame_imagem', {
+        'exame_id': ids['exame_id'], 'confirmar_gravacao': 'sim',
+    }).get_json()['result']['structuredContent']
+    assert anexo['pdf_anexado'] is False
+    assert f"/exames-imagem/{ids['exame_id']}/imagens" in anexo['envio_imagens_url']
+
+    links = ['https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0/view'] * 3
+    negado = _mcp_call(client, token_outro, 'montar_laudo_pdf_exame_imagem', {
+        'exame_id': ids['exame_id'], 'imagens': links, 'confirmar_gravacao': 'sim',
+    }).get_json()
+    assert 'error' in negado
+
+    resultado = _mcp_call(client, token, 'montar_laudo_pdf_exame_imagem', {
+        'exame_id': ids['exame_id'], 'imagens': links, 'confirmar_gravacao': 'sim',
+    }).get_json()['result']['structuredContent']
+    assert resultado['pdf_montado'] is True
+    assert resultado['imagens_incluidas'] == 3
+    with app.app_context():
+        exame = db.session.get(ExameImagem, ids['exame_id'])
+        assert exame.arquivo_pdf_url and exame.liberado_para_clinica is True

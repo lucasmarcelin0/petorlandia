@@ -110,6 +110,12 @@ def url_envio_pdf(exame, *, external: bool = True) -> str | None:
     return url_for('exames_imagem_anexar_pdf', exame_id=exame.id, _external=external)
 
 
+def url_envio_imagens(exame, *, external: bool = True) -> str | None:
+    if not exame or not getattr(exame, 'id', None) or not has_request_context():
+        return None
+    return url_for('exames_imagem_montar_laudo', exame_id=exame.id, _external=external)
+
+
 def mensagem_compartilhamento(exame) -> str:
     animal = getattr(getattr(exame, 'animal', None), 'name', None) or 'paciente'
     clinica = getattr(getattr(exame, 'clinica_requisitante', None), 'nome', None)
@@ -139,6 +145,7 @@ def resumo_portal(exame) -> dict:
         'codigo_acesso': formatar_codigo(codigo_acesso(exame.id)) if publicado else None,
         'mensagem_whatsapp': mensagem_compartilhamento(exame) if publicado else None,
         'envio_pdf_url': url_envio_pdf(exame),
+        'envio_imagens_url': url_envio_imagens(exame),
     }
     if not publicado:
         if not tem_conteudo(exame):

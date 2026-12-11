@@ -168,13 +168,25 @@
     "registrar_laudo_imagem": {
       "annotations": {
         "readOnlyHint": false,
-        "openWorldHint": false,
+        "openWorldHint": true,
         "destructiveHint": false
       },
       "justifications": {
         "read_only_justification": "Registers an image exam report and releases it to the requesting clinic after explicit confirmation.",
-        "open_world_justification": "Writes only inside PetOrlandia; the share message is returned to the user, not sent automatically.",
+        "open_world_justification": "May download the exam images from Google Drive links the user provides; writes only inside PetOrlandia and returns the share message to the user instead of sending it.",
         "destructive_justification": "Does not delete records or perform irreversible external actions."
+      }
+    },
+    "montar_laudo_pdf_exame_imagem": {
+      "annotations": {
+        "readOnlyHint": false,
+        "openWorldHint": true,
+        "destructiveHint": false
+      },
+      "justifications": {
+        "read_only_justification": "Builds the exam report PDF and stores it on the exam after explicit confirmation.",
+        "open_world_justification": "Downloads the exam images from Google Drive links the user provides; writes only inside PetOrlandia.",
+        "destructive_justification": "Replaces only the generated PDF of the exam; the report text and release status are kept."
       }
     },
     "listar_laudos_imagem": {
