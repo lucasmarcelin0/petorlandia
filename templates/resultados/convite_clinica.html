@@ -52,6 +52,26 @@
       </form>
     {% endif %}
   </section>
+
+  <section class="resultados-card mt-4" aria-labelledby="historico-titulo">
+    <h2 id="historico-titulo" class="h5"><i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i> Histórico da clínica</h2>
+    <p class="small mb-2">
+      A clínica já vê <strong>{{ historico.liberados }}</strong> laudo(s) seu(s) no portal.
+      {% if historico.pendentes %}
+        Outros <strong>{{ historico.pendentes }}</strong> laudo(s) emitido(s) para ela ainda não foram liberados.
+      {% endif %}
+    </p>
+    {% if historico.pendentes %}
+    <form method="post" action="{{ url_for('portal_liberar_historico_clinica', clinica_id=clinica.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button class="btn btn-outline-primary w-100" type="submit">
+        <i class="fa-solid fa-unlock" aria-hidden="true"></i> Liberar os {{ historico.pendentes }} laudo(s) anteriores para a clínica
+      </button>
+    </form>
+    {% else %}
+    <p class="small text-muted mb-0">Todos os laudos com conteúdo emitidos para esta clínica já estão liberados.</p>
+    {% endif %}
+  </section>
 </div>
 <script>
   document.querySelectorAll('[data-copiar]').forEach(function (botao) {

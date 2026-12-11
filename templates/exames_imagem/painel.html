@@ -438,6 +438,18 @@
               <form method="post" action="{{ url_for('exames_imagem_compartilhar', exame_id=exame.id) }}">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <input type="hidden" name="target" value="clinica">
+                {% if clinicas_destino and not exame.liberado_para_clinica %}
+                <label class="form-label small text-muted mb-1" for="destino-{{ exame.id }}">Liberar para</label>
+                <select class="form-select form-select-sm mb-2" id="destino-{{ exame.id }}" name="clinica_destino">
+                  {% if exame.clinica_requisitante and exame.clinica_requisitante not in clinicas_destino %}
+                  <option value="{{ exame.clinica_requisitante.id }}" selected>{{ exame.clinica_requisitante.nome }}</option>
+                  {% endif %}
+                  {% for clinica in clinicas_destino %}
+                  <option value="{{ clinica.id }}"{% if clinica.id == exame.clinica_requisitante_id %} selected{% endif %}>{{ clinica.nome }}</option>
+                  {% endfor %}
+                </select>
+                <input class="form-control form-control-sm mb-2" name="nome_clinica_destino" maxlength="120" placeholder="ou digite outra clínica" aria-label="Outra clínica">
+                {% endif %}
                 <button class="btn btn-outline-primary btn-sm btn-icon" type="submit">
                   <i class="fa-solid fa-link" aria-hidden="true"></i>
                   Gerar link da clinica

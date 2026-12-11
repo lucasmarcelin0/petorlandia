@@ -6469,6 +6469,23 @@ def _integration_find_or_create_tutor_for_clinic(user: User, clinic: Clinica, tu
     return tutor, True, provisional_email
 
 
+def _integration_normalize_pet_sex(raw) -> tuple[str | None, bool]:
+    """Sexo no padrão do cadastro (``Macho``/``Fêmea``) e se o laudo diz castrado.
+
+    Laudos trazem textos como "Fêmea (castrada)"; a coluna ``animal.sex`` tem
+    10 caracteres, então o texto livre derrubava o cadastro do paciente.
+    """
+    texto = unicodedata.normalize('NFKD', str(raw or '')).encode('ascii', 'ignore').decode().strip().lower()
+    if not texto or texto in {'-', '--', 'nao informado', 'n/i'}:
+        return None, False
+    castrado = any(chave in texto for chave in ('castrad', 'esteriliz', 'ovariohister', 'orquiect'))
+    if texto.startswith(('f', 'femea')):
+        return 'Fêmea', castrado
+    if texto.startswith(('m', 'macho')):
+        return 'Macho', castrado
+    return (str(raw).strip()[:10] or None), castrado
+
+
 def _integration_find_or_create_pet_for_tutor(user: User, clinic: Clinica, tutor: User, pet_data: dict):
     pet = _integration_find_existing_pet(tutor.id, pet_data)
     if pet:
@@ -6480,12 +6497,14 @@ def _integration_find_or_create_pet_for_tutor(user: User, clinic: Clinica, tutor
 
     species = _integration_resolve_species(pet_data.get('especie') or pet_data.get('species'))
     breed = _integration_resolve_breed(species, pet_data.get('raca') or pet_data.get('breed'))
+    sexo, castrado = _integration_normalize_pet_sex(pet_data.get('sexo') or pet_data.get('sex'))
     pet = Animal(
         name=(pet_data.get('nome') or pet_data.get('name') or '').strip() or 'Pet sem nome',
         species_id=species.id if species else None,
         breed_id=breed.id if breed else None,
-        sex=(pet_data.get('sexo') or pet_data.get('sex') or '').strip() or None,
-        age=(pet_data.get('idade') or pet_data.get('age') or '').strip() or None,
+        sex=sexo,
+        neutered=castrado,
+        age=(str(pet_data.get('idade') or pet_data.get('age') or '').strip()[:50] or None),
         user_id=tutor.id,
         added_by_id=user.id,
         clinica_id=clinic.id,
@@ -8281,8 +8300,16 @@ def _web_exame_imagem_history_context(highlight_id: int | None = None):
 def _web_render_exames_imagem(highlight_id: int | None = None):
     vet_profile = getattr(current_user, 'veterinario', None)
     history = _web_exame_imagem_history_context(highlight_id)
+    try:
+        from services.portal_resultados import clinicas_destino
+
+        destinos = clinicas_destino(current_user)
+    except Exception:  # noqa: BLE001 - a escolha da clínica é opcional na página
+        app.logger.exception('Falha ao listar clinicas de destino dos laudos')
+        destinos = []
     return render_template(
         'exames_imagem/painel.html',
+        clinicas_destino=destinos,
         exam_cards=history['cards'],
         history_filters=history['filters'],
         history_filter_options=history['filter_options'],
