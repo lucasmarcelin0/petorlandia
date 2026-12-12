@@ -79,11 +79,21 @@
         <p>{{ exame.animal.name }} · {{ exame.animal.species.name if exame.animal.species }} · {{ exame.animal.age or '' }}</p>
         <hr><div class="folha" id="prev-descricao"></div>
         <h3 class="h6 mt-4">Impressão diagnóstica</h3><div class="folha" id="prev-impressao_diagnostica"></div>
-        <hr><p>{{ exame.profissional.name }} · {{ exame.profissional.veterinario.crmv_exibicao or 'Confira seu CRMV' }}</p>
+        {% set profissional = exame.profissional %}
+        {% set vet = profissional.veterinario if profissional else none %}
+        {% set nome = (profissional.name if profissional else none) or exame.profissional_nome %}
+        {% set crmv = (vet.crmv_exibicao if vet else none) or exame.profissional_crmv %}
+        {% set pode_finalizar = vet and vet.pode_assinar and current_user.id == exame.profissional_id %}
+        <hr><p>{{ nome or 'Profissional não informado' }} · {{ crmv or 'CRMV não informado' }}</p>
         <div class="acoes">
           <button class="btn btn-outline-secondary" id="salvar">Salvar agora</button>
           <button class="btn btn-outline-primary" id="revisar">Marcar em revisão</button>
-          <label><input type="checkbox" id="conferido"> Conferi o paciente, o conteúdo clínico e as imagens. Aprovo esta versão com minha identificação profissional.</label>
+          {% if not profissional %}
+          <p class="alert alert-warning mt-3">Sem profissional vinculado. Você pode salvar e revisar o rascunho. Para finalizar, o laudo precisa estar vinculado à conta do responsável.</p>
+          {% elif not pode_finalizar %}
+          <p class="alert alert-warning mt-3">Apenas o responsável vinculado com CRMV próprio pode finalizar este laudo.</p>
+          {% endif %}
+          <label><input type="checkbox" id="conferido"{% if not pode_finalizar %} disabled{% endif %}> Conferi o paciente, o conteúdo clínico e as imagens. Aprovo esta versão com minha identificação profissional.</label>
           {% if exame.liberado_para_clinica or exame.liberado_para_tutor %}<p class="text-danger">A nova versão ficará visível para quem já tem acesso.</p>{% endif %}
           <button class="btn btn-success mt-2" id="finalizar" disabled>Finalizar PDF</button>
           <p class="small mt-2">A liberação para novos destinatários é feita separadamente.</p>

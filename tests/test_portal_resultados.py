@@ -2091,3 +2091,40 @@ def test_word_do_exame_apenas_com_pdf(app, monkeypatch):
     resposta = vet.get(f"/exames-imagem/{ids['exame_id']}/word")
     assert resposta.status_code == 200
     assert 'preservadas' in Document(io.BytesIO(resposta.data)).paragraphs[0].text
+
+
+def test_editor_sem_profissional_vinculado_preserva_autoria_e_revisao(app):
+    ids = _seed(app)
+    eid = ids['exame_id']
+    url = f'/exames-imagem/{eid}/editor'
+    with app.app_context():
+        db.session.get(User, ids['dono_rs_id']).role = 'admin'
+        exame = db.session.get(ExameImagem, eid)
+        exame.profissional_id = None
+        db.session.commit()
+
+    assert _as(app, ids['membro_id']).get(url).status_code in (403, 404)
+    admin = _as(app, ids['dono_rs_id'])
+    resposta = admin.get(url)
+    assert resposta.status_code == 200
+    html = resposta.get_data(as_text=True)
+    assert 'Robson Laudante · CRMV-SP 12345' in html
+    assert 'Sem profissional vinculado' in html
+    assert 'id="conferido" disabled' in html
+
+    corpo = dict(revisao=0, dados=dict(titulo='Radiografia', descricao='Texto revisado',
+                                     impressao_diagnostica='Conclusão revisada'))
+    revisao = admin.post(url+'?acao=revisar', json=corpo)
+    assert revisao.status_code == 200
+    corpo['revisao'] = revisao.json['revisao']
+    assert admin.post(url+'?acao=word', json=corpo).data.startswith(b'PK')
+    assert admin.post(url+'?acao=pdf', json=corpo).data.startswith(b'%PDF')
+    assert admin.post(url+'?acao=finalizar', json=dict(corpo, conferido=True)).status_code == 400
+    with app.app_context():
+        exame = db.session.get(ExameImagem, eid)
+        assert exame.profissional_id is None
+        assert exame.profissional_nome == 'Robson Laudante'
+        assert exame.descricao == 'Fígado com dimensões preservadas.'
+        exame.profissional_nome = exame.profissional_crmv = None
+        db.session.commit()
+    assert 'Profissional não informado · CRMV não informado' in admin.get(url).get_data(as_text=True)
