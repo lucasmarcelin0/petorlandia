@@ -762,7 +762,7 @@ class VeterinarianMembership(db.Model):
     def remaining_trial_days(self) -> int:
         if not self.trial_ends_at:
             return 0
-        delta = self.trial_ends_at - self._now()
+        delta = self._as_timezone_aware(self.trial_ends_at) - self._now()
         return max(math.ceil(delta.total_seconds() / 86400), 0)
 
     @property

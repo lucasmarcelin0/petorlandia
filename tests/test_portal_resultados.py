@@ -2272,3 +2272,116 @@ def test_editor_sem_profissional_vinculado_preserva_autoria_e_revisao(app):
         exame.profissional_nome = exame.profissional_crmv = None
         db.session.commit()
     assert 'Profissional não informado · CRMV não informado' in admin.get(url).get_data(as_text=True)
+
+
+# ---------------------------------------------------------------------------
+# Clínica que recebe laudos começa com os dias grátis do PetOrlândia
+# ---------------------------------------------------------------------------
+
+def test_clinica_que_ativa_com_crmv_comeca_avaliacao_gratuita(app):
+    from helpers import is_veterinarian
+    from models import VeterinarianMembership
+
+    ids = _seed(app)
+    clinica_id, token = _clinica_nova_com_convite(app, ids)
+    url = f'/resultados/acesso-clinica/{token}'
+    anonimo = _anonimo(app)
+
+    pagina = anonimo.get(url).get_data(as_text=True)
+    assert 'name="crmv"' in pagina
+    assert '30 dias grátis' in pagina
+
+    ok = anonimo.post(url, data={
+        'acao': 'ativar', 'nome': 'Dra. Aurora', 'email': 'aurora@example.com',
+        'telefone': '16988887777', 'senha': 'segredo1',
+        'crmv': ' 12 345 ', 'crmv_estado': 'mg',
+    })
+    assert ok.status_code == 302
+    with app.app_context():
+        usuario = User.query.filter_by(email='aurora@example.com').one()
+        assert usuario.worker == 'veterinario'
+        assert usuario.veterinario.crmv == '12345'
+        assert usuario.veterinario.crmv_estado == 'MG'
+        assert usuario.veterinario.clinica_id == clinica_id
+        assert db.session.get(Clinica, clinica_id).owner_id == usuario.id
+        membership = VeterinarianMembership.query.filter_by(veterinario_id=usuario.veterinario.id).one()
+        assert membership.is_trial_active()
+        assert 29 <= membership.remaining_trial_days() <= 30
+        assert is_veterinarian(usuario)
+        usuario_id = usuario.id
+
+    # Continua vendo só os laudos da própria clínica.
+    cliente = _as(app, usuario_id)
+    portal = cliente.get('/resultados?bem_vindo=1').get_data(as_text=True)
+    assert 'Mel' in portal
+    assert 'Sid' not in portal
+    assert 'Avaliação gratuita ativa' in portal
+    assert 'id="avaliacao-gratis"' not in portal
+
+
+def test_ativacao_sem_crmv_continua_funcionando_e_crmv_repetido_nao_ativa(app):
+    ids = _seed(app)
+    clinica_id, token = _clinica_nova_com_convite(app, ids)
+    url = f'/resultados/acesso-clinica/{token}'
+
+    # CRMV de outra conta: não cria conta nem toma o CRMV.
+    with app.app_context():
+        dono = db.session.get(User, ids['laudante_id'])
+        dono.veterinario.crmv = '777'
+        dono.veterinario.crmv_estado = 'SP'
+        db.session.commit()
+    repetido = _anonimo(app).post(url, data={
+        'acao': 'ativar', 'nome': 'Dra. X', 'email': 'x@example.com',
+        'telefone': '16988887777', 'senha': 'segredo1', 'crmv': '777', 'crmv_estado': 'SP',
+    })
+    assert repetido.status_code == 400
+    assert 'já está ligado a outra conta' in repetido.get_data(as_text=True)
+    sem_uf = _anonimo(app).post(url, data={
+        'acao': 'ativar', 'nome': 'Dra. X', 'email': 'x@example.com',
+        'telefone': '16988887777', 'senha': 'segredo1', 'crmv': '888',
+    })
+    assert sem_uf.status_code == 400
+    with app.app_context():
+        assert User.query.filter_by(email='x@example.com').first() is None
+        assert db.session.get(Clinica, clinica_id).owner_id is None
+
+    # Sem CRMV (recepção, por exemplo) o acesso aos laudos segue igual.
+    ok = _anonimo(app).post(url, data={
+        'acao': 'ativar', 'nome': 'Recepção', 'email': 'recepcao-nova@example.com',
+        'telefone': '16988887777', 'senha': 'segredo1',
+    })
+    assert ok.status_code == 302
+    with app.app_context():
+        usuario = User.query.filter_by(email='recepcao-nova@example.com').one()
+        assert usuario.veterinario is None
+        assert usuario.worker == 'colaborador'
+        usuario_id = usuario.id
+
+    # O portal oferece os dias grátis ao responsável e libera com o CRMV.
+    cliente = _as(app, usuario_id)
+    portal = cliente.get('/resultados').get_data(as_text=True)
+    assert 'id="avaliacao-gratis"' in portal
+    assert 'Mel' in portal
+    liberado = cliente.post('/resultados/avaliacao-gratis', data={'crmv': '4321', 'crmv_estado': 'RJ'})
+    assert liberado.status_code == 302
+    assert f'/clinica/{clinica_id}' in liberado.headers['Location']
+    with app.app_context():
+        usuario = db.session.get(User, usuario_id)
+        assert usuario.veterinario.crmv == '4321'
+        assert usuario.veterinario.clinica_id == clinica_id
+        assert usuario.veterinario.membership.is_trial_active()
+    assert 'id="avaliacao-gratis"' not in _as(app, usuario_id).get('/resultados').get_data(as_text=True)
+
+
+def test_avaliacao_gratis_so_para_dono_de_clinica(app):
+    ids = _seed(app)
+    # Recepção (não é dona) e laudante (já é veterinário) não usam a rota.
+    for user_id in (ids['membro_id'], ids['laudante_id'], ids['tutor_id']):
+        cliente = _as(app, user_id)
+        assert 'id="avaliacao-gratis"' not in cliente.get('/resultados').get_data(as_text=True)
+        resposta = cliente.post('/resultados/avaliacao-gratis', data={'crmv': '9999', 'crmv_estado': 'SP'})
+        assert resposta.status_code == 302
+    with app.app_context():
+        assert Veterinario.query.filter_by(crmv='9999').first() is None
+    anonimo = _anonimo(app).post('/resultados/avaliacao-gratis', data={'crmv': '9999', 'crmv_estado': 'SP'})
+    assert anonimo.status_code in (302, 401)

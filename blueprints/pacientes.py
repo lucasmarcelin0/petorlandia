@@ -602,6 +602,22 @@ def _portal_boas_vindas():
         'clinica': clinica,
         'laudante_nome': getattr(laudante, 'name', None),
         'equipe_url': url_for('clinic_detail', clinica_id=clinica.id) if clinica.owner_id == current_user.id else None,
+        'avaliacao': _portal_avaliacao_ativa(clinica),
+    }
+
+
+def _portal_avaliacao_ativa(clinica):
+    """Dias grátis em curso do usuário, com o link para conhecer a clínica."""
+    from helpers import has_veterinarian_profile
+
+    if not has_veterinarian_profile(current_user):
+        return None
+    membership = getattr(current_user.veterinario, 'membership', None)
+    if membership is None or not membership.is_trial_active():
+        return None
+    return {
+        'dias': membership.remaining_trial_days(),
+        'url': url_for('clinic_detail', clinica_id=clinica.id) + '#clinica',
     }
 
 
@@ -622,6 +638,9 @@ def portal_resultados():
         'bem_vindo': None,
         'busca': portal.normalizar_busca(request.args.get('busca')),
         'eh_equipe_clinica': False,
+        'avaliacao_clinica': None,
+        'ufs': sorted(_PORTAL_UFS),
+        'dias_avaliacao': current_app.config.get('VETERINARIAN_TRIAL_DAYS', 30),
     }
     if current_user.is_authenticated:
         busca = contexto['busca']
@@ -640,6 +659,11 @@ def portal_resultados():
         if contexto['eh_laudante']:
             contexto['clinicas_atendidas'] = portal.clinicas_atendidas(current_user)
         contexto['eh_equipe_clinica'] = bool(portal.clinicas_solicitantes_do_usuario(current_user))
+        try:
+            contexto['avaliacao_clinica'] = _portal_clinica_para_avaliacao(current_user)
+        except Exception as exc:  # noqa: BLE001 - o convite da avaliação nunca derruba o portal
+            db.session.rollback()
+            current_app.logger.warning('Convite de avaliação indisponível no portal: %s', exc)
         if request.args.get('bem_vindo') == '1':
             try:
                 contexto['bem_vindo'] = _portal_boas_vindas()
@@ -652,6 +676,32 @@ def portal_resultados():
         portal=portal,
         **contexto,
     )
+
+
+@bp.route('/resultados/avaliacao-gratis', methods=['POST'])
+@login_required
+@limiter.limit('10 per minute; 30 per hour', methods=['POST'])
+def portal_avaliacao_gratis():
+    """Dono de clínica que recebe laudos começa os dias grátis informando o CRMV."""
+    clinica = _portal_clinica_para_avaliacao(current_user)
+    if clinica is None:
+        flash('A avaliação gratuita é para o responsável veterinário da clínica.', 'info')
+        return redirect(url_for('portal_resultados'))
+    crmv, uf = _portal_crmv_informado()
+    erro = _portal_erro_crmv(crmv, uf, current_user) if (crmv or uf) else 'Informe o CRMV e a UF.'
+    if erro:
+        flash(erro, 'danger')
+        return redirect(url_for('portal_resultados') + '#avaliacao-gratis')
+    membership = _portal_ativar_avaliacao(current_user, clinica, crmv, uf)
+    db.session.commit()
+    track_event('portal_clinica_avaliacao_iniciada', channel='web')
+    dias = membership.remaining_trial_days() if membership is not None else current_app.config.get('VETERINARIAN_TRIAL_DAYS', 30)
+    flash(
+        f'Avaliação gratuita ativada: {dias} dias com agenda, prontuário, receitas, vacinas e '
+        'todas as ferramentas da clínica, sem cartão.',
+        'success',
+    )
+    return redirect(url_for('clinic_detail', clinica_id=clinica.id) + '#clinica')
 
 
 @bp.route('/resultados/acessar', methods=['POST'])
@@ -1053,6 +1103,73 @@ def _portal_avisar_laudante(convite, clinica, usuario):
     ))
 
 
+_PORTAL_UFS = frozenset((
+    'AC', 'AL', 'AP', 'AM', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA', 'MT', 'MS', 'MG', 'PA',
+    'PB', 'PR', 'PE', 'PI', 'RJ', 'RN', 'RS', 'RO', 'RR', 'SC', 'SP', 'SE', 'TO',
+))
+
+
+def _portal_crmv_informado():
+    """CRMV e UF do formulário, normalizados; ``(None, None)`` se vazios."""
+    crmv = re.sub(r'\s+', '', request.form.get('crmv') or '').upper()[:20]
+    uf = (request.form.get('crmv_estado') or '').strip().upper()
+    return (crmv or None), (uf or None)
+
+
+def _portal_erro_crmv(crmv, uf, usuario=None):
+    """Mensagem de erro do CRMV informado ou ``None`` se puder ser usado."""
+    from models import Veterinario
+
+    if not crmv and not uf:
+        return None
+    if not crmv or not any(ch.isdigit() for ch in crmv) or len(crmv) < 2:
+        return 'Confira o número do CRMV.'
+    if uf not in _PORTAL_UFS:
+        return 'Selecione a UF do CRMV.'
+    existente = Veterinario.query.filter(
+        func.upper(Veterinario.crmv) == crmv,
+        func.upper(Veterinario.crmv_estado) == uf,
+    ).first()
+    if existente is not None and (usuario is None or existente.user_id != usuario.id):
+        return (
+            'Este CRMV já está ligado a outra conta do PetOrlândia. '
+            'Entre com ela ou fale com o suporte.'
+        )
+    return None
+
+
+def _portal_ativar_avaliacao(usuario, clinica, crmv, uf):
+    """Perfil veterinário com a avaliação gratuita para o responsável da clínica.
+
+    É o mesmo caminho de quem cria a clínica marcando "sou veterinário": a
+    avaliação nasce com o perfil profissional (CRMV), então ganha os dias
+    grátis de todas as ferramentas. Conta que já é veterinária fica como está.
+    """
+    from helpers import ensure_veterinarian_membership, grant_veterinarian_role, has_veterinarian_profile
+
+    if has_veterinarian_profile(usuario):
+        return ensure_veterinarian_membership(usuario.veterinario)
+    vet = grant_veterinarian_role(usuario, crmv=crmv, clinica=clinica)
+    vet.crmv_estado = uf
+    if not getattr(usuario, 'clinica_id', None):
+        usuario.clinica_id = clinica.id
+    db.session.add_all([vet, usuario])
+    return getattr(vet, 'membership', None)
+
+
+def _portal_clinica_para_avaliacao(usuario):
+    """Clínica de que o usuário é dono e na qual pode começar a avaliação."""
+    from helpers import has_veterinarian_profile
+
+    if not getattr(usuario, 'is_authenticated', False) or has_veterinarian_profile(usuario):
+        return None
+    clinica_id = getattr(usuario, 'clinica_id', None)
+    clinica = db.session.get(Clinica, clinica_id) if clinica_id else None
+    if clinica is not None and clinica.owner_id == usuario.id:
+        return clinica
+    return Clinica.query.filter_by(owner_id=usuario.id).order_by(Clinica.id).first()
+
+
 def _portal_vincular_responsavel(convite, clinica, usuario, telefone=None, email=None):
     from document_utils import normalize_phone
     from template_filters import normalize_email
@@ -1081,6 +1198,7 @@ def portal_acesso_clinica(token):
     from flask_login import login_user
 
     from app import find_users_by_phone
+    from helpers import has_veterinarian_profile
     from blueprints.auth import enviar_link_redefinicao_senha, pode_receber_link_de_senha
     from document_utils import is_valid_phone, normalize_phone
     from services import portal_resultados as portal
@@ -1115,6 +1233,8 @@ def portal_acesso_clinica(token):
         'nome': (request.form.get('nome') or '').strip(),
         'email': (request.form.get('email') or '').strip(),
         'telefone': (request.form.get('telefone') or '').strip(),
+        'crmv': (request.form.get('crmv') or '').strip()[:20],
+        'crmv_estado': (request.form.get('crmv_estado') or '').strip().upper()[:2],
     }
     erros = []
     pode_enviar_senha = bool(dono and pode_receber_link_de_senha(dono))
@@ -1150,11 +1270,18 @@ def portal_acesso_clinica(token):
                     '(o mesmo que recebe os laudos).'
                 )
             else:
-                _portal_vincular_responsavel(convite, clinica, current_user, telefone=telefone, email=current_user.email)
-                db.session.commit()
-                track_event('portal_clinica_ativada', channel='web')
-                flash(f'Pronto! Sua conta agora acessa os laudos {clinica_com_artigo(clinica.nome, "de")}.', 'success')
-                return redirect(url_for('portal_resultados', bem_vindo=1))
+                crmv, uf = _portal_crmv_informado()
+                erro_crmv = _portal_erro_crmv(crmv, uf, current_user)
+                if erro_crmv:
+                    erros.append(erro_crmv)
+                else:
+                    _portal_vincular_responsavel(convite, clinica, current_user, telefone=telefone, email=current_user.email)
+                    if crmv:
+                        _portal_ativar_avaliacao(current_user, clinica, crmv, uf)
+                    db.session.commit()
+                    track_event('portal_clinica_ativada', channel='web')
+                    flash(f'Pronto! Sua conta agora acessa os laudos {clinica_com_artigo(clinica.nome, "de")}.', 'success')
+                    return redirect(url_for('portal_resultados', bem_vindo=1))
         elif estado == 'ativar':
             email = normalize_email(dados['email']) or ''
             senha = request.form.get('senha') or ''
@@ -1171,6 +1298,10 @@ def portal_acesso_clinica(token):
                 # A página mostra um campo só, com o botão de ver a senha;
                 # a repetição continua valendo para quem a enviar.
                 erros.append('As senhas não conferem.')
+            crmv, uf = _portal_crmv_informado()
+            erro_crmv = _portal_erro_crmv(crmv, uf)
+            if erro_crmv:
+                erros.append(erro_crmv)
             existente = User.query.filter(func.lower(User.email) == email).first() if email else None
             if not erros and existente:
                 estado = 'email_em_uso'
@@ -1202,6 +1333,8 @@ def portal_acesso_clinica(token):
                 db.session.add(usuario)
                 db.session.flush()
                 _portal_vincular_responsavel(convite, clinica, usuario, telefone=telefone, email=email)
+                if crmv:
+                    _portal_ativar_avaliacao(usuario, clinica, crmv, uf)
                 db.session.commit()
                 login_user(usuario)
                 track_event('portal_clinica_ativada', channel='web')
@@ -1233,6 +1366,9 @@ def portal_acesso_clinica(token):
         laudante=laudante,
         laudante_whatsapp=laudante_whatsapp,
         convite_url=portal.url_acesso_clinica(convite),
+        ufs=sorted(_PORTAL_UFS),
+        dias_avaliacao=current_app.config.get('VETERINARIAN_TRIAL_DAYS', 30),
+        ja_veterinario=bool(current_user.is_authenticated and has_veterinarian_profile(current_user)),
     ), status
 
 
