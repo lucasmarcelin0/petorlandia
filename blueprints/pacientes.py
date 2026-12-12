@@ -318,6 +318,7 @@ def exames_imagem_painel():
 
     payload = {
         'nome_clinica': form.get('nome_clinica'),
+        'criar_nova': form.get('criar_nova'),
         'email_clinica': form.get('email_clinica'),
         'telefone_clinica': form.get('telefone_clinica'),
         'nome_tutor': form.get('nome_tutor'),

@@ -6393,9 +6393,13 @@ def _integration_find_or_create_external_clinic(user: User, clinic_data: dict, *
             existing = query.first()
             if not existing:
                 opcoes = '; '.join(f'{c.nome} (clinica_id {c.id})' for c in candidatas[:6])
+                if len(candidatas) > 1:
+                    inicio = f'O nome "{clinic_name}" serve para mais de uma clinica atendida: {opcoes}. '
+                else:
+                    inicio = f'O nome "{clinic_name}" parece com uma clinica atendida, mas nao e igual: {opcoes}. '
                 raise ValueError(
-                    f'O nome "{clinic_name}" serve para mais de uma clinica atendida: {opcoes}. '
-                    'Pergunte qual e envie clinica_id ou o nome completo. '
+                    inicio
+                    + 'Pergunte qual e envie clinica_id ou o nome completo. '
                     'Se for uma clinica nova, envie criar_nova=true.'
                 )
     if existing is None:

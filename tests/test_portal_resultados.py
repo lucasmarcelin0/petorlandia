@@ -1449,6 +1449,74 @@ def test_clinica_atendida_e_achada_pelo_nome_curto(app):
         db.session.rollback()
 
 
+def test_nome_que_diverge_nao_leva_o_laudo_para_outra_clinica(app):
+    """"Teste Portal Beta" não pode cair na "Teste Portal Alfa" já atendida."""
+    from app import _integration_find_or_create_external_clinic
+    from services.portal_resultados import localizar_clinica_atendida
+
+    ids = _seed(app)
+    parceiras = _parceiras_convidadas(app, ids)
+    with app.app_context():
+        alfa = Clinica(nome='Clínica Teste Portal Alfa', telefone='31900000001')
+        db.session.add(alfa)
+        db.session.flush()
+        db.session.add(ExternalOnboardingInvite(
+            token='tok-alfa', invite_type='clinic', clinica_id=alfa.id,
+            created_by_id=ids['laudante_id'], expires_at=utcnow() + timedelta(days=30),
+        ))
+        db.session.commit()
+        laudante = db.session.get(User, ids['laudante_id'])
+
+        assert localizar_clinica_atendida(laudante, 'Clínica Teste Portal Beta') == (None, [alfa])
+        assert localizar_clinica_atendida(laudante, 'Teste Portal Alfa') == (alfa, [])
+        # Os nomes curtos das parceiras continuam sendo achados.
+        assert localizar_clinica_atendida(laudante, 'UBS Pet')[0].id == parceiras['UBS Vet - Clínica Veterinária 24h']
+        assert localizar_clinica_atendida(laudante, 'Clinica veterinaria Solaris (barreiro)')[0].id == parceiras['Solares Clínica Veterinária']
+
+        total = Clinica.query.count()
+        try:
+            _integration_find_or_create_external_clinic(laudante, {'nome': 'Clínica Teste Portal Beta'}, aproximado=True)
+        except ValueError as exc:
+            assert 'Clínica Teste Portal Alfa' in str(exc) and 'criar_nova' in str(exc)
+        else:
+            raise AssertionError('nome divergente deveria pedir confirmação')
+        beta, criada = _integration_find_or_create_external_clinic(
+            laudante, {'nome': 'Clínica Teste Portal Beta', 'criar_nova': True}, aproximado=True,
+        )
+        assert criada is True and beta.id != alfa.id and Clinica.query.count() == total + 1
+        db.session.rollback()
+
+
+def test_mcp_nao_registra_laudo_nem_dono_na_clinica_de_nome_parecido(app, client, monkeypatch):
+    _fake_upload(app, monkeypatch)
+    ids = _seed(app)
+    with app.app_context():
+        alfa = Clinica(nome='Clínica Teste Portal Alfa', telefone='31900000001')
+        db.session.add(alfa)
+        db.session.flush()
+        db.session.add(ExternalOnboardingInvite(
+            token='tok-alfa', invite_type='clinic', clinica_id=alfa.id,
+            created_by_id=ids['laudante_id'], expires_at=utcnow() + timedelta(days=30),
+        ))
+        db.session.commit()
+        alfa_id = alfa.id
+        token = _mcp_token(ids['laudante_id'], 'profile exams:write exams:read tutors:write pets:write')
+    argumentos = {
+        'tipo_exame': 'Ultrassonografia abdominal', 'data_exame': '2026-12-05',
+        'nome_clinica': 'Clínica Teste Portal Beta', 'email_clinica': 'beta@clinica-teste.com.br',
+        'nome_animal': 'Mel', 'nome_tutor': 'Carla', 'laudo_texto': 'Baço aumentado.', 'confirmar_gravacao': 'sim',
+    }
+    resposta = _mcp_call(client, token, 'registrar_laudo_imagem', argumentos).get_json()
+    assert 'error' in resposta and 'Clínica Teste Portal Alfa' in resposta['error']['message']
+    with app.app_context():
+        alfa = db.session.get(Clinica, alfa_id)
+        assert alfa.owner_id is None
+        assert ExameImagem.query.filter_by(clinica_requisitante_id=alfa_id).count() == 0
+    nova = _mcp_call(client, token, 'registrar_laudo_imagem', {**argumentos, 'criar_nova_clinica': True}).get_json()
+    dados = nova['result']['structuredContent']
+    assert dados['clinica']['id'] != alfa_id and dados['clinica']['nome'] == 'Clínica Teste Portal Beta'
+
+
 def test_mcp_registra_laudo_para_clinica_pelo_nome_curto(app, client, monkeypatch):
     _fake_upload(app, monkeypatch)
     ids = _seed(app)

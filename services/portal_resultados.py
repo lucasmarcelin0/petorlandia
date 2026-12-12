@@ -721,7 +721,9 @@ def localizar_clinica_atendida(user, nome) -> tuple:
     Devolve ``(clinica, [])`` quando uma só se destaca, ``(None, candidatas)``
     quando o nome serve para mais de uma e ``(None, [])`` quando nenhuma
     corresponde. "UBS Pet" acha "UBS Vet - Clínica Veterinária 24h"; "Una"
-    sozinho serve para as duas unidades Una e volta como ambíguo.
+    sozinho serve para as duas unidades Una e volta como ambíguo. Nomes que
+    divergem dos dois lados ("Teste Portal Beta" x "Teste Portal Alfa") nunca
+    são escolhidos sozinhos: voltam como candidatas para confirmar.
     """
     alvo = _normalizar_nome_clinica(nome)
     if not alvo:
@@ -751,6 +753,7 @@ def localizar_clinica_atendida(user, nome) -> tuple:
         return 1.0 / frequencia.get(palavra, 1)
 
     pontuadas = []
+    divergentes = []
     for clinica in clinicas:
         palavras = palavras_por_clinica[clinica.id]
         if not palavras:
@@ -769,9 +772,22 @@ def localizar_clinica_atendida(user, nome) -> tuple:
             cobertas_clinica / sum(peso(q) for q in palavras),
         )
         if pontos >= PONTUACAO_MINIMA_CLINICA:
-            pontuadas.append((pontos, clinica))
+            # "Teste Portal Beta" x "Teste Portal Alfa": cada nome tem uma
+            # palavra própria que o outro não tem. Nome curto ("UBS Pet") ou
+            # com um complemento ("Solaris (barreiro)") continua valendo; já
+            # nomes que divergem dos dois lados nunca são escolhidos sozinhos:
+            # o laudo iria para a clínica errada. Viram opção para confirmar.
+            sobra_consulta = any(not any(_palavras_parecidas(p, q) for q in palavras) for p in consulta)
+            sobra_clinica = any(not any(_palavras_parecidas(q, p) for p in consulta) for q in palavras)
+            if sobra_consulta and sobra_clinica:
+                divergentes.append((pontos, clinica))
+            else:
+                pontuadas.append((pontos, clinica))
     if not pontuadas:
-        return None, []
+        if not divergentes:
+            return None, []
+        divergentes.sort(key=lambda item: (-item[0], item[1].nome or ''))
+        return None, [clinica for _pontos, clinica in divergentes]
     pontuadas.sort(key=lambda item: (-item[0], item[1].nome or ''))
     melhor_pontos, melhor = pontuadas[0]
     empatadas = [clinica for pontos, clinica in pontuadas if melhor_pontos - pontos < 0.2]
