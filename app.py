@@ -7350,7 +7350,7 @@ def _integration_find_or_create_exame_image_entities(user: User, payload: dict):
     return clinic, clinic_created, tutor, tutor_created, tutor_provisional_email, animal
 
 
-def _integration_create_exame_imagem(user: User, payload: dict):
+def _integration_create_exame_imagem(user: User, payload: dict, *, rascunho_privado=False):
     if not _integration_ensure_exam_image_table():
         raise ValueError('Nao foi possivel preparar a tabela de exames de imagem.')
     tipo_exame = (payload.get('tipo_exame') or payload.get('tipo') or '').strip()
@@ -7377,6 +7377,12 @@ def _integration_create_exame_imagem(user: User, payload: dict):
     )
     db.session.add(exame)
     db.session.flush()
+    if rascunho_privado:
+        from models.consulta import LaudoTrabalho
+        dados = dict(descricao=exame.descricao or '', impressao_diagnostica=exame.impressao_diagnostica or '')
+        db.session.add(LaudoTrabalho(exame_id=exame.id, dados=dados))
+        exame.descricao = exame.impressao_diagnostica = None
+        exame.status = 'rascunho'
     db.session.commit()
     return {
         'exame': _integration_serialize_exame_imagem(exame, user),
@@ -7399,6 +7405,8 @@ def _integration_store_exame_pdf(user: User, exame: ExameImagem, file_ref: dict)
         raise ValueError('Apenas arquivos PDF sao aceitos neste fluxo.')
     if not original_name.lower().endswith('.pdf'):
         raise ValueError('O arquivo do laudo deve ter extensao .pdf.')
+    from services.central_laudos import arquivar
+    arquivar(exame)
     stored_url, safe_name = _integration_download_and_store_laudo_file(file_ref)
     documento = _integration_add_exam_document(user, exame.animal, stored_url, safe_name, exame.tipo_exame)
     if documento:
@@ -7892,7 +7900,10 @@ def _integration_link_document_to_exam(exame: ExameImagem, documento: AnimalDocu
 def _integration_reconcile_exam_documents(animal: Animal, exames: list[ExameImagem]) -> bool:
     if not animal or not exames:
         return False
-    unlinked = [exame for exame in exames if not exame.documento_id or not exame.arquivo_pdf_url]
+    from models.consulta import LaudoTrabalho
+    # Um rascunho não herda um documento antigo só porque o paciente tem um único PDF.
+    unlinked = [exame for exame in exames if (not exame.documento_id or not exame.arquivo_pdf_url)
+                and not (exame.status == 'rascunho' and db.session.get(LaudoTrabalho, exame.id))]
     if not unlinked:
         return False
 
@@ -7937,11 +7948,21 @@ def _integration_release_exame_imagem(user: User, payload: dict, *, target: str)
     if not exame:
         raise ValueError('Exame de imagem nao encontrado.')
     clinic_id = _integration_user_clinic_id(user)
+    if exame.status == 'rascunho' and not exame.arquivo_pdf_url:
+        from models.consulta import LaudoTrabalho
+        if db.session.get(LaudoTrabalho, exame.id):
+            raise ValueError('Revise e finalize o laudo no editor antes de liberar.')
     if target == 'clinica':
         if not (getattr(user, 'role', '') == 'admin' or exame.profissional_id == user.id):
             raise PermissionError('Somente o ultrassonografista criador ou admin pode liberar para a clinica.')
         if payload.get('clinica_id') and int(payload.get('clinica_id')) != exame.clinica_requisitante_id:
             raise ValueError('clinica_id nao corresponde a clinica requisitante do exame.')
+        if not exame.liberado_para_clinica:
+            from models.consulta import LaudoTrabalho
+            trabalho = db.session.get(LaudoTrabalho, exame.id)
+            if trabalho and trabalho.solicitante_id:
+                db.session.add(Notification(user_id=trabalho.solicitante_id, channel='app', kind='laudo',
+                    message=f'Laudo #{exame.id} disponível no Portal de Resultados.'))
         exame.liberado_para_clinica = True
         exame.data_liberacao_clinica = datetime.now(BR_TZ)
         exame.status = 'liberado_para_clinica'
@@ -8161,10 +8182,12 @@ def _web_user_can_manage_exame_imagem(user: User, exame: ExameImagem) -> bool:
     return bool(role == 'admin' or getattr(exame, 'profissional_id', None) == getattr(user, 'id', None))
 
 
-def _integration_store_exame_pdf_upload(user: User, exame: ExameImagem, file_storage):
+def _integration_store_exame_pdf_upload(user: User, exame: ExameImagem, file_storage, *, commit=True):
     if not file_storage or not getattr(file_storage, 'filename', ''):
         return _integration_serialize_exame_imagem(exame, user)
 
+    from services.central_laudos import arquivar
+    arquivar(exame)
     original_name = secure_filename(file_storage.filename or 'laudo.pdf') or 'laudo.pdf'
     if not original_name.lower().endswith('.pdf'):
         raise ValueError('O arquivo do laudo deve ser um PDF.')
@@ -8194,6 +8217,8 @@ def _integration_store_exame_pdf_upload(user: User, exame: ExameImagem, file_sto
     exame.arquivo_pdf_size = file_size
     exame.status = 'finalizado'
     db.session.add(exame)
+    if not commit:
+        return
     db.session.commit()
     if exame.liberado_para_clinica and exame.clinica_requisitante_id:
         from services import google_drive

@@ -100,6 +100,9 @@
       {% if current_user.is_authenticated %}
 
 
+        {% if eh_equipe_clinica or eh_laudante %}
+          <a class="btn btn-primary mb-3" href="{{ url_for('central_laudos') }}">Central de laudos e solicitações</a>
+        {% endif %}
         {% if eh_laudante or emitidos %}
         <section class="resultados-card mb-4" aria-labelledby="emitidos-titulo">
           <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
@@ -112,7 +115,7 @@
           </div>
           {% if eh_laudante %}
           <p class="small text-muted mb-3">
-            Também dá para registrar pelo Claude ou ChatGPT com o conector PetOrlândia:
+            Use o conector MCP no Claude ou ChatGPT para salvar um rascunho privado com o protocolo do exame. Para um laudo final já revisado,
             peça “registre o laudo de ultrassom/raio-X do paciente … para a clínica …”.
             O retorno traz o link, o protocolo e o código para enviar à clínica.
           </p>

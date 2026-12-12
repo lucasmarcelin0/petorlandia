@@ -335,11 +335,11 @@ def exames_imagem_painel():
         'impressao_diagnostica': form.get('impressao_diagnostica'),
         'profissional_nome': form.get('profissional_nome') or getattr(current_user, 'name', None),
         'profissional_crmv': form.get('profissional_crmv') or getattr(getattr(current_user, 'veterinario', None), 'crmv', None),
-        'finalizar': True,
+        'finalizar': has_pdf_upload,
     }
 
     try:
-        result = _integration_create_exame_imagem(current_user, payload)
+        result = _integration_create_exame_imagem(current_user, payload, rascunho_privado=not has_pdf_upload)
         exame = db.session.get(ExameImagem, result['exame']['id'])
         if has_pdf_upload:
             _integration_store_exame_pdf_upload(current_user, exame, pdf_file)
@@ -375,6 +375,8 @@ def exames_imagem_painel():
         flash(str(exc), 'warning')
         return _web_render_exames_imagem(), 400
 
+    if not has_pdf_upload:
+        return redirect(url_for('editor_laudo', exame_id=exame.id))
     flash('Laudo salvo e acessos preparados.', 'success')
     return redirect(url_for('exames_imagem_painel', exame_id=exame.id))
 
@@ -402,6 +404,10 @@ def _exame_imagem_definir_clinica_destino(exame, form):
             raise PermissionError('Você só pode liberar para clínicas que atende.')
     if destino.id == exame.clinica_requisitante_id:
         return
+    from models.consulta import LaudoTrabalho
+    trabalho = db.session.get(LaudoTrabalho, exame.id)
+    if trabalho and trabalho.solicitante_id:
+        raise ValueError('Uma solicitação só pode ser entregue à clínica de origem.')
     if exame.liberado_para_clinica:
         raise ValueError(
             'Este exame já foi liberado para outra clínica. Para enviar a mais uma clínica, '
@@ -749,7 +755,7 @@ def exames_imagem_baixar_word(exame_id):
         abort(403)
 
     imagens = galeria.carregar(exame)
-    if not (exame.descricao or exame.impressao_diagnostica or imagens):
+    if not (exame.arquivo_pdf_url or exame.descricao or exame.impressao_diagnostica or imagens):
         flash('O exame ainda não tem texto do laudo nem imagens para gerar o Word.', 'warning')
         return redirect(url_for('portal_resultado_logado', exame_id=exame.id))
 
@@ -761,7 +767,17 @@ def exames_imagem_baixar_word(exame_id):
         except Exception as exc:  # noqa: BLE001 - sem o PDF, o Word sai só com o texto
             current_app.logger.warning('PDF do exame %s indisponível para o Word: %s', exame.id, exc)
 
-    arquivo = gerar_docx_laudo_imagem(exame, imagens, pdf_anexado=pdf_anexado)
+    try:
+        if exame.arquivo_pdf_url and not (exame.descricao or exame.impressao_diagnostica):
+            from services.laudo_imagem_docx import word_de_pdf
+            arquivo = word_de_pdf(pdf_anexado)
+        else:
+            arquivo = gerar_docx_laudo_imagem(exame, imagens, pdf_anexado=pdf_anexado)
+    except Exception:
+        current_app.logger.exception('Falha ao converter exame %s em Word', exame.id)
+        flash('Falha na conversão. Confira se o PDF abre e tem texto selecionável ou use o editor.', 'warning')
+        return redirect(url_for('portal_resultado_logado', exame_id=exame.id))
+    _portal_registrar_acesso(exame, 'word')
     track_event('laudo_imagem_word_baixado', channel='web')
     response = current_app.response_class(arquivo, mimetype=MIMETYPE_DOCX)
     response.headers['Content-Disposition'] = f'attachment; filename="{nome_arquivo_docx(exame)}"'
@@ -5392,3 +5408,5 @@ def carteirinha_qr(token):
     img.save(buffer)
     buffer.seek(0)
     return send_file(buffer, mimetype='image/png')
+
+from blueprints import laudos  # noqa: E402,F401 - registra as rotas no mesmo blueprint

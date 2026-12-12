@@ -35,7 +35,7 @@ def arquivos(exame) -> list:
         return []
 
 
-def salvar(exame, imagens: list[bytes], origens: list[str] | None = None) -> int:
+def salvar(exame, imagens: list[bytes], origens: list[str] | None = None, *, commit=True) -> int:
     """Troca a galeria do exame pelas imagens novas (já preparadas em JPEG).
 
     Os arquivos antigos continuam no armazenamento; só deixam a galeria.
@@ -68,7 +68,8 @@ def salvar(exame, imagens: list[bytes], origens: list[str] | None = None) -> int
         ))
     ExameImagemArquivo.query.filter_by(exame_imagem_id=exame.id).delete(synchronize_session=False)
     db.session.add_all(novas)
-    db.session.commit()
+    if commit:
+        db.session.commit()
     return len(novas)
 
 

@@ -925,3 +925,48 @@ class Vacina(db.Model):
         db.ForeignKey('user.id', ondelete='SET NULL'),
         nullable=True,
     )
+
+
+class LaudoTrabalho(db.Model):
+    """Conteúdo privado. Não faz parte do prontuário nem do portal público."""
+    __tablename__ = 'laudo_trabalho'
+    exame_id = db.Column(db.Integer, db.ForeignKey('exame_imagem.id', ondelete='CASCADE'), primary_key=True)
+    revisao = db.Column(db.Integer, nullable=False, default=1)
+    __mapper_args__ = {'version_id_col': revisao}
+    dados = db.Column(db.JSON, nullable=False, default=dict)
+    etapa = db.Column(db.String(32), nullable=False, default='Em elaboração')
+    origem = db.Column(db.String(32), nullable=False, default='Web')
+    correcao = db.Column(db.Text)
+    prazo = db.Column(db.Date)
+    urgente = db.Column(db.Boolean, nullable=False, default=False)
+    agenda = db.Column(db.JSON, nullable=False, default=dict)
+    solicitante_id = db.Column(db.Integer, db.ForeignKey('user.id', ondelete='SET NULL'))
+    atualizado = db.Column(db.DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
+
+
+class LaudoVersao(db.Model):
+    __tablename__ = 'laudo_versao'
+    id = db.Column(db.Integer, primary_key=True)
+    exame_id = db.Column(db.Integer, db.ForeignKey('exame_imagem.id', ondelete='CASCADE'), nullable=False, index=True)
+    autor_id = db.Column(db.Integer, db.ForeignKey('user.id', ondelete='SET NULL'))
+    criado = db.Column(db.DateTime(timezone=True), nullable=False, default=utcnow)
+    url = db.Column(db.String(500), nullable=False)
+    resumo = db.Column(db.String(64))
+    dados = db.Column(db.JSON, nullable=False)
+
+
+class LaudoModelo(db.Model):
+    __tablename__ = 'laudo_modelo'
+    id = db.Column(db.Integer, primary_key=True)
+    autor_id = db.Column(db.Integer, db.ForeignKey('user.id', ondelete='CASCADE'), nullable=False, index=True)
+    clinica_id = db.Column(db.Integer, db.ForeignKey('clinica.id', ondelete='CASCADE'))
+    nome = db.Column(db.String(100), nullable=False)
+    dados = db.Column(db.JSON, nullable=False)
+    logo = deferred(db.Column(db.LargeBinary))
+
+
+class LaudoFoto(db.Model):
+    __tablename__ = 'laudo_foto'
+    id = db.Column(db.Integer, primary_key=True)
+    exame_id = db.Column(db.Integer, db.ForeignKey('exame_imagem.id', ondelete='CASCADE'), nullable=False, index=True)
+    imagem = deferred(db.Column(db.LargeBinary, nullable=False))

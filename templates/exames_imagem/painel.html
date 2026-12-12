@@ -160,8 +160,9 @@
     <div>
       <div class="page-kicker">Exames de imagem</div>
       <h1 class="h3 fw-bold mb-1">Laudos e acessos</h1>
-      <div class="text-muted">Operacao do ultrassonografista</div>
+      <div class="text-muted">Sem PDF, você começa um rascunho privado. Selecione os acessos somente para documentos finais.</div>
     </div>
+    <a class="btn btn-primary" href="{{ url_for('central_laudos') }}">Central de laudos</a>
     <a class="btn btn-outline-secondary btn-icon" href="{{ url_for('appointments') }}">
       <i class="fa-solid fa-calendar-days" aria-hidden="true"></i>
       Agenda
@@ -277,25 +278,25 @@
             <div class="row g-2">
               <div class="col-md-6">
                 <div class="form-check">
-                  <input class="form-check-input" id="liberar_clinica" name="liberar_clinica" type="checkbox" value="1" checked>
+                  <input class="form-check-input" id="liberar_clinica" name="liberar_clinica" type="checkbox" value="1">
                   <label class="form-check-label" for="liberar_clinica">Liberar para clinica</label>
                 </div>
               </div>
               <div class="col-md-6">
                 <div class="form-check">
-                  <input class="form-check-input" id="gerar_convite_clinica" name="gerar_convite_clinica" type="checkbox" value="1" checked>
+                  <input class="form-check-input" id="gerar_convite_clinica" name="gerar_convite_clinica" type="checkbox" value="1">
                   <label class="form-check-label" for="gerar_convite_clinica">Link da clinica</label>
                 </div>
               </div>
               <div class="col-md-6">
                 <div class="form-check">
-                  <input class="form-check-input" id="liberar_tutor" name="liberar_tutor" type="checkbox" value="1" checked>
+                  <input class="form-check-input" id="liberar_tutor" name="liberar_tutor" type="checkbox" value="1">
                   <label class="form-check-label" for="liberar_tutor">Liberar para tutor</label>
                 </div>
               </div>
               <div class="col-md-6">
                 <div class="form-check">
-                  <input class="form-check-input" id="gerar_convite_tutor" name="gerar_convite_tutor" type="checkbox" value="1" checked>
+                  <input class="form-check-input" id="gerar_convite_tutor" name="gerar_convite_tutor" type="checkbox" value="1">
                   <label class="form-check-label" for="gerar_convite_tutor">Link do tutor</label>
                 </div>
               </div>
@@ -304,7 +305,7 @@
 
           <button class="btn btn-success w-100 btn-icon" type="submit">
             <i class="fa-solid fa-floppy-disk" aria-hidden="true"></i>
-            Salvar laudo e preparar acessos
+            Salvar e continuar
           </button>
         </form>
       </section>
@@ -494,6 +495,7 @@
           </div>
 
           <div class="d-flex gap-2 mt-3 flex-wrap">
+            <a class="btn btn-sm btn-primary" href="{{ url_for('editor_laudo', exame_id=exame.id) }}">Editor • Word e PDF</a>
             <a class="btn btn-outline-primary btn-sm btn-icon" href="{{ url_for('exames_imagem_montar_laudo', exame_id=exame.id) }}">
               <i class="fa-solid fa-images" aria-hidden="true"></i>
               Montar PDF com imagens

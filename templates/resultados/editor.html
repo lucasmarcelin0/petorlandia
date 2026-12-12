@@ -1,0 +1,103 @@
+{% extends "layout.html" %}
+{% block page_title %}Editar laudo #{{ exame.id }} • PetOrlândia{% endblock %}
+{% block head %}<meta name="robots" content="noindex,nofollow">{% endblock %}
+{% block main %}
+{% include 'resultados/_estilo.html' %}
+<style>
+#editor-laudo {max-width:1440px;margin:auto;padding:1rem}
+#editor-laudo label {display:block;font-weight:600;margin-top:.8rem}
+#editor-laudo summary {font-weight:600;cursor:pointer}
+#editor-laudo details {padding:.85rem 0;border-bottom:1px solid #dce4eb}
+#editor-laudo textarea {line-height:1.6}
+#editor-laudo .folha {white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65}
+#editor-laudo .acoes {background:var(--bs-body-bg,white);border-top:1px solid #dce4eb;padding:1rem 0}
+#editor-laudo .foto {display:flex;gap:.4rem;align-items:center;flex-wrap:wrap;margin-top:.6rem}
+#editor-laudo .foto img {width:86px;height:66px;object-fit:contain}
+#editor-laudo .foto input {min-width:8rem;flex:1}
+@media(max-width:991px){
+ #editor-laudo[data-aba="editar"] #visual, #editor-laudo[data-aba="ver"] #escrita {display:none}
+}
+</style>
+<div id="editor-laudo" data-aba="editar" data-foto="{{ url_for('foto_laudo',exame_id=exame.id,ref='REF') }}">
+  <a href="{{ url_for('central_laudos') }}">← Central de laudos</a>
+  <header class="d-flex gap-2 justify-content-between flex-wrap my-3">
+    <div><div class="resultados-kicker">Protocolo {{ exame.id }} · {{ exame.clinica_requisitante.nome }}</div>
+      <h1 class="h3 mt-1">{{ exame.animal.name }} · {{ exame.tipo_exame }}</h1>
+      {{ exame.tutor.name }} · {{ exame.data_exame.strftime('%d/%m/%Y') if exame.data_exame }}</div>
+    <div><span class="badge text-bg-light border" id="etapa">{{ trabalho.etapa }}</span>
+      {% if trabalho.origem == 'MCP' %}<span class="badge text-bg-warning">Texto assistido por IA</span>{% endif %}
+      <div role="status" class="mt-2" id="estado">Revisão {{ trabalho.revisao }}</div>
+    </div>
+  </header>
+  {% if trabalho.correcao %}<p class="alert alert-warning">Correção solicitada · {{ trabalho.correcao }}</p>{% endif %}
+  <div class="btn-group mb-3 d-lg-none"><button class="btn btn-outline-primary" id="editar">Editar</button><button class="btn btn-outline-primary" id="ver">Visualizar</button></div>
+  <div class="row g-3">
+    <div id="escrita" class="col-lg-6">
+      <div class="resultados-card">
+        <div class="row g-2">
+          <div class="col-sm-7"><label for="modelo">Modelo</label><select id="modelo" class="form-select">
+            <option value="">Livre</option><option value="us">Ultrassom abdominal</option><option value="eco">Ecocardiograma</option><option value="rx">Radiografia</option>
+          </select></div>
+          <div class="col-sm-5"><label for="marca">Identidade</label><select id="marca" class="form-select">{% for marca in marcas %}<option {{ 'selected' if marca == dados.marca }}>{{ marca }}</option>{% endfor %}</select></div>
+        </div>
+        <button id="aplicar" class="btn btn-link px-0">Inserir estrutura no cursor</button>
+        <details><summary>Criar modelo e atalhos</summary>
+          <form id="novo-modelo">
+            <label>Nome<input name="nome" maxlength="100" class="form-control" required></label>
+            <label>Estrutura sem dados do paciente<textarea class="form-control" name="estrutura" rows="4" maxlength="8000" placeholder="Órgão • Medida • Achados"></textarea></label>
+            <label>Frases favoritas, uma por linha<textarea class="form-control" name="frases" maxlength="8000" placeholder="/med=Medida em cm"></textarea></label>
+            <label>Logotipo personalizado<input type="file" name="logo" class="form-control" accept="image/*"></label>
+            <label><input type="checkbox" name="local" checked> Somente nesta clínica</label>
+            <button class="btn btn-outline-secondary mt-2">Salvar modelo</button>
+          </form>
+        </details>
+        <label for="titulo">Título</label><input id="titulo" class="form-control" maxlength="150" value="{{ dados.titulo }}">
+        <label for="descricao">Achados e medidas</label>
+        <div class="d-flex flex-wrap gap-2 my-2"><select class="form-select w-auto" id="frases" aria-label="Frases favoritas"></select>
+          <button class="btn btn-sm btn-outline-secondary" id="ditar" hidden>Iniciar ditado</button></div>
+        <textarea id="descricao" class="form-control" rows="10" maxlength="40000">{{ dados.descricao }}</textarea>
+        <label for="impressao_diagnostica">Impressão diagnóstica</label>
+        <textarea id="impressao_diagnostica" class="form-control" rows="4" maxlength="10000">{{ dados.impressao_diagnostica }}</textarea>
+        <details open><summary>Imagens e legendas</summary>
+          <input class="form-control mt-2" type="file" multiple accept="image/*" id="imagens" aria-label="Adicionar imagens">
+          <div id="fotos"></div>
+        </details>
+        <details><summary>Redigir com IA via MCP</summary>
+          <p>Com o conector PetOrlândia autorizado, peça ao assistente para consultar o rascunho #{{ exame.id }} e usar salvar_rascunho_laudo com os achados ditados. Recarregue após a gravação. Confira medidas, lateralidade e conclusão.</p>
+        </details>
+      </div>
+    </div>
+    <div id="visual" class="col-lg-6">
+      <section class="resultados-card">
+        <div class="d-flex flex-wrap gap-2 align-items-center mb-3">
+          <strong class="me-auto">Prévia de texto</strong>
+          <button class="btn btn-outline-primary" id="word">Word</button>
+          <button class="btn btn-outline-danger" id="pdf">Ver PDF e imprimir</button>
+        </div>
+        <p class="small text-muted">Rascunho privado · Confira imagens e paginação no PDF.</p>
+        <h2 class="h5" id="prev-titulo"></h2>
+        <p>{{ exame.animal.name }} · {{ exame.animal.species.name if exame.animal.species }} · {{ exame.animal.age or '' }}</p>
+        <hr><div class="folha" id="prev-descricao"></div>
+        <h3 class="h6 mt-4">Impressão diagnóstica</h3><div class="folha" id="prev-impressao_diagnostica"></div>
+        <hr><p>{{ exame.profissional.name }} · {{ exame.profissional.veterinario.crmv_exibicao or 'Confira seu CRMV' }}</p>
+        <div class="acoes">
+          <button class="btn btn-outline-secondary" id="salvar">Salvar agora</button>
+          <button class="btn btn-outline-primary" id="revisar">Marcar em revisão</button>
+          <label><input type="checkbox" id="conferido"> Conferi o paciente, o conteúdo clínico e as imagens. Aprovo esta versão com minha identificação profissional.</label>
+          {% if exame.liberado_para_clinica or exame.liberado_para_tutor %}<p class="text-danger">A nova versão ficará visível para quem já tem acesso.</p>{% endif %}
+          <button class="btn btn-success mt-2" id="finalizar" disabled>Finalizar PDF</button>
+          <p class="small mt-2">A liberação para novos destinatários é feita separadamente.</p>
+        </div>
+        <details><summary>Documentos e versões anteriores</summary>
+          <a href="{{ url_for('portal_resultado_logado',exame_id=exame.id) }}">Abrir laudo atual e acessos</a><br>
+          <a href="{{ url_for('exames_imagem_anexar_pdf',exame_id=exame.id) }}">Anexar PDF externo ou assinado digitalmente</a>
+          {% for v in versoes %}<div class="mt-2"><a target="_blank" rel="noopener" href="{{ url_for('versao_laudo',exame_id=exame.id,versao_id=v.id) }}">PDF #{{ v.id }} · Arquivado em {{ v.criado.strftime('%d/%m/%Y %H:%M') }} UTC</a>
+            {% if v.resumo %}<small class="d-block text-break">SHA-256 {{ v.resumo }}</small>{% endif %}</div>{% endfor %}
+        </details>
+      </section>
+    </div>
+  </div>
+</div>
+<script type="application/json" id="laudo-inicial">{{ dict(dados=dados,modelos=modelos,revisao=trabalho.revisao)|tojson }}</script>
+<script src="{{ url_for('static', filename='js/editor_laudo.js') }}" defer></script>
+{% endblock %}

@@ -108,6 +108,8 @@ def preparar_imagem(dados: bytes) -> bytes:
 # ---------------------------------------------------------------------------
 
 def _clinica_laudante(exame):
+    if getattr(exame, 'marca', '') == 'Clínica':
+        return exame.clinica_requisitante
     profissional = getattr(exame, 'profissional', None)
     veterinario = getattr(profissional, 'veterinario', None) if profissional else None
     clinica = getattr(veterinario, 'clinica', None) if veterinario else None
@@ -227,7 +229,7 @@ def gerar_pdf_laudo_imagem(exame, imagens: list[bytes] | None = None, *, aviso: 
     """Bytes do PDF do laudo. ``imagens`` já passadas por :func:`preparar_imagem`."""
     imagens = list(imagens or [])[:MAX_IMAGENS]
     clinica = _clinica_laudante(exame)
-    logo = _carregar_logo(clinica) if clinica else None
+    logo = getattr(exame, 'logo_personalizado', None) or (_carregar_logo(clinica) if clinica else None)
     titulo = (getattr(exame, 'titulo', None) or getattr(exame, 'tipo_exame', None) or 'Laudo de imagem').strip()
     campos = dict(dados_paciente(exame, clinica))
     profissional_nome = getattr(exame, 'profissional_nome', None) or _nome(exame, 'profissional')
@@ -253,8 +255,10 @@ def gerar_pdf_laudo_imagem(exame, imagens: list[bytes] | None = None, *, aviso: 
             canvas.drawRightString(direita, topo - 0.4 * cm, _compativel(clinica.nome or ''))
         y = topo - 2.75 * cm
         canvas.setFillColor(_TEXTO)
-        canvas.setFont('Helvetica-Bold', 13)
-        canvas.drawString(esquerda, y, _compativel(titulo))
+        titulo_pdf = _compativel(titulo)
+        largura_titulo = canvas.stringWidth(titulo_pdf, 'Helvetica-Bold', 13)
+        canvas.setFont('Helvetica-Bold', min(13, 13 * _LARGURA / max(largura_titulo, 1)))
+        canvas.drawString(esquerda, y, titulo_pdf)
         y -= 0.3 * cm
         canvas.setStrokeColor(colors.HexColor('#3a3f45'))
         canvas.setLineWidth(0.6)
@@ -290,7 +294,7 @@ def gerar_pdf_laudo_imagem(exame, imagens: list[bytes] | None = None, *, aviso: 
         canvas.setFillColor(_SUAVE)
         rodape = f'Protocolo {protocolo} · pág. {doc.page}' if protocolo else f'pág. {doc.page}'
         canvas.drawRightString(direita, 0.6 * cm, rodape)
-        canvas.drawString(esquerda, 0.6 * cm, 'Laudo disponível no Portal de Resultados do PetOrlândia')
+        canvas.drawString(esquerda, 0.6 * cm, 'Documento gerado no PetOrlândia')
         canvas.restoreState()
 
     historia = _historia_texto(exame, profissional_nome, crmv)
