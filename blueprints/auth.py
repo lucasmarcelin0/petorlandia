@@ -638,6 +638,15 @@ def login_view():
             queue_ga_event('login', method='email')
             if form.remember.data:
                 session.permanent = True
+            if audience != 'student' and urlparse(next_url).path in ('', '/', url_for('index')):
+                # Clínica que só recebe laudos de imagem entra direto nos laudos.
+                try:
+                    from services.portal_resultados import usuario_so_recebe_laudos
+
+                    if usuario_so_recebe_laudos(user):
+                        next_url = url_for('portal_resultados')
+                except Exception:  # noqa: BLE001 - o login nunca falha por este atalho
+                    db.session.rollback()
             if is_json_request:
                 return jsonify({'success': True, 'redirect': next_url})
             flash('Login realizado com sucesso!', 'success')

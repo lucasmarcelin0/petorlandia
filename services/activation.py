@@ -164,6 +164,11 @@ def activation_progress(user, *, include_dismissed=False) -> dict | None:
     pending = [step for step in steps if not step['done']]
     if not pending:
         return None
+    from services.portal_resultados import usuario_so_recebe_laudos
+
+    # Clínica que só recebe laudos de imagem não precisa de horários/agenda.
+    if usuario_so_recebe_laudos(user):
+        return None
 
     done = len(steps) - len(pending)
     # Opcionais (equipe, renovação) só depois dos obrigatórios.

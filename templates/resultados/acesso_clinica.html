@@ -5,6 +5,18 @@
 
 {% block main %}
 {% include 'resultados/_estilo.html' %}
+<style>
+  .acesso-beneficios li { display: flex; gap: .6rem; align-items: baseline; padding: .2rem 0; }
+  .acesso-beneficios i { width: 1.1rem; text-align: center; flex: 0 0 auto; }
+  .acesso-senha { flex-wrap: nowrap; align-items: stretch; }
+  .acesso-senha > .form-control, .acesso-senha > button { height: 54px !important; min-height: 54px !important; }
+  .acesso-senha > .form-control { min-width: 0; border-top-right-radius: 0 !important; border-bottom-right-radius: 0 !important; }
+  .acesso-senha > button {
+    flex: 0 0 3.5rem; display: inline-flex; align-items: center; justify-content: center;
+    margin-left: -1px;
+    border-top-left-radius: 0 !important; border-bottom-left-radius: 0 !important;
+  }
+</style>
 <div class="resultados-page py-4" style="max-width: 640px;">
   {% if estado == 'invalido' %}
   <section class="resultados-card">
@@ -17,13 +29,20 @@
   </section>
   {% else %}
   <section class="resultados-card">
-    <span class="resultados-kicker"><i class="fa-solid fa-hospital" aria-hidden="true"></i> Portal de Resultados</span>
-    <h1 class="h4 mt-1">Acesso da {{ clinica.nome }}</h1>
-    <p class="text-muted">
-      {% if laudante and laudante.name %}{{ laudante.name }} enviou{% else %}O laudante enviou{% endif %}
-      os laudos de ultrassom e raio-X pedidos por vocês pelo PetOrlândia. Com o acesso da clínica,
-      todos os resultados liberados ficam reunidos por paciente e data, sem digitar código.
+    <span class="resultados-kicker"><i class="fa-solid fa-hospital" aria-hidden="true"></i> Portal de Resultados · PetOrlândia</span>
+    <h1 class="h4 mt-1 mb-1">Ative o acesso da clínica</h1>
+    <p class="fs-5 fw-semibold mb-2">{{ clinica.nome }}</p>
+    <p class="mb-3">
+      {% if laudante and laudante.name %}<strong>{{ laudante.name }}</strong> convidou{% else %}O laudante convidou{% endif %}
+      vocês para receber os laudos de ultrassom e raio-X pelo PetOrlândia.
     </p>
+    {% if estado in ('ativar', 'previa') and not (current_user.is_authenticated and estado == 'ativar') %}
+    <ul class="list-unstyled small mb-4 acesso-beneficios">
+      <li><i class="fa-solid fa-folder-open text-success" aria-hidden="true"></i> Todos os laudos liberados para a clínica reunidos por paciente e data, sem digitar código.</li>
+      <li><i class="fa-solid fa-file-pdf text-success" aria-hidden="true"></i> PDF pronto para imprimir ou enviar ao tutor.</li>
+      <li><i class="fa-solid fa-circle-check text-success" aria-hidden="true"></i> Gratuito para a clínica, sem instalar nada. Leva 1 minuto.</li>
+    </ul>
+    {% endif %}
 
     {% if erros %}
     <div class="alert alert-warning" role="alert">
@@ -33,7 +52,7 @@
 
     {% if estado == 'tem_conta' %}
       <div class="alert alert-info">
-        A {{ clinica.nome }} já tem conta no PetOrlândia.
+        Esta clínica já tem conta no PetOrlândia.
         {% if pode_enviar_senha %}Ela está cadastrada com o e-mail <strong>{{ dono_email }}</strong>.{% endif %}
       </div>
       {% if current_user.is_authenticated %}
@@ -74,13 +93,13 @@
         <a class="btn btn-link" href="{{ url_for('reset_password_request') }}">Esqueci a senha</a>
       </div>
 
-    {% elif current_user.is_authenticated %}
+    {% elif current_user.is_authenticated and estado == 'ativar' %}
       <form method="post">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <input type="hidden" name="acao" value="vincular">
         <p>
-          Vincular a conta <strong>{{ current_user.name or current_user.email }}</strong> como responsável pela
-          {{ clinica.nome }} no PetOrlândia?
+          Vincular a conta <strong>{{ current_user.name or current_user.email }}</strong> como responsável
+          {{ clinica.nome|clinica_com_artigo('por') }} no PetOrlândia?
         </p>
         <div class="mb-3">
           <label class="form-label" for="telefone">Celular da clínica com DDD <span class="text-muted small">(se o laudante pedir)</span></label>
@@ -95,41 +114,55 @@
       </p>
 
     {% else %}
+      {% if estado == 'previa' %}
+      <div class="alert alert-info" role="status">
+        <strong>Prévia do link que você enviou.</strong> É assim que a clínica vê esta página.
+        Você está conectado como {{ current_user.name or current_user.email }}, por isso o formulário
+        fica desativado aqui. Para testar de verdade, abra o link em uma janela anônima.
+      </div>
+      {% endif %}
       <form method="post" autocomplete="on" novalidate>
+        <fieldset{% if estado == 'previa' %} disabled{% endif %}>
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <input type="hidden" name="acao" value="ativar">
         <div class="mb-3">
-          <label class="form-label" for="nome">Nome do responsável</label>
-          <input class="form-control" id="nome" name="nome" autocomplete="name" required maxlength="120" value="{{ dados.nome }}">
+          <label class="form-label" for="nome">Seu nome</label>
+          <input class="form-control form-control-lg" id="nome" name="nome" autocomplete="name" required maxlength="120" value="{{ dados.nome }}" placeholder="Quem está ativando o acesso">
         </div>
         <div class="mb-3">
-          <label class="form-label" for="email">E-mail da clínica (será o login)</label>
-          <input class="form-control" id="email" name="email" type="email" autocomplete="email" required value="{{ dados.email }}">
+          <label class="form-label" for="telefone">WhatsApp da clínica, com DDD</label>
+          <input class="form-control form-control-lg" id="telefone" name="telefone" inputmode="tel" autocomplete="tel" value="{{ dados.telefone }}" placeholder="Ex.: (31) 98888-7777">
+          {% if finais_telefone %}
+          <div class="form-text">O número em que vocês receberam este link (termina em {{ finais_telefone|join(' ou ') }}).</div>
+          {% endif %}
         </div>
         <div class="mb-3">
-          <label class="form-label" for="telefone">Celular / WhatsApp com DDD</label>
-          <input class="form-control" id="telefone" name="telefone" inputmode="tel" autocomplete="tel" value="{{ dados.telefone }}">
+          <label class="form-label" for="email">E-mail para entrar no portal</label>
+          <input class="form-control form-control-lg" id="email" name="email" type="email" inputmode="email" autocomplete="username" required value="{{ dados.email }}" placeholder="contato@suaclinica.com.br">
           <div class="form-text">
-            Use o e-mail ou o celular que a clínica já usa com o laudante{% if finais_telefone %}
-            (o número cadastrado termina em {{ finais_telefone|join(' ou ') }}){% endif %}.
+            Vocês vão entrar com este e-mail e a senha abaixo.
+            {% if email_conhecido and finais_telefone %}Se o WhatsApp não conferir, use o e-mail da clínica ({{ email_conhecido }}).
+            {% elif email_conhecido %}Use o e-mail da clínica ({{ email_conhecido }}).{% endif %}
           </div>
         </div>
-        <div class="row g-2 mb-3">
-          <div class="col-sm-6">
-            <label class="form-label" for="senha">Senha</label>
-            <input class="form-control" id="senha" name="senha" type="password" autocomplete="new-password" minlength="6" required>
+        <div class="mb-4">
+          <label class="form-label" for="senha">Crie uma senha</label>
+          <div class="input-group input-group-lg acesso-senha">
+            <input class="form-control" id="senha" name="senha" type="password" autocomplete="new-password" minlength="6" required aria-describedby="senha-ajuda">
+            <button class="btn btn-outline-secondary" type="button" data-password-toggle aria-controls="senha" aria-label="Mostrar senha" aria-pressed="false" title="Mostrar senha">
+              <i class="fa-solid fa-eye" aria-hidden="true"></i>
+            </button>
           </div>
-          <div class="col-sm-6">
-            <label class="form-label" for="confirmar_senha">Repita a senha</label>
-            <input class="form-control" id="confirmar_senha" name="confirmar_senha" type="password" autocomplete="new-password" minlength="6" required>
-          </div>
+          <div class="form-text" id="senha-ajuda">Pelo menos 6 caracteres.</div>
         </div>
         <button class="btn btn-success btn-lg w-100" type="submit">
           <i class="fa-solid fa-unlock" aria-hidden="true"></i> Ativar acesso e ver os laudos
         </button>
+        </fieldset>
       </form>
       <p class="small text-muted mt-3 mb-0">
         Já tem conta no PetOrlândia? <a href="{{ login_url }}">Entre</a> e abra este link de novo.
+        {% if laudante_whatsapp %}<br>Alguma dúvida? <a href="{{ laudante_whatsapp }}" target="_blank" rel="noopener">Fale com {{ laudante.name or 'o laudante' }} pelo WhatsApp</a>.{% endif %}
       </p>
     {% endif %}
   </section>

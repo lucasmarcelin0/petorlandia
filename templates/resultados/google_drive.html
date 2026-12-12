@@ -81,7 +81,7 @@
   {% set clinica = cartao.clinica %}
   <section class="resultados-card mb-4" id="google-drive-clinica-{{ clinica.id }}">
     <span class="resultados-kicker">Laudos recebidos</span>
-    <h2 class="h4 mt-1"><i class="fa-brands fa-google-drive" aria-hidden="true"></i> Drive da {{ clinica.nome }}</h2>
+    <h2 class="h4 mt-1"><i class="fa-brands fa-google-drive" aria-hidden="true"></i> Drive {{ clinica.nome|clinica_com_artigo('de') }}</h2>
     <p>
       Cada laudo liberado para a clínica ganha uma cópia (PDF e imagens) na pasta
       <strong>{{ pasta_clinica_nome }}</strong> do Drive conectado, com uma subpasta por exame.
