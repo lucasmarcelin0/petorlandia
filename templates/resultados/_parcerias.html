@@ -2,7 +2,7 @@
   <summary class="fw-semibold">{{ 'Convidar profissional e gerenciar parcerias' if equipe else 'Parcerias, modelos e valores' }}</summary>
   {% if equipe %}
     <form method="post" class="d-flex flex-wrap align-items-end gap-2 mt-3">
-      {{ seguranca('convidar') }}
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="acao" value="convidar">
       <label>E-mail da conta do veterinário<input class="form-control" type="email" name="email" required maxlength="254"></label>
       <button class="btn btn-primary">Criar convite</button>
     </form>
@@ -31,7 +31,7 @@
   {% endfor %}
   {% if not equipe and carteiras %}
     <form method="post" class="d-flex flex-wrap align-items-end gap-2 mt-3 border-top pt-3">
-      {{ seguranca('configurar') }}
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="acao" value="configurar">
       <label>Clínica<select name="destino" class="form-select" required>{% for c in carteiras %}<option value="{{ c.id }}" {{ 'selected' if c.id == cid }}>{{ c.nome }}</option>{% endfor %}</select></label>
       <label>Tipo de exame<input class="form-control" name="tipo" required maxlength="150" placeholder="Ultrassom abdominal"></label>
       <label>Modelo<select name="modelo" class="form-select"><option value="">Livre</option>{% for m in modelos %}<option value="{{ m.id }}" data-clinica="{{ m.clinica_id or '' }}">{{ m.nome }}</option>{% endfor %}</select></label>

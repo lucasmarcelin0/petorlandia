@@ -2,7 +2,6 @@
 {% block page_title %}Central de laudos • PetOrlândia{% endblock %}
 {% block main %}
 {% include 'resultados/_estilo.html' %}
-{% macro seguranca(acao) %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="acao" value="{{ acao }}">{% endmacro %}
 <style>
 #central-laudos label, #central-laudos select {max-width:100%;min-width:0}
 #central-laudos summary {cursor:pointer}
@@ -125,7 +124,7 @@
       </div>
       <div>
         {% if not equipe and etapa=='Solicitado' %}
-        <form method="post" class="d-inline">{{ seguranca('aceitar') }}
+        <form method="post" class="d-inline"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="acao" value="aceitar">
           <input type="hidden" name="id" value="{{ e.id }}"><input type="hidden" name="revisao" value="{{ t.revisao }}">
           <button class="btn btn-success">Aceitar pedido</button>
         </form>{% endif %}
