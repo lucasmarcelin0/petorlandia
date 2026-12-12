@@ -715,7 +715,7 @@ def _separar_juntas(consulta: set[str], palavras: list[str]) -> set[str]:
     return separada
 
 
-def localizar_clinica_atendida(user, nome) -> tuple:
+def localizar_clinica_atendida(user, nome, *, incluir_divergentes: bool = True) -> tuple:
     """Acha, entre as clínicas que o laudante atende, a indicada por um nome curto.
 
     Devolve ``(clinica, [])`` quando uma só se destaca, ``(None, candidatas)``
@@ -723,7 +723,9 @@ def localizar_clinica_atendida(user, nome) -> tuple:
     corresponde. "UBS Pet" acha "UBS Vet - Clínica Veterinária 24h"; "Una"
     sozinho serve para as duas unidades Una e volta como ambíguo. Nomes que
     divergem dos dois lados ("Teste Portal Beta" x "Teste Portal Alfa") nunca
-    são escolhidos sozinhos: voltam como candidatas para confirmar.
+    são escolhidos sozinhos: voltam como candidatas para confirmar na tela de
+    cadastro ou, com ``incluir_divergentes=False`` (laudo pelo MCP), nem
+    voltam: é outra clínica, que será cadastrada.
     """
     alvo = _normalizar_nome_clinica(nome)
     if not alvo:
@@ -784,7 +786,7 @@ def localizar_clinica_atendida(user, nome) -> tuple:
             else:
                 pontuadas.append((pontos, clinica))
     if not pontuadas:
-        if not divergentes:
+        if not divergentes or not incluir_divergentes:
             return None, []
         divergentes.sort(key=lambda item: (-item[0], item[1].nome or ''))
         return None, [clinica for _pontos, clinica in divergentes]

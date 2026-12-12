@@ -822,10 +822,18 @@ def exames_imagem_anexar_pdf(exame_id):
             if (status_anterior or '').startswith('liberado') and exame.status != status_anterior:
                 exame.status = status_anterior
                 db.session.commit()
-        except ValueError as exc:
+            # O PDF enviado pelo link do MCP é o laudo pronto: a clínica
+            # solicitante já o recebe, sem passo extra de liberação.
+            from app import _integration_entregar_laudo_final
+            entregue = _integration_entregar_laudo_final(current_user, exame)
+        except (ValueError, PermissionError) as exc:
             db.session.rollback()
             flash(str(exc), 'warning')
             return render_template('resultados/anexar_pdf.html', exame=exame), 400
+        if entregue:
+            nome_clinica = getattr(exame.clinica_requisitante, 'nome', None) or 'a clínica solicitante'
+            flash(f'PDF do laudo anexado e entregue para {nome_clinica}.', 'success')
+            return redirect(url_for('portal_resultado_logado', exame_id=exame.id))
         flash('PDF do laudo anexado.', 'success')
         return redirect(url_for('portal_resultado_logado', exame_id=exame.id))
 
