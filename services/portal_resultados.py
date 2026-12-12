@@ -245,7 +245,34 @@ def _ordenar(query):
     )
 
 
-def exames_recebidos(user, clinic_ids: set[int] | None = None):
+def normalizar_busca(valor) -> str:
+    """Termo da busca por animal ou tutor: espaços colapsados, até 80 caracteres."""
+    return ' '.join(str(valor or '').split())[:80]
+
+
+def _filtrar_busca(query, busca):
+    """Restringe a lista ao animal ou ao tutor cujo nome contém o termo.
+
+    Só filtra o que a lista já mostraria: a regra de quem vê o quê continua
+    nas consultas de cada lista. Número puro também procura o protocolo.
+    """
+    from models import Animal, ExameImagem, User
+
+    termo = normalizar_busca(busca)
+    if not termo:
+        return query
+    escapado = termo.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+    padrao = f'%{escapado}%'
+    animais = db.session.query(Animal.id).filter(Animal.name.ilike(padrao, escape='\\'))
+    tutores = db.session.query(User.id).filter(User.name.ilike(padrao, escape='\\'))
+    condicoes = [ExameImagem.animal_id.in_(animais), ExameImagem.tutor_id.in_(tutores)]
+    protocolo = termo.lstrip('#').strip()
+    if protocolo.isdigit() and len(protocolo) <= 12:
+        condicoes.append(ExameImagem.id == int(protocolo))
+    return query.filter(or_(*condicoes))
+
+
+def exames_recebidos(user, clinic_ids: set[int] | None = None, busca: str | None = None):
     from models import ExameImagem
 
     clinic_ids = clinic_ids if clinic_ids is not None else clinicas_solicitantes_do_usuario(user)
@@ -255,7 +282,7 @@ def exames_recebidos(user, clinic_ids: set[int] | None = None):
         ExameImagem.clinica_requisitante_id.in_(sorted(clinic_ids)),
         ExameImagem.liberado_para_clinica.is_(True),
     )
-    return _ordenar(query).limit(LIMITE_LISTA).all()
+    return _ordenar(_filtrar_busca(query, busca)).limit(LIMITE_LISTA).all()
 
 
 def _filtro_emitidos(user):
@@ -274,7 +301,7 @@ def _filtro_emitidos(user):
     return or_(*condicoes)
 
 
-def exames_emitidos(user):
+def exames_emitidos(user, busca: str | None = None):
     from helpers import has_veterinarian_profile
 
     if not user:
@@ -286,10 +313,10 @@ def exames_emitidos(user):
         if not has_veterinarian_profile(user) and not clinicas_laudantes_do_usuario(user):
             return []
         query = _query_base().filter(filtro)
-    return _ordenar(query).limit(LIMITE_LISTA).all()
+    return _ordenar(_filtrar_busca(query, busca)).limit(LIMITE_LISTA).all()
 
 
-def exames_do_tutor(user):
+def exames_do_tutor(user, busca: str | None = None):
     from models import ExameImagem
 
     if not user:
@@ -298,7 +325,7 @@ def exames_do_tutor(user):
         ExameImagem.tutor_id == user.id,
         ExameImagem.liberado_para_tutor.is_(True),
     )
-    return _ordenar(query).limit(LIMITE_LISTA).all()
+    return _ordenar(_filtrar_busca(query, busca)).limit(LIMITE_LISTA).all()
 
 
 def usuario_pode_ver(user, exame) -> bool:
