@@ -17,6 +17,25 @@
     </div>
   </section>
 
+  {% if bem_vindo %}
+  <section class="resultados-card mb-4 border-success" id="boas-vindas" aria-labelledby="boas-vindas-titulo">
+    <h2 id="boas-vindas-titulo" class="h5"><i class="fa-solid fa-circle-check text-success" aria-hidden="true"></i> Tudo pronto, {{ bem_vindo.clinica.nome }}!</h2>
+    <ol class="resultados-passos mb-3">
+      <li>
+        Quando {{ bem_vindo.laudante_nome or 'o laudante' }} liberar um laudo para vocês, ele aparece
+        mais abaixo, em <strong>Resultados recebidos pela clínica</strong>.
+      </li>
+      <li>Abra o laudo para ver as imagens, imprimir ou baixar o PDF e enviar ao tutor.</li>
+      <li>
+        Para voltar depois, entre em <strong>petorlandia.com.br/resultados</strong> com o seu e-mail e senha.
+      </li>
+      {% if bem_vindo.equipe_url %}
+      <li>Colegas da clínica podem ter o próprio acesso: inclua-os na <a href="{{ bem_vindo.equipe_url }}">equipe da clínica</a>.</li>
+      {% endif %}
+    </ol>
+  </section>
+  {% endif %}
+
   {% if current_user.is_authenticated %}
   <form class="resultados-card resultados-busca mb-4" method="get" action="{{ url_for('portal_resultados') }}" role="search" aria-label="Buscar laudos por animal ou tutor">
     <label class="form-label fw-semibold" for="busca"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i> Buscar por animal ou tutor</label>
@@ -80,6 +99,7 @@
     <div class="{% if current_user.is_authenticated %}col-12{% else %}col-lg-7{% endif %}">
       {% if current_user.is_authenticated %}
 
+
         {% if eh_laudante or emitidos %}
         <section class="resultados-card mb-4" aria-labelledby="emitidos-titulo">
           <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
@@ -110,12 +130,20 @@
         </section>
         {% endif %}
 
-        {% if clinicas_atendidas %}
+        {% if eh_laudante or clinicas_atendidas %}
         <section class="resultados-card mb-4" id="clinicas-atendidas" aria-labelledby="clinicas-titulo">
-          <h2 id="clinicas-titulo" class="h5"><i class="fa-solid fa-hospital" aria-hidden="true"></i> Clínicas que pedem exames</h2>
+          <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+            <h2 id="clinicas-titulo" class="h5 mb-0"><i class="fa-solid fa-hospital" aria-hidden="true"></i> Clínicas que pedem exames</h2>
+            <a class="btn btn-sm btn-primary" href="{{ url_for('portal_nova_clinica') }}">
+              <i class="fa-solid fa-plus" aria-hidden="true"></i> Cadastrar clínica
+            </a>
+          </div>
           <p class="small text-muted mb-3">
             Envie o link de acesso inicial: a clínica ativa a conta e vê, reunidos, os laudos que você liberar para ela.
           </p>
+          {% if not clinicas_atendidas %}
+          <p class="text-muted mb-0">Nenhuma clínica ainda. Cadastre a primeira e envie o link pelo WhatsApp.</p>
+          {% endif %}
           <ul class="list-unstyled mb-0 resultados-clinicas">
             {% for item in clinicas_atendidas %}
             <li class="d-flex flex-wrap justify-content-between align-items-center gap-2 py-2{% if not loop.last %} border-bottom{% endif %}">
@@ -130,7 +158,7 @@
                 {% endif %}
               </span>
               <a class="btn btn-sm {% if item.situacao == 'ativa' %}btn-outline-secondary{% else %}btn-outline-primary{% endif %}" href="{{ url_for('portal_convite_clinica', clinica_id=item.clinica.id) }}">
-                <i class="fa-solid fa-link" aria-hidden="true"></i> Link de acesso
+                <i class="fa-solid fa-link" aria-hidden="true"></i> {% if item.situacao == 'ativa' %}Link de acesso{% else %}Enviar link de acesso{% endif %}
               </a>
             </li>
             {% endfor %}

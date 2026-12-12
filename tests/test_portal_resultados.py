@@ -439,7 +439,7 @@ def test_clinica_sem_conta_ativa_acesso_pelo_link_e_ve_laudos(app):
         'telefone': '+55 16 98888-7777', 'senha': 'segredo1', 'confirmar_senha': 'segredo1',
     })
     assert ok.status_code == 302
-    assert ok.headers['Location'].endswith('/resultados')
+    assert ok.headers['Location'].endswith('/resultados?bem_vindo=1')
     with app.app_context():
         clinica = db.session.get(Clinica, clinica_id)
         usuario = User.query.filter_by(email='ana.nova@example.com').one()
@@ -712,7 +712,7 @@ def test_laudante_libera_historico_da_clinica_de_uma_vez(app):
 
     laudante = _as(app, ids['laudante_id'])
     pagina = laudante.get(f'/resultados/clinicas/{clinica_id}/convite').get_data(as_text=True)
-    assert 'Liberar os 1 laudo(s) anteriores' in pagina
+    assert 'Liberar o laudo anterior' in pagina
     resposta = laudante.post(f'/resultados/clinicas/{clinica_id}/liberar-historico')
     assert resposta.status_code == 302
     with app.app_context():
@@ -1617,6 +1617,280 @@ def test_falha_no_drive_da_clinica_nao_bloqueia_e_retoma_depois(app, monkeypatch
         registro = ExameImagemDriveClinica.query.filter_by(exame_imagem_id=ids['exame_id']).one()
         assert registro.status == 'enviado' and registro.erro is None
         assert google_drive.sincronizar_clinica(clinica_id) == 0
+
+
+# ---------------------------------------------------------------------------
+# Laudante cadastra as clínicas que atende e envia o link de acesso
+# ---------------------------------------------------------------------------
+
+def _anonimo(app):
+    from flask import g
+
+    g.pop('_login_user', None)
+    return app.test_client()
+
+
+def _emails_enviados(monkeypatch):
+    from extensions import mail
+
+    enviados = []
+    monkeypatch.setattr(mail, 'send', lambda mensagem: enviados.append(mensagem))
+    return enviados
+
+
+def test_laudante_cadastra_clinica_nova_e_recebe_link_pronto(app, monkeypatch):
+    ids = _seed(app)
+    enviados = _emails_enviados(monkeypatch)
+    laudante = _as(app, ids['laudante_id'])
+
+    portal = laudante.get('/resultados').get_data(as_text=True)
+    assert '/resultados/clinicas/nova' in portal
+    assert laudante.get('/resultados/clinicas/nova').status_code == 200
+
+    resposta = laudante.post('/resultados/clinicas/nova', data={
+        'nome': '  Hospital   Veterinário Bom Pastor ', 'telefone': '(31) 98888-7777',
+        'email': 'Contato@BomPastor.vet.br', 'endereco': 'Contagem - MG', 'enviar_email': '1',
+    })
+    assert resposta.status_code == 302
+    with app.app_context():
+        clinica = Clinica.query.filter_by(nome='Hospital Veterinário Bom Pastor').one()
+        assert clinica.email == 'contato@bompastor.vet.br'
+        assert clinica.endereco == 'Contagem - MG'
+        assert clinica.owner_id is None
+        convite = ExternalOnboardingInvite.query.filter_by(clinica_id=clinica.id, invite_type='clinic').one()
+        assert convite.created_by_id == ids['laudante_id']
+        clinica_id, token = clinica.id, convite.token
+    assert resposta.headers['Location'].endswith(f'/resultados/clinicas/{clinica_id}/convite?nova=1')
+
+    # O link segue também por e-mail, com a concordância certa ("o Hospital").
+    assert len(enviados) == 1
+    assert enviados[0].recipients == ['contato@bompastor.vet.br']
+    assert token in enviados[0].body
+    assert 'para o Hospital Veterinário Bom Pastor' in enviados[0].body
+
+    pagina = laudante.get(f'/resultados/clinicas/{clinica_id}/convite?nova=1').get_data(as_text=True)
+    assert 'Passo 2 de 2' in pagina
+    assert f'/resultados/acesso-clinica/{token}' in pagina
+    assert 'wa.me/5531988887777' in pagina
+    assert 'da Hospital' not in pagina
+
+    # A clínica passa a aparecer na lista do laudante e na liberação dos laudos.
+    portal = laudante.get('/resultados').get_data(as_text=True)
+    assert 'Hospital Veterinário Bom Pastor' in portal
+    with app.app_context():
+        from services import portal_resultados as portal_svc
+
+        laudante_user = db.session.get(User, ids['laudante_id'])
+        assert clinica_id in {c.id for c in portal_svc.clinicas_destino(laudante_user)}
+
+
+def test_cadastro_de_clinica_confirma_nome_parecido_e_nao_duplica(app, monkeypatch):
+    ids = _seed(app)
+    _emails_enviados(monkeypatch)
+    laudante = _as(app, ids['laudante_id'])
+
+    parecida = laudante.post('/resultados/clinicas/nova', data={'nome': 'Solicitante', 'telefone': '31977776666'})
+    assert parecida.status_code == 200
+    html = parecida.get_data(as_text=True)
+    assert 'nome parecido' in html and 'Clínica Solicitante' in html
+    with app.app_context():
+        assert Clinica.query.filter(Clinica.nome.ilike('%solicitante%')).count() == 1
+
+    nova = laudante.post('/resultados/clinicas/nova', data={
+        'nome': 'Solicitante', 'telefone': '31977776666', 'criar_nova': '1',
+    })
+    assert nova.status_code == 302
+    with app.app_context():
+        assert Clinica.query.filter_by(nome='Solicitante').count() == 1
+
+    # Mesmo nome de uma clínica já cadastrada: reaproveita sem trocar os dados dela.
+    exata = laudante.post('/resultados/clinicas/nova', data={
+        'nome': 'outra clínica', 'telefone': '31955554444', 'criar_nova': '1',
+    })
+    assert exata.status_code == 302
+    with app.app_context():
+        outras = Clinica.query.filter(db.func.lower(Clinica.nome) == 'outra clínica').all()
+        assert len(outras) == 1
+        assert outras[0].telefone == '31955554444'  # estava vazio: preenchido
+    laudante.post('/resultados/clinicas/nova', data={
+        'nome': 'Outra Clínica', 'telefone': '31911112222', 'criar_nova': '1',
+    })
+    with app.app_context():
+        assert Clinica.query.filter_by(nome='Outra Clínica').one().telefone == '31955554444'
+
+
+def test_cadastro_de_clinica_valida_dados_e_exige_laudante(app):
+    ids = _seed(app)
+    laudante = _as(app, ids['laudante_id'])
+    with app.app_context():
+        total = Clinica.query.count()
+
+    sem_contato = laudante.post('/resultados/clinicas/nova', data={'nome': 'Clínica Sem Contato'})
+    assert sem_contato.status_code == 400
+    assert 'WhatsApp ou o e-mail' in sem_contato.get_data(as_text=True)
+    telefone_ruim = laudante.post('/resultados/clinicas/nova', data={'nome': 'Clínica X', 'telefone': '123'})
+    assert telefone_ruim.status_code == 400
+    with app.app_context():
+        assert Clinica.query.count() == total
+
+    for user_id in (ids['membro_id'], ids['tutor_id']):
+        cliente = _as(app, user_id)
+        assert cliente.get('/resultados/clinicas/nova').status_code in (403, 404)
+        assert cliente.post('/resultados/clinicas/nova', data={'nome': 'Invasora', 'telefone': '31988887777'}).status_code in (403, 404)
+    with app.app_context():
+        assert Clinica.query.filter_by(nome='Invasora').first() is None
+
+
+def test_laudante_corrige_contato_e_envia_link_por_email(app, monkeypatch):
+    ids = _seed(app)
+    enviados = _emails_enviados(monkeypatch)
+    clinica_id, token = _clinica_nova_com_convite(app, ids)
+    laudante = _as(app, ids['laudante_id'])
+    url = f'/resultados/clinicas/{clinica_id}/convite'
+
+    sem_email = laudante.post(url, data={'acao': 'email'})
+    assert sem_email.status_code == 302 and not enviados
+
+    laudante.post(url, data={'acao': 'dados', 'telefone': '(31) 97777-6666', 'email': 'nova@clinica.com.br'})
+    with app.app_context():
+        clinica = db.session.get(Clinica, clinica_id)
+        assert clinica.email == 'nova@clinica.com.br'
+        assert clinica.telefone and clinica.telefone.endswith('977776666')
+    assert 'wa.me/5531977776666' in laudante.get(url).get_data(as_text=True)
+
+    laudante.post(url, data={'acao': 'email'})
+    assert len(enviados) == 1 and token in enviados[0].body
+
+    # Depois que a clínica tem conta, o contato é dela.
+    with app.app_context():
+        db.session.get(Clinica, clinica_id).owner_id = ids['dono_rs_id']
+        db.session.commit()
+    laudante.post(url, data={'acao': 'dados', 'telefone': '31911112222', 'email': ''})
+    with app.app_context():
+        assert db.session.get(Clinica, clinica_id).email == 'nova@clinica.com.br'
+
+    # Quem não atende a clínica não mexe no contato.
+    intruso = _as(app, ids['membro_outra_id']).post(url, data={'acao': 'dados', 'telefone': '31900000000'})
+    assert intruso.status_code in (403, 404)
+
+
+def test_laudante_abre_o_proprio_link_so_em_previa(app):
+    ids = _seed(app)
+    clinica_id, token = _clinica_nova_com_convite(app, ids)
+    laudante = _as(app, ids['laudante_id'])
+    url = f'/resultados/acesso-clinica/{token}'
+
+    pagina = laudante.get(url)
+    html = pagina.get_data(as_text=True)
+    assert pagina.status_code == 200
+    assert 'Prévia do link' in html
+    assert 'Vincular a conta' not in html
+
+    tentativa = laudante.post(url, data={'acao': 'vincular', 'telefone': '16988887777'})
+    assert tentativa.status_code == 400
+    with app.app_context():
+        assert db.session.get(Clinica, clinica_id).owner_id is None
+        assert db.session.get(User, ids['laudante_id']).clinica_id != clinica_id
+
+
+def test_clinica_ativa_sem_repetir_senha_e_cai_nos_laudos(app):
+    ids = _seed(app)
+    clinica_id, token = _clinica_nova_com_convite(app, ids)
+    url = f'/resultados/acesso-clinica/{token}'
+    anonimo = _anonimo(app)
+
+    pagina = anonimo.get(url).get_data(as_text=True)
+    assert 'Robson Laudante' in pagina
+    assert 'Gratuito para a clínica' in pagina
+    assert 'termina em 7777' in pagina
+    assert 'data-password-toggle' in pagina
+    assert 'confirmar_senha' not in pagina
+
+    # WhatsApp diferente do cadastrado: explica qual número usar.
+    errado = anonimo.post(url, data={
+        'acao': 'ativar', 'nome': 'Dra. Bia', 'email': 'bia@clinicanova.com',
+        'telefone': '16911112222', 'senha': 'segredo1',
+    })
+    assert errado.status_code == 400
+    assert 'termina em 7777' in errado.get_data(as_text=True)
+
+    ok = anonimo.post(url, data={
+        'acao': 'ativar', 'nome': 'Dra. Bia', 'email': 'bia@clinicanova.com',
+        'telefone': '16988887777', 'senha': 'segredo1',
+    })
+    assert ok.status_code == 302
+    assert ok.headers['Location'].endswith('/resultados?bem_vindo=1')
+    with app.app_context():
+        usuario = User.query.filter_by(email='bia@clinicanova.com').one()
+        assert usuario.check_password('segredo1')
+        assert db.session.get(Clinica, clinica_id).owner_id == usuario.id
+        usuario_id = usuario.id
+
+    cliente = _as(app, usuario_id)
+    boas_vindas = cliente.get('/resultados?bem_vindo=1').get_data(as_text=True)
+    assert 'Tudo pronto' in boas_vindas
+    assert 'Robson Laudante' in boas_vindas
+    assert 'activation-bar' not in boas_vindas  # sem "definir horários" para quem só recebe laudos
+
+    # Repetição da senha diferente continua barrada para quem a enviar.
+    outro_id, outro_token = _clinica_nova_com_convite(app, ids, telefone='(16) 97777-0000')
+    with app.app_context():
+        db.session.get(Clinica, outro_id).nome = 'Clínica Outra Nova'
+        db.session.commit()
+    diferente = _anonimo(app).post(f'/resultados/acesso-clinica/{outro_token}', data={
+        'acao': 'ativar', 'nome': 'Caio', 'email': 'caio@outranova.com',
+        'telefone': '16977770000', 'senha': 'segredo1', 'confirmar_senha': 'segredo2',
+    })
+    assert diferente.status_code == 400
+    assert 'não conferem' in diferente.get_data(as_text=True)
+
+
+def test_login_da_clinica_que_so_recebe_laudos_vai_ao_portal(app):
+    ids = _seed(app)
+    with app.app_context():
+        clinica = Clinica.query.filter_by(nome='Clínica Solicitante').one()
+        clinica.owner_id = ids['membro_id']
+        db.session.commit()
+
+    entrada = _anonimo(app).post('/login', data={
+        'login': 'recepcao-sol@example.com', 'password': 'secret123', 'next': '/',
+    })
+    assert entrada.status_code == 302
+    assert entrada.headers['Location'].endswith('/resultados')
+
+    # Pedido explícito de outra página é respeitado.
+    explicito = _anonimo(app).post('/login', data={
+        'login': 'recepcao-sol@example.com', 'password': 'secret123', 'next': '/minha-clinica',
+    })
+    assert explicito.headers['Location'].endswith('/minha-clinica')
+
+    # Laudante (veterinário) continua indo para a página inicial.
+    laudante = _anonimo(app).post('/login', data={
+        'login': 'robson-portal@example.com', 'password': 'secret123', 'next': '/',
+    })
+    assert not laudante.headers['Location'].endswith('/resultados')
+
+
+def test_clinica_com_veterinario_nao_e_tratada_como_so_laudos(app):
+    ids = _seed(app)
+    from services import portal_resultados as portal_svc
+
+    with app.app_context():
+        solicitante = Clinica.query.filter_by(nome='Clínica Solicitante').one()
+        assert portal_svc.clinica_so_recebe_laudos(solicitante) is True
+        rs = Clinica.query.filter_by(nome='RS Serviços Veterinários').one()
+        assert portal_svc.clinica_so_recebe_laudos(rs) is False
+        assert portal_svc.clinica_so_recebe_laudos(Clinica.query.filter_by(nome='Outra Clínica').one()) is False
+
+
+def test_concordancia_do_nome_da_clinica():
+    from template_filters import clinica_com_artigo
+
+    assert clinica_com_artigo('Hospital Veterinário Pet Center', 'de') == 'do Hospital Veterinário Pet Center'
+    assert clinica_com_artigo('Clínica Veterinária Bom Pastor', 'para') == 'para a Clínica Veterinária Bom Pastor'
+    assert clinica_com_artigo('Solares Clínica Veterinária') == 'a Solares Clínica Veterinária'
+    assert clinica_com_artigo('Pet Center', 'por') == 'pela clínica Pet Center'
+    assert clinica_com_artigo('', 'de') == 'da sua clínica'
 
 
 def _segundo_exame_da_clinica(app, ids, nome_animal='Pipoca', nome_tutor='Joana Tutora'):

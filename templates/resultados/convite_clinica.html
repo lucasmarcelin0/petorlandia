@@ -1,6 +1,6 @@
 {% extends "layout.html" %}
 
-{% block page_title %}Acesso da {{ clinica.nome }} ao Portal de Resultados{% endblock %}
+{% block page_title %}Acesso {{ clinica.nome|clinica_com_artigo('de') }} ao Portal de Resultados{% endblock %}
 {% block head %}<meta name="robots" content="noindex,nofollow">{% endblock %}
 
 {% block main %}
@@ -10,7 +10,7 @@
     <i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Voltar ao portal
   </a>
   <section class="resultados-card">
-    <span class="resultados-kicker"><i class="fa-solid fa-hospital" aria-hidden="true"></i> Acesso inicial</span>
+    <span class="resultados-kicker"><i class="fa-solid fa-hospital" aria-hidden="true"></i> {% if nova %}Passo 2 de 2 · {% endif %}Acesso inicial</span>
     <h1 class="h4 mt-1">{{ clinica.nome }}</h1>
     <p class="mb-2">
       {% if situacao == 'ativa' %}
@@ -24,25 +24,39 @@
         A clínica ainda não tem conta para ver os laudos no portal.
       {% endif %}
     </p>
+    {% if situacao != 'ativa' %}
     <p class="small text-muted">
-      Envie o link abaixo para a clínica. Ela ativa o acesso em um minuto e passa a ver,
-      reunidos, todos os laudos que você liberar para ela. O link vale por 30 dias.
+      {% if nova %}<strong class="text-body">Agora envie o link para a clínica.</strong> {% else %}Envie o link abaixo para a clínica. {% endif %}
+      Ela ativa o acesso em um minuto e passa a ver, reunidos, todos os laudos que você liberar para ela.
+      O link vale por 30 dias.
     </p>
+    {% endif %}
 
     {% if link %}
-      <label class="form-label small fw-semibold" for="link-acesso">Link de acesso da clínica</label>
-      <div class="input-group mb-3">
-        <input class="form-control" id="link-acesso" value="{{ link }}" readonly>
-        <button class="btn btn-outline-secondary" type="button" data-copiar="#link-acesso">Copiar</button>
+      <div class="d-grid gap-2 mb-3">
+        <a class="btn btn-success btn-lg" href="{{ whatsapp_url }}" target="_blank" rel="noopener">
+          <i class="fa-brands fa-whatsapp" aria-hidden="true"></i>
+          {% if whatsapp_direto %}Enviar pelo WhatsApp para {{ clinica.telefone|telefone_br }}{% else %}Enviar pelo WhatsApp (escolher o contato){% endif %}
+        </a>
+        {% if email_destino %}
+        <form method="post" class="m-0">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="acao" value="email">
+          <button class="btn btn-outline-primary w-100" type="submit">
+            <i class="fa-solid fa-envelope" aria-hidden="true"></i> Enviar por e-mail para {{ email_destino }}
+          </button>
+        </form>
+        {% endif %}
       </div>
       <label class="form-label small fw-semibold" for="mensagem-acesso">Mensagem pronta</label>
-      <textarea class="form-control mb-3" id="mensagem-acesso" rows="4" readonly>{{ mensagem }}</textarea>
-      <div class="d-grid gap-2 d-sm-flex">
-        <a class="btn btn-success" href="{{ whatsapp_url }}" target="_blank" rel="noopener">
-          <i class="fa-brands fa-whatsapp" aria-hidden="true"></i> Enviar pelo WhatsApp
-        </a>
-        <button class="btn btn-outline-secondary" type="button" data-copiar="#mensagem-acesso">Copiar mensagem</button>
+      <textarea class="form-control mb-2" id="mensagem-acesso" rows="6" readonly>{{ mensagem }}</textarea>
+      <div class="d-flex flex-wrap gap-2 mb-3">
+        <button class="btn btn-sm btn-outline-secondary" type="button" data-copiar="#mensagem-acesso">Copiar mensagem</button>
+        <button class="btn btn-sm btn-outline-secondary" type="button" data-copiar="#link-acesso">Copiar só o link</button>
+        <a class="btn btn-sm btn-outline-secondary" href="{{ link }}" target="_blank" rel="noopener">Ver como a clínica vê</a>
       </div>
+      <label class="visually-hidden" for="link-acesso">Link de acesso da clínica</label>
+      <input class="form-control form-control-sm text-muted" id="link-acesso" value="{{ link }}" readonly>
     {% else %}
       <form method="post">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -50,6 +64,36 @@
           <i class="fa-solid fa-link" aria-hidden="true"></i> Gerar link de acesso
         </button>
       </form>
+    {% endif %}
+  </section>
+
+  <section class="resultados-card mt-4" aria-labelledby="contato-titulo">
+    <h2 id="contato-titulo" class="h5"><i class="fa-solid fa-address-card" aria-hidden="true"></i> Contato da clínica</h2>
+    <dl class="row small mb-0">
+      <dt class="col-4 col-sm-3">WhatsApp</dt>
+      <dd class="col-8 col-sm-9">{{ clinica.telefone|telefone_br if clinica.telefone else '—' }}</dd>
+      <dt class="col-4 col-sm-3">E-mail</dt>
+      <dd class="col-8 col-sm-9">{{ email_destino or '—' }}</dd>
+    </dl>
+    {% if situacao == 'sem_conta' %}
+    <details class="mt-2"{% if not clinica.telefone and not email_destino %} open{% endif %}>
+      <summary class="small text-primary">Corrigir WhatsApp ou e-mail</summary>
+      <form method="post" class="mt-2" novalidate>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="acao" value="dados">
+        <div class="mb-2">
+          <label class="form-label small" for="contato-telefone">WhatsApp com DDD</label>
+          <input class="form-control" id="contato-telefone" name="telefone" inputmode="tel" maxlength="30" value="{{ clinica.telefone or '' }}" placeholder="Ex.: (31) 98888-7777">
+        </div>
+        <div class="mb-2">
+          <label class="form-label small" for="contato-email">E-mail</label>
+          <input class="form-control" id="contato-email" name="email" type="email" maxlength="120" value="{{ email_destino or '' }}" placeholder="contato@clinica.com.br">
+        </div>
+        <button class="btn btn-sm btn-primary" type="submit">Salvar contato</button>
+      </form>
+    </details>
+    {% else %}
+    <p class="small text-muted mt-2 mb-0">A clínica já tem conta e mantém os próprios dados.</p>
     {% endif %}
   </section>
 
@@ -65,7 +109,8 @@
     <form method="post" action="{{ url_for('portal_liberar_historico_clinica', clinica_id=clinica.id) }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <button class="btn btn-outline-primary w-100" type="submit">
-        <i class="fa-solid fa-unlock" aria-hidden="true"></i> Liberar os {{ historico.pendentes }} laudo(s) anteriores para a clínica
+        <i class="fa-solid fa-unlock" aria-hidden="true"></i>
+        {% if historico.pendentes == 1 %}Liberar o laudo anterior para a clínica{% else %}Liberar os {{ historico.pendentes }} laudos anteriores para a clínica{% endif %}
       </button>
     </form>
     {% else %}
@@ -79,7 +124,8 @@
       var campo = document.querySelector(botao.getAttribute('data-copiar'));
       if (!campo) { return; }
       var texto = campo.value;
-      var pronto = function () { botao.textContent = 'Copiado'; };
+      var original = botao.textContent;
+      var pronto = function () { botao.textContent = 'Copiado!'; setTimeout(function () { botao.textContent = original; }, 2000); };
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(texto).then(pronto, function () { campo.select(); document.execCommand('copy'); pronto(); });
       } else {

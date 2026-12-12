@@ -1,0 +1,85 @@
+{% extends "layout.html" %}
+
+{% block page_title %}Cadastrar clínica — Portal de Resultados | PetOrlândia{% endblock %}
+{% block head %}<meta name="robots" content="noindex,nofollow">{% endblock %}
+
+{% block main %}
+{% include 'resultados/_estilo.html' %}
+<div class="resultados-page py-4" style="max-width: 640px;">
+  <a class="btn btn-outline-secondary btn-sm mb-3" href="{{ url_for('portal_resultados') }}#clinicas-atendidas">
+    <i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Voltar ao portal
+  </a>
+  <section class="resultados-card" aria-labelledby="nova-clinica-titulo">
+    <span class="resultados-kicker"><i class="fa-solid fa-hospital" aria-hidden="true"></i> Passo 1 de 2</span>
+    <h1 id="nova-clinica-titulo" class="h4 mt-1">Cadastrar clínica que pede exames</h1>
+    <p class="text-muted">
+      Informe os dados da clínica. Em seguida o link de acesso fica pronto para você
+      enviar pelo WhatsApp: a clínica ativa a conta e passa a ver os laudos que você liberar.
+    </p>
+
+    {% if erros %}
+    <div class="alert alert-warning" role="alert">
+      {% for erro in erros %}<div>{{ erro }}</div>{% endfor %}
+    </div>
+    {% endif %}
+
+    {% if parecidas %}
+    <div class="alert alert-info" role="alert" id="clinicas-parecidas">
+      <p class="fw-semibold mb-2">Você já atende {{ 'uma clínica' if parecidas|length == 1 else 'clínicas' }} com nome parecido:</p>
+      <ul class="list-unstyled mb-3">
+        {% for clinica in parecidas %}
+        <li class="d-flex flex-wrap justify-content-between align-items-center gap-2 py-1">
+          <span><strong>{{ clinica.nome }}</strong>{% if clinica.telefone %} <span class="small text-muted">· {{ clinica.telefone|telefone_br }}</span>{% endif %}</span>
+          <a class="btn btn-sm btn-primary" href="{{ url_for('portal_convite_clinica', clinica_id=clinica.id) }}">É esta: abrir o link</a>
+        </li>
+        {% endfor %}
+      </ul>
+      <form method="post" class="m-0">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="criar_nova" value="1">
+        <input type="hidden" name="nome" value="{{ dados.nome }}">
+        <input type="hidden" name="telefone" value="{{ dados.telefone }}">
+        <input type="hidden" name="email" value="{{ dados.email }}">
+        <input type="hidden" name="endereco" value="{{ dados.endereco }}">
+        {% if enviar_email %}<input type="hidden" name="enviar_email" value="1">{% endif %}
+        <button class="btn btn-outline-primary w-100" type="submit">
+          Não, “{{ dados.nome }}” é outra clínica: cadastrar
+        </button>
+      </form>
+    </div>
+    {% endif %}
+
+    <form method="post" autocomplete="off" novalidate{% if parecidas %} class="d-none"{% endif %}>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <div class="mb-3">
+        <label class="form-label" for="nome">Nome da clínica</label>
+        <input class="form-control form-control-lg" id="nome" name="nome" required maxlength="150" value="{{ dados.nome }}" placeholder="Ex.: Clínica Veterinária Bom Pastor" autofocus>
+      </div>
+      <div class="mb-3">
+        <label class="form-label" for="telefone">WhatsApp da clínica, com DDD</label>
+        <input class="form-control form-control-lg" id="telefone" name="telefone" inputmode="tel" maxlength="30" value="{{ dados.telefone }}" placeholder="Ex.: (31) 98888-7777">
+        <div class="form-text">O link vai para este número, e a clínica confirma o acesso com ele.</div>
+      </div>
+      <div class="mb-3">
+        <label class="form-label" for="email">E-mail da clínica <span class="text-muted small">(opcional)</span></label>
+        <input class="form-control" id="email" name="email" type="email" inputmode="email" maxlength="120" value="{{ dados.email }}" placeholder="contato@clinica.com.br">
+        <div class="form-check mt-2">
+          <input class="form-check-input" type="checkbox" id="enviar_email" name="enviar_email" value="1"{% if enviar_email %} checked{% endif %}>
+          <label class="form-check-label small" for="enviar_email">Enviar o link também para este e-mail</label>
+        </div>
+      </div>
+      <div class="mb-4">
+        <label class="form-label" for="endereco">Endereço ou cidade <span class="text-muted small">(opcional)</span></label>
+        <input class="form-control" id="endereco" name="endereco" maxlength="255" value="{{ dados.endereco }}" placeholder="Ex.: Rua Marte, 830 - Contagem - MG">
+      </div>
+      <button class="btn btn-primary btn-lg w-100" type="submit">
+        <i class="fa-solid fa-link" aria-hidden="true"></i> Cadastrar e gerar link de acesso
+      </button>
+      <p class="small text-muted mt-3 mb-0">
+        Se a clínica já estiver no PetOrlândia, nada do que ela cadastrou é alterado:
+        ela só passa a aparecer na sua lista.
+      </p>
+    </form>
+  </section>
+</div>
+{% endblock %}

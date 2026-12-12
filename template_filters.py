@@ -401,6 +401,40 @@ def catalog_image_sources(source):
                      for path, width in zip(paths, (480, 960)))
 
 
+_CLINICA_MASCULINOS = ('hospital', 'centro', 'consultorio', 'instituto', 'espaco', 'nucleo', 'ambulatorio', 'laboratorio')
+_CLINICA_FEMININOS = ('clinica', 'policlinica', 'unidade', 'casa')
+
+
+def clinica_com_artigo(nome, preposicao: str = '') -> str:
+    """"a Clínica X", "o Hospital Y" ou "a clínica Z", com "de"/"para" opcional.
+
+    Evita "da Hospital" e "a clínica Clínica ..." nas mensagens.
+    """
+    import unicodedata
+
+    nome = ' '.join(str(nome or '').split())
+    if not nome:
+        base_fem, texto = True, 'sua clínica'
+    else:
+        palavras = unicodedata.normalize('NFKD', nome).encode('ascii', 'ignore').decode('ascii').lower().split()
+        primeira = palavras[0]
+        if primeira in _CLINICA_MASCULINOS:
+            base_fem, texto = False, nome
+        elif primeira in _CLINICA_FEMININOS or 'clinica' in palavras:
+            base_fem, texto = True, nome
+        else:
+            base_fem, texto = True, f'clínica {nome}'
+    artigo = 'a' if base_fem else 'o'
+    preposicao = (preposicao or '').strip().lower()
+    if preposicao == 'de':
+        artigo = 'da' if base_fem else 'do'
+    elif preposicao == 'por':
+        artigo = 'pela' if base_fem else 'pelo'
+    elif preposicao:
+        artigo = f'{preposicao} {artigo}'
+    return f'{artigo} {texto}'
+
+
 _FILTERS = {
     "catalog_image_sources": catalog_image_sources,
     "date_now": date_now,
@@ -414,6 +448,7 @@ _FILTERS = {
     "primeiro_nome": primeiro_nome,
     "cpf_br": cpf_br,
     "telefone_br": telefone_br,
+    "clinica_com_artigo": clinica_com_artigo,
     "currency_br": currency_br,
     "payment_status_label": payment_status_label,
     "payer_label": payer_label_filter,

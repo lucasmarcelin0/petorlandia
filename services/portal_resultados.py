@@ -494,6 +494,49 @@ def situacao_acesso_clinica(clinica) -> str:
     return SITUACAO_AGUARDANDO
 
 
+def clinica_so_recebe_laudos(clinica) -> bool:
+    """Clínica que usa o PetOrlândia só para receber laudos de imagem.
+
+    Sem veterinário, horário ou agendamento próprios, e com laudo recebido ou
+    convite do laudante. Para ela, a configuração de clínica completa
+    (horários, agenda) não é o próximo passo: o portal é.
+    """
+    from app import _ensure_external_onboarding_invite_table
+    from models import Appointment, ClinicHours, ExameImagem, ExternalOnboardingInvite, Veterinario
+
+    if not clinica or not getattr(clinica, 'id', None):
+        return False
+    cid = clinica.id
+    for modelo, coluna in (
+        (Veterinario, Veterinario.clinica_id),
+        (ClinicHours, ClinicHours.clinica_id),
+        (Appointment, Appointment.clinica_id),
+    ):
+        if db.session.query(modelo.query.filter(coluna == cid).exists()).scalar():
+            return False
+    if db.session.query(ExameImagem.query.filter(ExameImagem.clinica_requisitante_id == cid).exists()).scalar():
+        return True
+    if not _ensure_external_onboarding_invite_table():
+        return False
+    return bool(db.session.query(
+        ExternalOnboardingInvite.query.filter_by(invite_type='clinic', clinica_id=cid).exists()
+    ).scalar())
+
+
+def usuario_so_recebe_laudos(user) -> bool:
+    """Conta de equipe cuja clínica só recebe laudos (e que não é veterinário)."""
+    from helpers import has_veterinarian_profile
+    from models import Clinica
+
+    if not getattr(user, 'is_authenticated', False) or has_veterinarian_profile(user):
+        return False
+    if _papel(user) == 'admin':
+        return False
+    clinica_id = getattr(user, 'clinica_id', None)
+    clinica = db.session.get(Clinica, clinica_id) if clinica_id else None
+    return clinica_so_recebe_laudos(clinica)
+
+
 def mascarar_email(email) -> str:
     email = (email or '').strip()
     if '@' not in email:
@@ -738,13 +781,83 @@ def localizar_clinica_atendida(user, nome) -> tuple:
 
 
 def mensagem_convite_clinica(clinica, url: str, laudante_nome: str | None = None) -> str:
-    nome = getattr(clinica, 'nome', None) or 'sua clínica'
-    origem = f' por {laudante_nome}' if laudante_nome else ''
+    """Convite que o laudante envia à clínica (WhatsApp ou e-mail).
+
+    Usa "a clínica <nome>" para não errar a concordância com nomes como
+    "Hospital Veterinário ..." ("da Hospital").
+    """
+    from template_filters import clinica_com_artigo
+
+    destino = clinica_com_artigo(getattr(clinica, 'nome', None), 'para')
+    apresentacao = f'Olá! Aqui é {laudante_nome}. ' if laudante_nome else 'Olá! '
+    emissor = 'que eu emitir' if laudante_nome else 'emitidos'
     return (
-        f'Olá, equipe da {nome}! Os laudos de ultrassom e raio-X emitidos{origem} '
-        f'para vocês ficam no Portal de Resultados do PetOrlândia. '
-        f'Ative o acesso da clínica (leva 1 minuto) pelo link: {url}'
+        f'{apresentacao}Os laudos de ultrassom e raio-X {emissor} {destino} '
+        'agora ficam no Portal de Resultados do PetOrlândia, reunidos por paciente, '
+        'com o PDF pronto para imprimir ou enviar ao tutor.\n\n'
+        f'Ative o acesso da clínica (gratuito, leva 1 minuto) pelo link: {url}'
     )
+
+
+def email_mascarado_da_clinica(clinica) -> str:
+    """E-mail conhecido da clínica, mascarado, para orientar quem ativa o acesso."""
+    emails, _ = contatos_conhecidos_da_clinica(clinica)
+    if not emails:
+        return ''
+    preferido = _emails_validos(getattr(clinica, 'email', None))
+    return mascarar_email(sorted(preferido or emails)[0])
+
+
+def email_valido_da_clinica(clinica) -> str | None:
+    emails = _emails_validos(getattr(clinica, 'email', None))
+    return sorted(emails)[0] if emails else None
+
+
+def enviar_convite_por_email(clinica, url: str, laudante=None) -> bool:
+    """Manda o link de acesso ao e-mail cadastrado da clínica.
+
+    Devolve ``False`` sem e-mail válido ou se o envio falhar (SMTP fora do ar).
+    """
+    from html import escape
+
+    from flask_mail import Message
+
+    from extensions import mail
+
+    destinatario = email_valido_da_clinica(clinica)
+    if not destinatario or not url:
+        return False
+    laudante_nome = getattr(laudante, 'name', None)
+    texto = mensagem_convite_clinica(clinica, url, laudante_nome)
+    from template_filters import clinica_com_artigo
+
+    convidada = escape(clinica_com_artigo(getattr(clinica, 'nome', None)))
+    quem = escape(laudante_nome) if laudante_nome else 'O laudante'
+    html = f"""<!DOCTYPE html>
+<html lang="pt-BR"><head><meta charset="UTF-8"><title>Acesso aos laudos</title></head>
+<body style="font-family: Arial, sans-serif; color:#1f2937; padding:20px; max-width:560px;">
+  <h2 style="margin:0 0 12px;">🐾 PetOrlândia — Portal de Resultados</h2>
+  <p>Olá, equipe!</p>
+  <p>{quem} convidou <strong>{convidada}</strong> para receber os laudos de ultrassom
+  e raio-X pelo PetOrlândia: todos reunidos por paciente, com o PDF pronto para imprimir
+  ou enviar ao tutor.</p>
+  <p>Ativar o acesso é gratuito e leva 1 minuto:</p>
+  <p><a href="{escape(url)}" style="background:#198754;color:#fff;padding:12px 22px;text-decoration:none;border-radius:6px;display:inline-block;">Ativar o acesso da clínica</a></p>
+  <p style="font-size:13px;color:#6b7280;">Se o botão não abrir, copie este endereço no navegador:<br>{escape(url)}</p>
+  <hr><small style="color:#6b7280;">O link vale por 30 dias. Se não reconhece este convite, ignore este e-mail.</small>
+</body></html>"""
+    try:
+        mail.send(Message(
+            subject=f'Acesso aos laudos de {getattr(clinica, "nome", None) or "sua clínica"} — PetOrlândia',
+            sender=current_app.config.get('MAIL_DEFAULT_SENDER'),
+            recipients=[destinatario],
+            body=texto,
+            html=html,
+        ))
+    except Exception as exc:  # noqa: BLE001 - SMTP ausente não pode derrubar a página
+        current_app.logger.warning('Falha ao enviar convite da clínica %s por e-mail: %s', getattr(clinica, 'id', None), exc)
+        return False
+    return True
 
 
 # ---------------------------------------------------------------------------
