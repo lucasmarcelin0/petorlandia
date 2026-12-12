@@ -1,0 +1,9 @@
+<details class="mt-2 no-print">
+  <summary>Solicitar correção</summary>
+  <form method="post" action="{{ url_for('central_laudos', visao='clinica', clinica=exame.clinica_requisitante_id) }}" class="d-flex flex-wrap gap-2 align-items-end mt-2">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="id" value="{{ exame.id }}"><input type="hidden" name="revisao" value="{{ revisao_clinica }}">
+    <label class="flex-grow-1">Motivo<textarea class="form-control" maxlength="1500" name="motivo" required></textarea></label>
+    <button class="btn btn-outline-primary">Enviar</button>
+  </form>
+</details>

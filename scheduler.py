@@ -253,6 +253,12 @@ def _run_atlas_artefatos() -> None:
             current_app.logger.info("[Scheduler] Artefatos do atlas prontos (versão %s).", versao[:8])
 
 
+def _run_laudo_reminders():
+    from services.fluxo_laudos import lembrar_nao_lidos
+    with app.app_context():
+        lembrar_nao_lidos()
+
+
 def _run_adoption_reminders() -> None:
     with app.app_context():
         if not _env_bool("ADOPTION_REMINDERS_ENABLED", True):
@@ -416,6 +422,8 @@ def register_jobs(scheduler, *, in_web: bool = False, web_complement: bool = Fal
         replace_existing=True,
         max_instances=1,
     )
+    scheduler.add_job(_memory_bounded_job(_run_laudo_reminders), _interval(15), id='lembretes-laudos',
+                      replace_existing=True, max_instances=1, coalesce=True)
     pmo_interval = _env_int("PMO_SYNC_INTERVAL_MINUTES", DEFAULT_PMO_SYNC_MINUTES, 1, 1440)
     scheduler.add_job(
         _run_pmo_sync,

@@ -10,6 +10,11 @@
     rx: 'Região\nProjeções\nLateralidade\nAchados\n'
   };
   let revisao = inicial, alteracoes = 0, salvo = 0, timer, fila = Promise.resolve();
+  const autorizado = !el('conferido').disabled;
+  function atualizarAprovacao() {
+    el('conferido').disabled = !autorizado || carregando || conflito || salvo !== alteracoes;
+    if (el('conferido').disabled) permitirFinalizar(false);
+  }
   let conflito = false, alvo = el('descricao'), carregando = false;
   const estado = (texto, erro=false) => {
     el('estado').textContent = texto;
@@ -18,11 +23,16 @@
   function visualizar() {
     campos.forEach(k => { el('prev-'+k).textContent = el(k).value; });
   }
+  function permitirFinalizar(permitir) {
+    el('finalizar').disabled = !permitir;
+    if (el('entregar')) el('entregar').disabled = !permitir;
+  }
   function alterar() {
     visualizar();
     el('conferido').checked = false;
-    el('finalizar').disabled = true;
+    permitirFinalizar(false);
     alteracoes++;
+    atualizarAprovacao();
     if (conflito) return;
     estado('Alterações pendentes');
     clearTimeout(timer);
@@ -34,15 +44,15 @@
     dados.marca = el('marca').value;
     return dados;
   }
-  async function enviar(acao, form) {
+  async function enviar(acao, form, destino) {
     const headers = {'X-CSRFToken':document.querySelector('meta[name=csrf-token]').content};
     if (!form) headers['Content-Type']='application/json';
     const res = await fetch(location.pathname+'?acao='+acao, {
-      method:'POST', headers, body:form || JSON.stringify({revisao,dados:conteudo(),conferido:el('conferido').checked})
+      method:'POST', headers, body:form || JSON.stringify({revisao,dados:conteudo(),conferido:el('conferido').checked,entregar_clinica_id:destino})
     });
     if (res.redirected) throw new Error('Sessão expirada. Copie seu texto antes de entrar novamente.');
     if (!res.ok) {
-      if (res.status === 409) conflito = true;
+      if (res.status === 409) { conflito = true; atualizarAprovacao(); }
       const info = await res.json().catch(()=>({}));
       throw new Error(info.erro || 'Não foi possível concluir. Tente novamente.');
     }
@@ -55,11 +65,12 @@
     const result = await (await enviar(acao)).json();
     revisao = result.revisao;
     salvo = versaoLocal;
+    atualizarAprovacao();
     el('etapa').textContent = result.etapa;
     estado(salvo === alteracoes ? 'Salvo · revisão '+revisao : 'Alterações pendentes');
   }
   const falha = e => estado(e.message || 'Falha na conexão. Tente salvar novamente.', true);
-  function executar(acao) {
+  function executar(acao, destino) {
     clearTimeout(timer);
     fila = fila.then(async () => {
       if (acao !== 'finalizar') return salvar(acao);
@@ -68,7 +79,8 @@
       raiz.inert = true;
       try {
         if (salvo !== alteracoes) await salvar('salvar');
-        const result = await (await enviar('finalizar')).json();
+        if (salvo !== alteracoes || !el('conferido').checked) throw new Error('Confira novamente as alterações.');
+        const result = await (await enviar('finalizar', null, destino)).json();
         location.assign(result.url);
       } catch (e) {
         raiz.inert = false;
@@ -78,7 +90,16 @@
   }
   for (const acao of ['salvar','revisar','finalizar']) el(acao).onclick=()=>executar(acao);
   for (const aba of ['ver','editar']) el(aba).onclick=()=>{raiz.dataset.aba=aba;};
-  el('conferido').onchange=()=>{el('finalizar').disabled=!el('conferido').checked;};
+  el('conferido').onchange=()=>permitirFinalizar(el('conferido').checked && !conflito && !carregando);
+  if (el('entregar')) el('entregar').onclick=()=>executar('finalizar', Number(el('entregar').dataset.clinica));
+  el('copiar-mcp').onclick=async e=>{
+    const id = e.currentTarget.dataset.protocolo;
+    const instrucao = 'Consulte o protocolo '+id+' com consultar_rascunho_laudo. Use o modelo sugerido para organizar meu ditado. Não converta a suspeita em achado. Aponte lacunas, medidas e lateralidade duvidosas em pendencias. Após minha confirmação, use salvar_rascunho_laudo e retorne o link para revisão. Não publique.';
+    try {
+      await navigator.clipboard.writeText(instrucao);
+      estado('Instrução copiada. Cole no assistente conectado.');
+    } catch { window.prompt('Copie a instrução', instrucao); }
+  };
   window.addEventListener('beforeunload', e => {
     if (salvo !== alteracoes || carregando) { e.preventDefault(); e.returnValue=''; }
   });
@@ -189,13 +210,21 @@
   el('imagens').onchange=async e=>{
     const form=new FormData();
     for(const f of e.target.files) form.append('fotos',f);
-    carregando=true; e.target.disabled=true;
+    carregando=true; e.target.disabled=true; el('conferido').disabled=true; permitirFinalizar(false);
     try {
       const result=await (await enviar('fotos',form)).json();
       dados.fotos.push(...result.fotos);
       fotos(); alterar();
     } catch(e) { falha(e); }
-    finally { carregando=false; e.target.disabled=false; e.target.value=''; }
+    finally { carregando=false; e.target.disabled=false; e.target.value=''; atualizarAprovacao(); el('conferido').checked=false; }
   };
   visualizar(); fotos(); frases();
+  el('campos-laudo').disabled = false;
+  el('abrindo-editor').hidden = true;
+  if (campos.some(k => el(k).value !== (dados[k] || '').replace(/\r\n/g,'\n'))) alterar();
+  if (location.hash === '#ditado') {
+    el('descricao').focus();
+    if (Reconhecimento) el('ditar').scrollIntoView({block:'center'});
+    else estado('Use o microfone do teclado para ditar os achados.');
+  }
 })();

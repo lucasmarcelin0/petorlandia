@@ -7380,7 +7380,10 @@ def _integration_create_exame_imagem(user: User, payload: dict, *, rascunho_priv
     if rascunho_privado:
         from models.consulta import LaudoTrabalho
         dados = dict(descricao=exame.descricao or '', impressao_diagnostica=exame.impressao_diagnostica or '')
-        db.session.add(LaudoTrabalho(exame_id=exame.id, dados=dados))
+        from services.fluxo_laudos import sugerir
+        trabalho = LaudoTrabalho(exame_id=exame.id, dados=dados)
+        sugerir(exame, trabalho)
+        db.session.add(trabalho)
         exame.descricao = exame.impressao_diagnostica = None
         exame.status = 'rascunho'
     db.session.commit()
@@ -7416,6 +7419,8 @@ def _integration_store_exame_pdf(user: User, exame: ExameImagem, file_ref: dict)
     exame.arquivo_pdf_filename = safe_name
     exame.arquivo_pdf_content_type = 'application/pdf'
     exame.arquivo_pdf_size = file_ref.get('size') if isinstance(file_ref.get('size'), int) else None
+    from services.fluxo_laudos import registrar_pdf_externo
+    registrar_pdf_externo(exame)
     db.session.add(exame)
     db.session.commit()
     return _integration_serialize_exame_imagem(exame, user)
@@ -7957,13 +7962,12 @@ def _integration_release_exame_imagem(user: User, payload: dict, *, target: str)
             raise PermissionError('Somente o ultrassonografista criador ou admin pode liberar para a clinica.')
         if payload.get('clinica_id') and int(payload.get('clinica_id')) != exame.clinica_requisitante_id:
             raise ValueError('clinica_id nao corresponde a clinica requisitante do exame.')
-        if not exame.liberado_para_clinica:
-            from models.consulta import LaudoTrabalho
-            trabalho = db.session.get(LaudoTrabalho, exame.id)
-            if trabalho and trabalho.solicitante_id:
-                db.session.add(Notification(user_id=trabalho.solicitante_id, channel='app', kind='laudo',
-                    message=f'Laudo #{exame.id} disponível no Portal de Resultados.'))
+        primeira_entrega = not exame.liberado_para_clinica
         exame.liberado_para_clinica = True
+        if primeira_entrega:
+            from models.consulta import LaudoTrabalho
+            from services.fluxo_laudos import recibo
+            recibo(exame, db.session.get(LaudoTrabalho, exame.id))
         exame.data_liberacao_clinica = datetime.now(BR_TZ)
         exame.status = 'liberado_para_clinica'
     else:
@@ -8219,6 +8223,8 @@ def _integration_store_exame_pdf_upload(user: User, exame: ExameImagem, file_sto
     db.session.add(exame)
     if not commit:
         return
+    from services.fluxo_laudos import registrar_pdf_externo
+    registrar_pdf_externo(exame)
     db.session.commit()
     if exame.liberado_para_clinica and exame.clinica_requisitante_id:
         from services import google_drive

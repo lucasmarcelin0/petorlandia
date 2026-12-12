@@ -941,6 +941,8 @@ class LaudoTrabalho(db.Model):
     urgente = db.Column(db.Boolean, nullable=False, default=False)
     agenda = db.Column(db.JSON, nullable=False, default=dict)
     solicitante_id = db.Column(db.Integer, db.ForeignKey('user.id', ondelete='SET NULL'))
+    protocolo_envio = db.Column(db.String(64), unique=True)
+    pedido = db.Column(db.JSON)
     atualizado = db.Column(db.DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
 
 
@@ -970,3 +972,25 @@ class LaudoFoto(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     exame_id = db.Column(db.Integer, db.ForeignKey('exame_imagem.id', ondelete='CASCADE'), nullable=False, index=True)
     imagem = deferred(db.Column(db.LargeBinary, nullable=False))
+
+
+class ParceriaLaudo(db.Model):
+    __tablename__ = 'parceria_laudo'
+    __table_args__ = (db.UniqueConstraint('clinica_id', 'profissional_id', name='uq_parceria_laudo'),)
+    id = db.Column(db.Integer, primary_key=True)
+    clinica_id = db.Column(db.Integer, db.ForeignKey('clinica.id', ondelete='CASCADE'), nullable=False)
+    profissional_id = db.Column(db.Integer, db.ForeignKey('user.id', ondelete='CASCADE'), nullable=False, index=True)
+    estado = db.Column(db.String(16), nullable=False, default='pendente')
+    regras = db.Column(db.JSON, nullable=False, default=dict)
+    clinica = db.relationship('Clinica')
+    profissional = db.relationship('User')
+
+
+class EntregaLaudo(db.Model):
+    """Recibo da versão atual. A leitura não invalida a revisão do editor."""
+    __tablename__ = 'entrega_laudo'
+    exame_id = db.Column(db.Integer, db.ForeignKey('exame_imagem.id', ondelete='CASCADE'), primary_key=True)
+    entregue = db.Column(db.DateTime(timezone=True), nullable=False, default=utcnow)
+    lido = db.Column(db.DateTime(timezone=True))
+    lembrar_em = db.Column(db.DateTime(timezone=True), index=True)
+    exame = db.relationship('ExameImagem')

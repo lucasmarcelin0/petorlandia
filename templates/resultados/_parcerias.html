@@ -1,0 +1,48 @@
+<details id="parcerias" class="resultados-card mb-3" {% if (equipe and not parceiros) or (not equipe and vinculos|selectattr('estado','eq','pendente')|list) %}open{% endif %}>
+  <summary class="fw-semibold">{{ 'Convidar profissional e gerenciar parcerias' if equipe else 'Parcerias, modelos e valores' }}</summary>
+  {% if equipe %}
+    <form method="post" class="d-flex flex-wrap align-items-end gap-2 mt-3">
+      {{ seguranca('convidar') }}
+      <label>E-mail da conta do veterinário<input class="form-control" type="email" name="email" required maxlength="254"></label>
+      <button class="btn btn-primary">Criar convite</button>
+    </form>
+    <p class="small text-muted mt-2">O convite só vale para a conta indicada. Após o aceite, o profissional aparece na solicitação.</p>
+  {% endif %}
+  {% for p in vinculos %}
+    <div class="d-flex flex-wrap align-items-center gap-2 border-top pt-2 mt-2">
+      <strong>{{ p.profissional.name if equipe else p.clinica.nome }}</strong>
+      <span class="badge text-bg-light border">{{ p.estado|capitalize }}</span>
+      {% if p.estado == 'pendente' and equipe %}
+        <label>Link do convite<input class="form-control" readonly onclick="this.select()" value="{{ url_for('central_laudos', convite=p.id, _anchor='parcerias', _external=True) }}"></label>
+      {% endif %}
+      <form method="post" class="ms-auto">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="parceria" value="{{ p.id }}">
+        {% if p.estado == 'pendente' and not equipe %}<button name="acao" value="aceitar_parceria" class="btn btn-success btn-sm">Aceitar parceria</button>{% endif %}
+        <button name="acao" value="encerrar" class="btn btn-outline-secondary btn-sm" onclick="return confirm('Encerrar a parceria e retirar as regras de novos pedidos? Os laudos existentes ficam preservados.')">{{ 'Encerrar' if p.estado == 'ativa' else 'Cancelar convite' if equipe else 'Recusar' }}</button>
+      </form>
+    </div>
+    {% if not equipe %}
+      {% for r in p.regras.values() %}
+      <div class="small mt-1">{{ r.tipo }} · R$ {{ r.valor }} · repasse R$ {{ r.repasse }} · {{ r.marca }} · prazo {{ r.prazo }} dia(s) · pagamento em {{ r.dias_pagamento }} dia(s)
+        <button type="button" class="btn btn-link btn-sm" data-regra='{{ r|tojson }}' data-destino="{{ p.clinica_id }}">Editar regra</button>
+      </div>
+      {% endfor %}
+    {% endif %}
+  {% endfor %}
+  {% if not equipe and carteiras %}
+    <form method="post" class="d-flex flex-wrap align-items-end gap-2 mt-3 border-top pt-3">
+      {{ seguranca('configurar') }}
+      <label>Clínica<select name="destino" class="form-select" required>{% for c in carteiras %}<option value="{{ c.id }}" {{ 'selected' if c.id == cid }}>{{ c.nome }}</option>{% endfor %}</select></label>
+      <label>Tipo de exame<input class="form-control" name="tipo" required maxlength="150" placeholder="Ultrassom abdominal"></label>
+      <label>Modelo<select name="modelo" class="form-select"><option value="">Livre</option>{% for m in modelos %}<option value="{{ m.id }}" data-clinica="{{ m.clinica_id or '' }}">{{ m.nome }}</option>{% endfor %}</select></label>
+      <label>Identidade<select class="form-select" name="marca">{% for m in marcas %}<option>{{ m }}</option>{% endfor %}</select></label>
+      {% for k,n,padrao,limite in [('valor','Valor (R$)','','999999'),('repasse','Repasse (R$)',0,'999999'),('prazo','Prazo (dias)',1,365),('dias_pagamento','Vencimento (dias)',30,365),('horas_leitura','Lembrar após (horas)',24,720)] %}
+      <label>{{ n }}<input class="form-control" style="width:9em" type="number" required name="{{ k }}" min="0" max="{{ limite }}" step="{{ '0.01' if k in ['valor','repasse'] else '1' }}" value="{{ padrao }}"></label>
+      {% endfor %}
+      <button class="btn btn-primary">Salvar regra</button>
+      <p class="small text-muted">A regra substitui a anterior para o mesmo tipo e vale para novos pedidos. Vencimento contado da emissão. Use zero horas para desativar o lembrete de leitura. Valores privados do profissional.</p>
+    </form>
+  {% elif not equipe and not vinculos %}
+    <p class="mt-2">Peça à clínica para convidar seu e-mail na central ou cadastre o primeiro exame em Novo laudo e acessos.</p>
+  {% endif %}
+</details>

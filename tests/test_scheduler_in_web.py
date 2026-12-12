@@ -10,6 +10,7 @@ import scheduler
 
 
 EXPECTED_JOB_IDS = {
+    'lembretes-laudos',
     'monthly-accounting-backfill',
     'pmo-sheet-sync',
     'pmo-doses-compile',

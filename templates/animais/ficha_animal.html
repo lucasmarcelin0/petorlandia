@@ -120,6 +120,12 @@
 
     {# Ações principais: grade de atalhos que cabe no celular sem quebrar palavras. #}
     <div class="ficha-atalhos ficha-sem-impressao" role="group" aria-label="Ações da ficha">
+      {% if animal.clinica_id and pode_pedir_laudo(animal.clinica_id) %}
+        <a class="ficha-atalho" href="{{ url_for('central_laudos', visao='clinica', clinica=animal.clinica_id, animal=animal.id, _anchor='solicitacao') }}">
+          <span class="ficha-atalho__icone"><i class="fas fa-x-ray" aria-hidden="true"></i></span>
+          <span class="ficha-atalho__rotulo">Solicitar exame</span>
+        </a>
+      {% endif %}
       {% if pode_consultar %}
         <a href="{{ url_for('consulta_direct', animal_id=animal.id) }}" class="ficha-atalho ficha-atalho--consulta">
           <span class="ficha-atalho__icone"><i class="fas fa-stethoscope" aria-hidden="true"></i></span>

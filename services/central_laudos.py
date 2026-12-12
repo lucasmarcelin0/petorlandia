@@ -39,7 +39,7 @@ def autorizado(user, exame):
 def obter(exame):
     return db.session.get(LaudoTrabalho, exame.id) or LaudoTrabalho(
         exame_id=exame.id, revisao=0, dados={}, agenda={}, origem='Web',
-        etapa='Finalizado' if exame.arquivo_pdf_url else 'Em elaboração')
+        etapa='Finalizado' if exame.arquivo_pdf_url or exame.liberado_para_clinica else 'Em elaboração')
 
 
 def editar(exame, revisao):
@@ -181,12 +181,16 @@ def mcp(user, args, escrita):
     if escrita:
         if args.get('confirmar_gravacao') is not True:
             raise ValueError('Confirme o salvamento do rascunho.')
-        if set(args) - (set(CAMPOS) | {'exame_id', 'revisao', 'confirmar_gravacao'}):
+        if set(args) - (set(CAMPOS) | {'exame_id', 'revisao', 'confirmar_gravacao', 'pendencias'}):
             raise ValueError('O rascunho aceita apenas texto, sem assinatura ou liberação.')
         novos = {k: texto(args[k], CAMPOS[k]) for k in CAMPOS if k in args}
         if not novos.get('descricao'):
             raise ValueError('Informe os achados confirmados.')
         trabalho = editar(exame, args.get('revisao'))
+        pendencias = args.get('pendencias', [])
+        if not isinstance(pendencias, list) or len(pendencias) > 20:
+            raise ValueError('Informe até 20 pendências para revisão.')
+        trabalho.pedido = dict(trabalho.pedido or {}, pendencias=[texto(p, 300) for p in pendencias])
         trabalho.dados = {**dados, **novos}
         trabalho.origem = 'MCP'
         trabalho.etapa = 'Em revisão'
@@ -194,7 +198,12 @@ def mcp(user, args, escrita):
     resposta = dict(exame_id=exame.id, revisao=trabalho.revisao, etapa=trabalho.etapa,
                     editor=url_for('editor_laudo', exame_id=exame.id, _external=True))
     if not escrita:
+        biblioteca = modelos(user, exame)
+        escolhido = next((m for m in biblioteca if m.id == dados.get('modelo')), None)
+        pedido = trabalho.pedido or {}
         resposta.update({k: dados[k] for k in CAMPOS}, tipo_exame=exame.tipo_exame,
-                        correcao=trabalho.correcao, modelos=[dict(nome=m.nome, **m.dados)
-                                                          for m in modelos(user, exame)[:10]])
+                        motivo=pedido.get('motivo'), suspeita_clinica=pedido.get('suspeita'),
+                        pendencias=pedido.get('pendencias', []), correcao=trabalho.correcao,
+                        modelo_sugerido=dict(nome=escolhido.nome, **escolhido.dados) if escolhido else None,
+                        modelos=[dict(nome=m.nome, **m.dados) for m in biblioteca[:10]])
     return resposta

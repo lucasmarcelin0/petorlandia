@@ -476,6 +476,9 @@ def _portal_registrar_acesso(exame, action):
     from models import ExameImagemPdfAccessLog
 
     try:
+        if action in ('portal_view', 'portal_pdf'):
+            from services.fluxo_laudos import registrar_leitura
+            registrar_leitura(exame, current_user)
         db.session.add(ExameImagemPdfAccessLog(
             exame_imagem_id=exame.id,
             user_id=current_user.id if current_user.is_authenticated else None,
@@ -529,8 +532,13 @@ def _portal_render_exame(exame, *, via_codigo, codigo=None):
         mensagem = portal_info['mensagem_whatsapp']
         telefone = getattr(exame.clinica_requisitante, 'telefone', None)
         whatsapp_url = _web_whatsapp_url(telefone, mensagem) or f'https://wa.me/?text={quote(mensagem)}'
+    revisao_clinica = None
+    if (not via_codigo and exame.liberado_para_clinica and not gerencia
+            and exame.clinica_requisitante_id in portal.clinicas_solicitantes_do_usuario(current_user)):
+        from services.central_laudos import obter
+        revisao_clinica = obter(exame).revisao
     return render_template(
-        'resultados/exame.html',
+        'resultados/exame.html', revisao_clinica=revisao_clinica,
         exame=exame,
         via_codigo=via_codigo,
         pdf_url=pdf_url,
@@ -617,6 +625,9 @@ def portal_resultados():
     if current_user.is_authenticated:
         busca = contexto['busca']
         contexto['recebidos'] = portal.exames_recebidos(current_user, busca=busca)
+        from models.consulta import EntregaLaudo
+        contexto['novos'] = {r.exame_id for r in EntregaLaudo.query.filter(
+            EntregaLaudo.exame_id.in_([e.id for e in contexto['recebidos']]), EntregaLaudo.lido.is_(None))}
         contexto['pacientes'] = portal.pacientes_examinados(contexto['recebidos'])
         contexto['clinicas_equipe'] = _portal_clinicas_equipe_drive()
         contexto['emitidos'] = portal.exames_emitidos(current_user, busca=busca)

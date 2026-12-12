@@ -34,6 +34,9 @@
     </div>
   </div>
 
+  {% if revisao_clinica is defined and revisao_clinica is not none and exame.profissional_id %}
+  <div class="mb-3 no-print">{% include 'resultados/_correcao.html' %}</div>
+  {% endif %}
   <article class="laudo-folha" aria-labelledby="laudo-titulo">
     <header class="d-flex flex-wrap justify-content-between gap-3 border-bottom pb-3">
       <div>
@@ -104,7 +107,7 @@
     {% endif %}
 
     <p class="small text-muted mt-4 mb-0 pt-3 border-top">
-      Resultado entregue pelo Portal de Resultados PetOrlândia. A interpretação clínica cabe ao médico-veterinário responsável pelo paciente.
+      {{ 'Resultado disponível no Portal de Resultados PetOrlândia.' if exame.liberado_para_clinica or exame.liberado_para_tutor else 'Resultado ainda não liberado.' }} A interpretação clínica cabe ao médico-veterinário responsável pelo paciente.
     </p>
   </article>
 
