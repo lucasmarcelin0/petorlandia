@@ -2432,13 +2432,16 @@ def mcp_server():
                 'name': 'salvar_rascunho_laudo',
                 'description': (
                     'Preferir para criar ou corrigir laudos. Salve somente achados e conclusões ditados ou confirmados. '
-                    'Não invente normalidade, medidas ou diagnósticos. Envie o texto completo e a revisão consultada. '
+                    'Use a estrutura de modelo_sugerido se disponível. Não trate a suspeita como achado. '
+                    'Liste dados ausentes e inconsistências em pendencias. Não invente normalidade, medidas ou diagnósticos. '
+                    'Envie o texto completo e a revisão consultada. '
                     'Peça confirmação antes de gravar. Se houver conflito, pare e mostre as diferenças. '
                     'Retorne o link do editor. Nunca publique, assine ou libere um rascunho.'
                 ),
                 'inputSchema': {'type': 'object', 'additionalProperties': False,
                     'properties': {
                         'exame_id': {'type': 'integer'}, 'revisao': {'type': 'integer'},
+                        'pendencias': {'type': 'array', 'maxItems': 20, 'items': {'type': 'string', 'maxLength': 300}},
                         'titulo': {'type': 'string'}, 'descricao': {'type': 'string'},
                         'impressao_diagnostica': {'type': 'string'}, 'confirmar_gravacao': {'type': 'boolean'},
                     }, 'required': ['exame_id', 'revisao', 'descricao', 'confirmar_gravacao']},

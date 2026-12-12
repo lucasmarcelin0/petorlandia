@@ -32,6 +32,7 @@
         {% endif %}
         {% if not exame.arquivo_pdf_url %}<span class="badge text-bg-light border">sem PDF</span>{% endif %}
       {% else %}
+        {% if visao == 'recebidos' and exame.id in novos|default([]) %}<span class="badge text-bg-success">Novo</span>{% endif %}
         <span class="badge text-bg-light border">Protocolo {{ exame.id }}</span>
       {% endif %}
       <i class="fa-solid fa-chevron-right text-muted" aria-hidden="true"></i>

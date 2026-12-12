@@ -12,13 +12,16 @@
 #editor-laudo .folha {white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65}
 #editor-laudo .acoes {background:var(--bs-body-bg,white);border-top:1px solid #dce4eb;padding:1rem 0}
 #editor-laudo .foto {display:flex;gap:.4rem;align-items:center;flex-wrap:wrap;margin-top:.6rem}
+#editor-laudo .btn-group {width:100%}
+#editor-laudo .btn-group button {white-space:nowrap;flex:1;width:auto}
 #editor-laudo .foto img {width:86px;height:66px;object-fit:contain}
 #editor-laudo .foto input {min-width:8rem;flex:1}
 @media(max-width:991px){
  #editor-laudo[data-aba="editar"] #visual, #editor-laudo[data-aba="ver"] #escrita {display:none}
 }
 </style>
-<div id="editor-laudo" data-aba="editar" data-foto="{{ url_for('foto_laudo',exame_id=exame.id,ref='REF') }}">
+<noscript>Ative o JavaScript para editar e salvar os laudos.</noscript>
+<div id="editor-laudo" data-aba="editar"  data-foto="{{ url_for('foto_laudo',exame_id=exame.id,ref='REF') }}">
   <a href="{{ url_for('central_laudos') }}">← Central de laudos</a>
   <header class="d-flex gap-2 justify-content-between flex-wrap my-3">
     <div><div class="resultados-kicker">Protocolo {{ exame.id }} · {{ exame.clinica_requisitante.nome }}</div>
@@ -29,7 +32,20 @@
       <div role="status" class="mt-2" id="estado">Revisão {{ trabalho.revisao }}</div>
     </div>
   </header>
+  {% if trabalho.pedido %}
+  <section class="border rounded px-3 py-2 mb-3">
+    {% if trabalho.pedido.motivo %}<p class="mb-1"><strong>Motivo</strong> · {{ trabalho.pedido.motivo }}</p>{% endif %}
+    {% if trabalho.pedido.suspeita %}<p class="mb-1"><strong>Suspeita da clínica</strong> · {{ trabalho.pedido.suspeita }}</p>{% endif %}
+    {% if trabalho.prazo %}Prazo · {{ trabalho.prazo.strftime('%d/%m/%Y') }}{% endif %}
+    {% if trabalho.pedido.pendencias %}
+      <div class="alert alert-warning mt-2"><strong>Confira antes de aprovar</strong>
+      <ul>{% for item in trabalho.pedido.pendencias %}<li>{{ item }}</li>{% endfor %}</ul></div>
+    {% endif %}
+  </section>
+  {% endif %}
   {% if trabalho.correcao %}<p class="alert alert-warning">Correção solicitada · {{ trabalho.correcao }}</p>{% endif %}
+  <p id="abrindo-editor" role="status">Carregando o editor…</p>
+  <fieldset id="campos-laudo" disabled>
   <div class="btn-group mb-3 d-lg-none"><button class="btn btn-outline-primary" id="editar">Editar</button><button class="btn btn-outline-primary" id="ver">Visualizar</button></div>
   <div class="row g-3">
     <div id="escrita" class="col-lg-6">
@@ -63,6 +79,7 @@
           <div id="fotos"></div>
         </details>
         <details><summary>Redigir com IA via MCP</summary>
+          <button class="btn btn-outline-secondary my-2" id="copiar-mcp" data-protocolo="{{ exame.id }}">Copiar instrução para o assistente</button>
           <p>Com o conector PetOrlândia autorizado, peça ao assistente para consultar o rascunho #{{ exame.id }} e usar salvar_rascunho_laudo com os achados ditados. Recarregue após a gravação. Confira medidas, lateralidade e conclusão.</p>
         </details>
       </div>
@@ -95,19 +112,29 @@
           {% endif %}
           <label><input type="checkbox" id="conferido"{% if not pode_finalizar %} disabled{% endif %}> Conferi o paciente, o conteúdo clínico e as imagens. Aprovo esta versão com minha identificação profissional.</label>
           {% if exame.liberado_para_clinica or exame.liberado_para_tutor %}<p class="text-danger">A nova versão ficará visível para quem já tem acesso.</p>{% endif %}
-          <button class="btn btn-success mt-2" id="finalizar" disabled>Finalizar PDF</button>
-          <p class="small mt-2">A liberação para novos destinatários é feita separadamente.</p>
+          {% if exame.clinica_requisitante and pode_finalizar %}
+          <button class="btn btn-success mt-2" id="entregar" data-clinica="{{ exame.clinica_requisitante_id }}" disabled>Finalizar e entregar a {{ exame.clinica_requisitante.nome }}</button>
+          <p class="small mt-1">Abre o próximo laudo pendente. O acesso do tutor permanece separado.</p>
+          {% endif %}
+          <button class="btn btn-outline-primary mt-2" id="finalizar" disabled>Finalizar PDF</button>
+          <p class="small mt-2">Finalizar PDF mantém os acessos atuais, sem liberar para novos destinatários.</p>
         </div>
         <details><summary>Documentos e versões anteriores</summary>
           <a href="{{ url_for('portal_resultado_logado',exame_id=exame.id) }}">Abrir laudo atual e acessos</a><br>
           <a href="{{ url_for('exames_imagem_anexar_pdf',exame_id=exame.id) }}">Anexar PDF externo ou assinado digitalmente</a>
+          {% if trabalho.pedido %}
+            {% for ajuste in trabalho.pedido.correcoes|default([]) %}
+            <p class="small mt-2">Correção solicitada em {{ ajuste.em[:10].split('-')|reverse|join('/') }} · {{ 'PDF #' ~ ajuste.versao if ajuste.versao else 'Revisão ' ~ ajuste.revisao }} · {{ ajuste.motivo }}</p>
+            {% endfor %}
+          {% endif %}
           {% for v in versoes %}<div class="mt-2"><a target="_blank" rel="noopener" href="{{ url_for('versao_laudo',exame_id=exame.id,versao_id=v.id) }}">PDF #{{ v.id }} · Arquivado em {{ v.criado.strftime('%d/%m/%Y %H:%M') }} UTC</a>
             {% if v.resumo %}<small class="d-block text-break">SHA-256 {{ v.resumo }}</small>{% endif %}</div>{% endfor %}
         </details>
       </section>
     </div>
   </div>
+  </fieldset>
 </div>
 <script type="application/json" id="laudo-inicial">{{ dict(dados=dados,modelos=modelos,revisao=trabalho.revisao)|tojson }}</script>
-<script src="{{ url_for('static', filename='js/editor_laudo.js') }}" defer></script>
+<script src="{{ url_for('static', filename='js/editor_laudo.js', v='20261212c') }}" defer></script>
 {% endblock %}

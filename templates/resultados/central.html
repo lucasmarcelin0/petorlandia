@@ -2,85 +2,159 @@
 {% block page_title %}Central de laudos • PetOrlândia{% endblock %}
 {% block main %}
 {% include 'resultados/_estilo.html' %}
-<div class="resultados-page py-4">
+<style>
+#central-laudos label, #central-laudos select {max-width:100%;min-width:0}
+#central-laudos summary {cursor:pointer}
+#central-laudos .metricas {display:grid;grid-template-columns:repeat(auto-fit,minmax(126px,1fr));gap:.6rem}
+#central-laudos .metricas div {padding:.75rem 1rem;border:1px solid #d2e7df;border-radius:.7rem;background:#eff9f4;color:#135441}
+#central-laudos .metricas b {display:block;font-size:1.25rem}
+#central-laudos #fila button {width:auto;flex:1 1 auto}
+#central-laudos .pendente {border-left:4px solid #177858}
+#central-laudos .atrasado {border-left:4px solid #bd482e}
+</style>
+<div id="central-laudos" class="resultados-page py-4">
   <header class="d-flex flex-wrap gap-3 justify-content-between align-items-center mb-4">
     <div><a href="{{ url_for('portal_resultados') }}">Portal de Resultados</a>
     <h1 class="h3 mt-2">{{ 'Solicitações da clínica' if equipe else 'Minha central de laudos' }}</h1></div>
     {% if profissional %}<a class="btn btn-primary" href="{{ url_for('exames_imagem_painel') }}">Novo laudo e acessos</a>{% endif %}
   </header>
+  {% if clinicas and profissional %}
+  <div class="d-flex gap-3 mb-3">
+    <a href="{{ url_for('central_laudos',visao='profissional') }}" class="{{ 'fw-bold' if not equipe }}">Minha fila</a>
+    <a href="{{ url_for('central_laudos',visao='clinica') }}" class="{{ 'fw-bold' if equipe }}">Pela clínica</a>
+  </div>
+  {% endif %}
+  {% if not equipe %}
+  <div class="metricas mb-3">
+    <div>Hoje<b>{{ resumo.hoje }} {{ 'exame' if resumo.hoje == 1 else 'exames' }}</b></div>
+    <div>Previsto hoje<b>R$ {{ ('%.2f'|format(resumo.previsto))|replace('.',',') }}</b></div>
+    <div>Entregues de hoje<b>{{ resumo.entregues }}</b></div>
+    <div>Por laudar<b>{{ resumo.pendentes }}</b></div>
+    <div>Em revisão<b>{{ resumo.revisao }}</b></div>
+  </div>
+  {% endif %}
+  <details {{ 'open' if cid or mes or equipe }} class="mb-2">
+    <summary class="fw-semibold mb-2">Filtrar por clínica e mês</summary>
   <form class="d-flex align-items-end flex-wrap gap-2 mb-3">
-    {% if clinicas and profissional %}<label>Visão<select name="visao" class="form-select">
-      <option value="profissional">Profissional</option><option value="clinica" {{ 'selected' if equipe }}>Clínica</option>
-    </select></label>{% endif %}
-    {% if clinicas %}<label>Clínica solicitante<select class="form-select" name="clinica">
-      {% for c in clinicas %}<option value="{{ c.id }}" {{ 'selected' if c.id == cid }}>{{ c.nome }}</option>{% endfor %}
-    </select></label>{% endif %}
+    <input type="hidden" name="visao" value="{{ 'clinica' if equipe else 'profissional' }}">
+    <label>Clínica solicitante<select class="form-select" name="clinica">
+      {% if not equipe %}<option value="">Todas da minha carteira</option>{% endif %}
+      {% for c in (clinicas if equipe else carteiras) %}<option value="{{ c.id }}" {{ 'selected' if c.id == cid }}>{{ c.nome }}</option>{% endfor %}
+    </select></label>
     <label>Mês do exame<input class="form-control" type="month" name="mes" value="{{ mes }}"></label>
     <button class="btn btn-outline-primary">Filtrar</button>
     <a class="btn btn-link" href="{{ url_for('central_laudos',visao='clinica' if equipe else 'profissional', clinica=cid) }}">Todos os meses</a>
   </form>
+  </details>
+  {% include 'resultados/_parcerias.html' %}
   {% if equipe %}
-  <details class="resultados-card mb-3">
+  <details class="resultados-card mb-3" id="solicitacao" {{ 'open' if request.args.get('animal') }}>
     <summary class="fw-semibold">Solicitar exame</summary>
-    <form method="post" class="d-flex flex-wrap gap-3 align-items-end mt-3">
+    <form method="post" id="pedir-laudo" class="d-flex flex-wrap gap-3 align-items-end mt-3">
+      <input type="hidden" name="envio" value="{{ envio }}">
+      <script type="application/json" id="prazos">{{ regras|tojson }}</script>
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="acao" value="solicitar">
       <label>Paciente<select name="animal" class="form-select" required><option value="">Selecionar</option>
-        {% for a in animais %}<option value="{{ a.id }}">{{ a.name }} · #{{ a.id }}</option>{% endfor %}
+        {% for a in animais %}<option value="{{ a.id }}" {{ 'selected' if request.args.get('animal',type=int)==a.id }}>{{ a.name }} · #{{ a.id }}</option>{% endfor %}
       </select></label>
       <label>Profissional parceiro<select class="form-select" name="vet" required><option value="">Selecionar</option>
-        {% for v in parceiros %}<option value="{{ v.id }}">{{ v.name }} · {{ v.veterinario.crmv }}</option>{% endfor %}
+        {% for v in parceiros %}<option value="{{ v.id }}" {{ 'selected' if parceiros|length == 1 }}>{{ v.name }} · {{ v.veterinario.crmv }}</option>{% endfor %}
       </select></label>
-      <label>Exame<input name="tipo" required maxlength="150" class="form-control"></label>
+      <label>Exame<input name="tipo" list="tipos-laudo" required maxlength="150" class="form-control"></label>
+      <datalist id="tipos-laudo"></datalist>
       <label>Data<input name="data" type="date" value="{{ hoje }}" required class="form-control"></label>
-      <label>Prazo<input name="prazo" type="date" required class="form-control"></label>
+      <label>Prazo<input name="prazo" type="date" class="form-control"></label>
+      <small id="prazo-previsto">Sem prazo manual, vale o combinado ou um dia após o exame.</small>
+      <label class="flex-grow-1">Motivo do exame<textarea name="motivo" maxlength="1500" class="form-control"></textarea></label>
+      <label class="flex-grow-1">Suspeita clínica<textarea name="suspeita" maxlength="1500" class="form-control"></textarea></label>
+      <label><input type="checkbox" name="repetir"> Segundo exame igual no mesmo dia</label>
       <label><input type="checkbox" name="urgente"> Urgente</label>
-      <button class="btn btn-primary">Enviar solicitação</button>
+      <button class="btn btn-primary" {{ 'disabled' if not parceiros or not animais }}>Enviar solicitação</button>
     </form>
-    <small>A lista inclui a equipe veterinária e os profissionais que já entregaram laudos à clínica.</small>
+    {% if not parceiros %}<small>Convide o profissional em Parcerias para começar.</small>{% endif %}
+    {% if not animais %}<small>Cadastre o paciente na clínica antes de pedir um laudo.</small>{% endif %}
   </details>
   {% elif totais %}
   <details class="resultados-card mb-3" {{ 'open' if mes }}>
     <summary class="fw-semibold">Produção e fechamento por clínica · {{ mes or 'todo o período' }}</summary>
+    <p class="mt-3">Valores dos exames emitidos no período selecionado. Confira os preços ainda sem cadastro.</p>
+    <a href="{{ url_for('central_laudos', clinica=cid, mes=mes, csv=1) }}">Exportar fechamento em CSV</a>
     <div class="table-responsive"><table class="table mt-3"><thead><tr>
       {% for titulo in ['Clínica','Finalizados / exames','Km','Valor (R$)','Repasse (R$)','Recebido (R$)','A receber (R$)','Líquido previsto (R$)'] %}<th>{{ titulo }}</th>{% endfor %}
     </tr></thead><tbody>{% for t in totais.values() %}<tr><td>{{ t.nome }}</td><td>{{ t.finalizados }} / {{ t.exames }}</td>
       {% for v in [t.km,t.valor,t.repasse,t.recebido,t.valor-t.recebido,t.valor-t.repasse] %}<td>{{ ('%.2f'|format(v))|replace('.',',') }}</td>{% endfor %}
     </tr>{% endfor %}</tbody></table></div>
+    {% for t in totais.values() %}
+      {% if t.faltam %}<p>{{ t.nome }} · {{ t.faltam }} sem valor definido</p>{% endif %}
+      {% if t.cobrar %}<a class="btn btn-outline-success btn-sm" rel="noopener" target="_blank" href="{{ t.cobrar }}">Preparar cobrança · {{ t.nome }}</a>{% endif %}
+    {% endfor %}
   </details>
   {% endif %}
+  {% if avisos %}
+  <details class="mb-3">
+    <summary>Últimos avisos</summary>
+    {% for aviso in avisos %}
+      {% set titulo, sep, link = aviso.message.rpartition(' · /') %}
+      <div class="pt-2">{% if sep and (link.startswith('resultados/') or link.startswith('exames-imagem/')) %}<a href="/{{ link }}">{{ titulo }}</a>{% else %}{{ aviso.message }}{% endif %}</div>
+    {% endfor %}
+  </details>
+  {% endif %}
+  <nav class="d-flex gap-2 flex-wrap mb-3" id="fila" aria-label="Filtrar fila">
+    {% for k,rotulo in [('todos','Todos'),('hoje','Hoje'),('pendentes','Pendentes'),('correcoes','Correções'),('novos','Sem leitura'),('entregues','Entregues')] %}
+    <button type="button" class="btn btn-sm btn-outline-primary {{ 'active' if loop.first }}" data-filtro="{{ k }}">{{ rotulo }}</button>
+    {% endfor %}
+  </nav>
+  <p hidden id="sem-itens">Nenhum exame neste filtro.</p>
   {% for e,t,etapa in linhas %}
-  <section class="resultados-card mb-3">
+  {% set recibo = recibos.get(e.id) %}
+  {% set entregue = etapa == 'Entregue' %}
+  {% set atrasado = not entregue and t.prazo and t.prazo < hoje %}
+  {% set a = t.agenda if t else {} %}
+  <section class="resultados-card mb-3 {{ 'atrasado' if atrasado else 'pendente' if not entregue }}"
+      data-fila="todos {{ 'hoje' if e.data_exame == hoje }} {{ 'entregues' if entregue else 'pendentes' }} {{ 'correcoes' if t.correcao }} {{ 'novos' if recibo and not recibo.lido }}">
     <div class="d-flex gap-3 flex-wrap justify-content-between align-items-center">
       <div><span class="resultados-kicker">#{{ e.id }} · {{ e.data_exame.strftime('%d/%m/%Y') if e.data_exame }} {{ t.agenda.hora if t and not equipe }}</span>
         <h2 class="h5 mt-1">{{ e.animal.name }} · {{ e.tipo_exame }}</h2>
         {{ e.profissional_nome if equipe else e.clinica_requisitante.nome }}</div>
-      <div>{% if t.urgente %}<span class="badge bg-danger">Urgente</span>{% endif %}
-        <span class="badge text-bg-light border">{{ etapa }}</span>
+      <div>{% if t.urgente and not entregue %}<span class="badge bg-danger">Urgente</span>{% endif %}
+        <span class="badge text-bg-light border">{{ 'Aguardando liberação' if equipe and etapa=='Finalizado' else etapa }}</span>
+        {% if recibo %}<span class="badge {{ 'text-bg-light' if recibo.lido else 'text-bg-success' }}">{{ 'Aberto pela clínica' if recibo.lido else 'Novo' if equipe else 'Aguardando leitura' }}</span>{% endif %}
+        {% if t.pedido and t.pedido.aceito and etapa not in ['Aceito','Entregue'] %}<small>Pedido aceito</small>{% endif %}
         {% if t.prazo %}<div class="{{ 'text-danger' if t.prazo < hoje and etapa not in ['Finalizado','Entregue'] }}">Prazo {{ t.prazo.strftime('%d/%m/%Y') }}</div>{% endif %}
       </div>
       <div>
-        {% if not equipe %}<a class="btn btn-primary" href="{{ url_for('editor_laudo',exame_id=e.id) }}">Editar</a>{% endif %}
-        {% if e.liberado_para_clinica or not equipe %}<a class="btn btn-outline-secondary" href="{{ url_for('portal_resultado_logado',exame_id=e.id) }}">Laudo</a>{% endif %}
+        {% if not equipe and etapa=='Solicitado' %}
+        <form method="post" class="d-inline"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="acao" value="aceitar">
+          <input type="hidden" name="id" value="{{ e.id }}"><input type="hidden" name="revisao" value="{{ t.revisao }}">
+          <button class="btn btn-success">Aceitar pedido</button>
+        </form>{% endif %}
+        {% if not equipe %}
+          <a class="btn btn-primary" href="{{ url_for('editor_laudo',exame_id=e.id) }}">Editar</a>
+          {% if not entregue %}<a class="btn btn-outline-secondary" href="{{ url_for('editor_laudo',exame_id=e.id,_anchor='ditado') }}">Ditar achados</a>{% endif %}
+        {% endif %}
+        {% if e.liberado_para_clinica or (not equipe and e.arquivo_pdf_url) %}<a class="btn btn-outline-secondary" href="{{ url_for('portal_resultado_logado',exame_id=e.id) }}">Laudo</a>{% endif %}
         {% if not equipe and e.arquivo_pdf_url %}<a class="btn btn-outline-success" href="{{ url_for('exames_imagem_painel',exame_id=e.id) }}#exame-{{ e.id }}">Acessos</a>{% endif %}
       </div>
     </div>
     {% if t.correcao %}<p class="alert alert-warning mt-2">{{ t.correcao }}</p>{% endif %}
-    {% if not equipe or e.liberado_para_clinica %}
-    <details class="mt-2"><summary>{{ 'Solicitar correção' if equipe else 'Agenda, deslocamento e pagamento' }}</summary>
+    {% if equipe and e.liberado_para_clinica and e.profissional_id %}
+      {% with exame=e, revisao_clinica=t.revisao if t else 0 %}{% include 'resultados/_correcao.html' %}{% endwith %}
+    {% endif %}
+    {% if not equipe %}
+    {% if a.emitido %}<p class="small mt-2 mb-0">{{ 'Definir valor' if 'valor' not in a else 'Pago' if a.recebido|float >= a.valor|float else 'Vencido' if a.vencimento < hoje.isoformat() else 'Em aberto' }} · Vencimento {{ a.vencimento.split('-')|reverse|join('/') }}</p>{% endif %}
+    <details class="mt-2"><summary>Agenda, deslocamento e pagamento</summary>
       <form method="post" class="d-flex flex-wrap gap-2 align-items-end mt-2">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <input type="hidden" name="id" value="{{ e.id }}"><input type="hidden" name="revisao" value="{{ t.revisao if t else 0 }}">
-        {% if equipe %}
-        <label class="flex-grow-1">Motivo<textarea class="form-control" maxlength="1500" name="motivo" required></textarea></label>
-        {% else %}
+        <label>Visita do dia<input class="form-control" name="visita" maxlength="40" value="{{ a.visita or '1' }}"></label>
+        <label>Vencimento<input class="form-control" type="date" name="vencimento" value="{{ a.vencimento or '' }}"></label>
         <label>Hora<input class="form-control" type="time" name="hora" value="{{ t.agenda.hora if t }}"></label>
         <label>Prazo<input class="form-control" type="date" name="prazo" value="{{ t.prazo or '' }}"></label>
         <label><input type="checkbox" name="urgente" {{ 'checked' if t.urgente }}> Urgente</label>
         {% for k,n in [('km','Distância (km)'),('valor','Valor (R$)'),('repasse','Repasse devido (R$)'),('recebido','Recebido (R$)')] %}
         <label>{{ n }}<input class="form-control" style="width:10em" type="number" step="0.01" min="0" name="{{ k }}" value="{{ t.agenda.get(k,'') if t }}"></label>
         {% endfor %}
-        {% endif %}
-        <button class="btn btn-outline-primary">{{ 'Enviar' if equipe else 'Salvar' }}</button>
+        <button class="btn btn-outline-primary">Salvar</button>
       </form>
     </details>
     {% endif %}
@@ -88,3 +162,4 @@
   {% else %}<p class="text-muted">Nenhum exame neste período.</p>{% endfor %}
 </div>
 {% endblock %}
+{% block scripts %}<script src="{{ url_for('static',filename='js/central_laudos.js') }}" defer></script>{% endblock %}

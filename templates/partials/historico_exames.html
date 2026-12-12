@@ -1,6 +1,9 @@
 <div class="container py-4">
   <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-4">
     <h2 class="mb-0">Historico de Exames</h2>
+    {% if animal.clinica_id and pode_pedir_laudo(animal.clinica_id) %}
+    <a class="btn btn-outline-primary btn-sm" href="{{ url_for('central_laudos',visao='clinica',clinica=animal.clinica_id,animal=animal.id,_anchor='solicitacao') }}">Solicitar exame de imagem</a>
+    {% endif %}
     <button type="button" class="btn btn-primary btn-sm" onclick="document.getElementById('anexar-exame-recebido').classList.toggle('d-none')">
       <i class="bi bi-file-earmark-arrow-up"></i> Anexar exame recebido
     </button>
