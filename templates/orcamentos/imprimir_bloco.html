@@ -22,6 +22,10 @@
     {% if pdf_url %}
       <a class="print-action" href="{{ pdf_url }}">Baixar PDF</a>
     {% endif %}
+    {# Word editável: só aparece para veterinário/admin. #}
+    {% if docx_url %}
+      <a class="print-action" href="{{ docx_url }}" title="Arquivo editável no Word">Baixar Word</a>
+    {% endif %}
     <button type="button" class="print-action" onclick="abrirAssinatura()">Assinar</button>
 
     {% if bloco.assinatura_enviada %}

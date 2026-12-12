@@ -18,6 +18,11 @@
         <i class="fa-solid fa-file-pdf" aria-hidden="true"></i> Abrir laudo em PDF
       </a>
       {% endif %}
+      {% if gerencia and (exame.descricao or exame.impressao_diagnostica or imagens) %}
+      <a class="btn btn-outline-primary" href="{{ url_for('exames_imagem_baixar_word', exame_id=exame.id) }}" title="Arquivo editável no Word">
+        <i class="fa-solid fa-file-word" aria-hidden="true"></i> Baixar em Word
+      </a>
+      {% endif %}
       <button class="btn btn-outline-primary" type="button" onclick="window.print()">
         <i class="fa-solid fa-print" aria-hidden="true"></i> Imprimir
       </button>

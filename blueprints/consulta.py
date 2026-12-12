@@ -3016,6 +3016,10 @@ def imprimir_bloco_prescricao(bloco_id):
             bloco_id=bloco.id,
             token=request.args.get('token') or None,
         ),
+        docx_url=(
+            url_for('consulta_routes.baixar_docx_bloco_prescricao', bloco_id=bloco.id)
+            if is_vet or is_admin else None
+        ),
         return_url=url_for('ficha_animal', animal_id=animal.id) if owner_access else url_for('consulta_direct', animal_id=animal.id),
     )
 
@@ -3045,6 +3049,41 @@ def baixar_pdf_bloco_prescricao(bloco_id):
     response.headers['Content-Disposition'] = f'{disposition}; filename="{nome_arquivo_receita(bloco)}"'
     response.headers['Content-Length'] = str(len(pdf))
     # Documento clínico: não fica em cache compartilhado.
+    response.headers['Cache-Control'] = 'private, no-store'
+    return response
+
+
+# Word editável, pedido pelos veterinários para ajustar a receita antes de
+# imprimir. Só para quem emite receita (veterinário ou admin): o tutor recebe
+# o PDF, que não se altera com facilidade.
+@bp.route('/bloco_prescricao/<int:bloco_id>/docx')
+def baixar_docx_bloco_prescricao(bloco_id):
+    from services.receita_docx import MIMETYPE_DOCX, gerar_docx_receita, nome_arquivo_receita_docx
+
+    bloco = BlocoPrescricao.query.get_or_404(bloco_id)
+    resposta, papeis = _acesso_receita(bloco)
+    if resposta is not None:
+        return resposta
+    if not (papeis['is_vet'] or papeis['is_admin']):
+        flash('O arquivo Word da receita é só para o veterinário. Baixe o PDF.', 'info')
+        return redirect(url_for(
+            'consulta_routes.imprimir_bloco_prescricao',
+            bloco_id=bloco.id,
+            token=request.args.get('token') or None,
+        ))
+
+    _consulta, veterinario, clinica, salvo_por = _responsaveis_receita(bloco, papeis['is_vet'])
+    arquivo = gerar_docx_receita(
+        bloco=bloco,
+        clinica=clinica,
+        veterinario=veterinario,
+        salvo_por=salvo_por,
+        printing_user=pessoa_no_documento(current_user),
+        printed_at=datetime.now(BR_TZ),
+    )
+    response = current_app.response_class(arquivo, mimetype=MIMETYPE_DOCX)
+    response.headers['Content-Disposition'] = f'attachment; filename="{nome_arquivo_receita_docx(bloco)}"'
+    response.headers['Content-Length'] = str(len(arquivo))
     response.headers['Cache-Control'] = 'private, no-store'
     return response
 
