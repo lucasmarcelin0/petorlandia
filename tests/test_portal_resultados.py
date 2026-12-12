@@ -1891,3 +1891,91 @@ def test_concordancia_do_nome_da_clinica():
     assert clinica_com_artigo('Solares Clínica Veterinária') == 'a Solares Clínica Veterinária'
     assert clinica_com_artigo('Pet Center', 'por') == 'pela clínica Pet Center'
     assert clinica_com_artigo('', 'de') == 'da sua clínica'
+
+
+def _segundo_exame_da_clinica(app, ids, nome_animal='Pipoca', nome_tutor='Joana Tutora'):
+    with app.app_context():
+        primeiro = db.session.get(ExameImagem, ids['exame_id'])
+        tutor = User(name=nome_tutor, email=f'{nome_animal.lower()}-busca@example.com', role='adotante')
+        tutor.set_password('secret123')
+        db.session.add(tutor)
+        db.session.flush()
+        animal = Animal(name=nome_animal, user_id=tutor.id, clinica_id=primeiro.clinica_requisitante_id)
+        db.session.add(animal)
+        db.session.flush()
+        exame = ExameImagem(
+            animal_id=animal.id,
+            tutor_id=tutor.id,
+            clinica_requisitante_id=primeiro.clinica_requisitante_id,
+            profissional_id=ids['laudante_id'],
+            tipo_exame='Ultrassonografia abdominal',
+            titulo='Ultrassonografia abdominal',
+            data_exame=date(2026, 12, 11),
+            descricao='Sem alterações.',
+            status='liberado_para_clinica',
+            liberado_para_clinica=True,
+        )
+        db.session.add(exame)
+        db.session.commit()
+        return exame.id
+
+
+def test_clinica_logada_ve_busca_no_topo_sem_quadro_de_protocolo(app, client):
+    ids = _seed(app)
+
+    html = _as(app, ids['membro_id']).get('/resultados').get_data(as_text=True)
+
+    assert 'Buscar por animal ou tutor' in html
+    assert 'name="busca"' in html
+    assert 'Acessar com protocolo e código' not in html
+    assert f"/resultados/laudo/{ids['exame_id']}" in html
+
+    # Laudante também usa a busca, sem o quadro de protocolo.
+    html = _as(app, ids['laudante_id']).get('/resultados').get_data(as_text=True)
+    assert 'Buscar por animal ou tutor' in html
+    assert 'Acessar com protocolo e código' not in html
+
+
+def test_visitante_mantem_acesso_por_codigo_e_tutor_usa_a_conta(app, client):
+    ids = _seed(app)
+
+    html = client.get('/resultados').get_data(as_text=True)
+    assert 'Acessar com protocolo e código' in html
+    assert 'name="busca"' not in html
+
+    # Tutor logado vê os exames pela própria conta, sem quadro de protocolo
+    # nem a lista da clínica.
+    html = _as(app, ids['tutor_id']).get('/resultados').get_data(as_text=True)
+    assert 'Acessar com protocolo e código' not in html
+    assert 'Resultados recebidos pela clínica' not in html
+    assert 'Exames dos meus pets' in html
+    assert 'Nenhum exame liberado para os seus pets ainda.' in html
+
+
+def test_busca_filtra_por_animal_tutor_e_protocolo_sem_vazar_outras_clinicas(app, client):
+    ids = _seed(app)
+    pipoca_id = _segundo_exame_da_clinica(app, ids)
+    membro = _as(app, ids['membro_id'])
+
+    html = membro.get('/resultados?busca=pipo').get_data(as_text=True)
+    assert f'/resultados/laudo/{pipoca_id}' in html
+    assert f"/resultados/laudo/{ids['exame_id']}" not in html
+    assert 'Limpar' in html
+
+    html = membro.get('/resultados?busca=ROSA').get_data(as_text=True)
+    assert f"/resultados/laudo/{ids['exame_id']}" in html
+    assert f'/resultados/laudo/{pipoca_id}' not in html
+
+    html = membro.get(f'/resultados?busca={pipoca_id}').get_data(as_text=True)
+    assert f'/resultados/laudo/{pipoca_id}' in html
+
+    html = membro.get('/resultados?busca=inexistente').get_data(as_text=True)
+    assert 'Nenhum resultado da clínica para “inexistente”' in html
+
+    # Curinga do LIKE é tratado como texto, não como "qualquer coisa".
+    html = membro.get('/resultados?busca=%25').get_data(as_text=True)
+    assert f'/resultados/laudo/{pipoca_id}' not in html
+
+    # A busca de outra clínica nunca traz laudos desta.
+    html = _as(app, ids['membro_outra_id']).get('/resultados?busca=Sid').get_data(as_text=True)
+    assert f"/resultados/laudo/{ids['exame_id']}" not in html

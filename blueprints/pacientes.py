@@ -605,19 +605,23 @@ def portal_resultados():
         'clinicas_equipe': [],
         'protocolo': request.args.get('protocolo', ''),
         'bem_vindo': None,
+        'busca': portal.normalizar_busca(request.args.get('busca')),
+        'eh_equipe_clinica': False,
     }
     if current_user.is_authenticated:
-        contexto['recebidos'] = portal.exames_recebidos(current_user)
+        busca = contexto['busca']
+        contexto['recebidos'] = portal.exames_recebidos(current_user, busca=busca)
         contexto['pacientes'] = portal.pacientes_examinados(contexto['recebidos'])
         contexto['clinicas_equipe'] = _portal_clinicas_equipe_drive()
-        contexto['emitidos'] = portal.exames_emitidos(current_user)
-        contexto['do_tutor'] = portal.exames_do_tutor(current_user)
+        contexto['emitidos'] = portal.exames_emitidos(current_user, busca=busca)
+        contexto['do_tutor'] = portal.exames_do_tutor(current_user, busca=busca)
         contexto['eh_laudante'] = bool(
             has_veterinarian_profile(current_user)
             or (getattr(current_user, 'role', '') or '').lower() == 'admin'
         )
         if contexto['eh_laudante']:
             contexto['clinicas_atendidas'] = portal.clinicas_atendidas(current_user)
+        contexto['eh_equipe_clinica'] = bool(portal.clinicas_solicitantes_do_usuario(current_user))
         if request.args.get('bem_vindo') == '1':
             try:
                 contexto['bem_vindo'] = _portal_boas_vindas()
