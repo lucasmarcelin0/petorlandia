@@ -725,6 +725,38 @@ def portal_resultado_logado_pdf(exame_id):
     return redirect(_integration_absolute_public_url(exame.arquivo_pdf_url))
 
 
+@bp.route('/exames-imagem/<int:exame_id>/word', methods=['GET'])
+@login_required
+def exames_imagem_baixar_word(exame_id):
+    """Laudo em Word, editável, no mesmo modelo do PDF montado.
+
+    Só para quem gerencia o laudo (laudante que o criou ou admin): a clínica
+    e o tutor recebem o PDF, que não se altera com facilidade.
+    """
+    from services import exame_imagem_galeria as galeria
+    from services.laudo_imagem_docx import MIMETYPE_DOCX, gerar_docx_laudo_imagem, nome_arquivo_docx
+
+    _web_exame_imagem_operator_required()
+    exame = db.session.get(ExameImagem, exame_id)
+    if not exame:
+        abort(404)
+    if not _web_user_can_manage_exame_imagem(current_user, exame):
+        abort(403)
+
+    imagens = galeria.carregar(exame)
+    if not (exame.descricao or exame.impressao_diagnostica or imagens):
+        flash('O exame ainda não tem texto do laudo nem imagens para gerar o Word.', 'warning')
+        return redirect(url_for('portal_resultado_logado', exame_id=exame.id))
+
+    arquivo = gerar_docx_laudo_imagem(exame, imagens)
+    track_event('laudo_imagem_word_baixado', channel='web')
+    response = current_app.response_class(arquivo, mimetype=MIMETYPE_DOCX)
+    response.headers['Content-Disposition'] = f'attachment; filename="{nome_arquivo_docx(exame)}"'
+    response.headers['Content-Length'] = str(len(arquivo))
+    response.headers['Cache-Control'] = 'private, no-store'
+    return response
+
+
 @bp.route('/exames-imagem/<int:exame_id>/anexar-pdf', methods=['GET', 'POST'])
 @login_required
 def exames_imagem_anexar_pdf(exame_id):
