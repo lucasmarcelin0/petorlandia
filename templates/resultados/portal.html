@@ -17,7 +17,27 @@
     </div>
   </section>
 
+  {% if current_user.is_authenticated %}
+  <form class="resultados-card resultados-busca mb-4" method="get" action="{{ url_for('portal_resultados') }}" role="search" aria-label="Buscar laudos por animal ou tutor">
+    <label class="form-label fw-semibold" for="busca"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i> Buscar por animal ou tutor</label>
+    <div class="input-group input-group-lg">
+      <input class="form-control" type="search" id="busca" name="busca" value="{{ busca }}" maxlength="80" placeholder="Nome do animal ou do tutor" autocomplete="off">
+      <button class="btn btn-primary" type="submit">Buscar</button>
+      {% if busca %}
+      <a class="btn btn-outline-secondary" href="{{ url_for('portal_resultados') }}">Limpar</a>
+      {% endif %}
+    </div>
+    {% if busca %}
+    <p class="small text-muted mt-2 mb-0">Mostrando os laudos com “{{ busca }}” no nome do animal ou do tutor.</p>
+    {% endif %}
+  </form>
+  {% endif %}
+
   <div class="row g-4">
+    {# Protocolo + código só para visitante sem login: quem tem conta (clínica,
+       laudante ou tutor) vê os laudos pelas listas abaixo, e o link enviado
+       por WhatsApp já leva o código. #}
+    {% if not current_user.is_authenticated %}
     <div class="col-lg-5">
       <section class="resultados-card" id="acessar" aria-labelledby="acessar-titulo">
         <h2 id="acessar-titulo" class="h5"><i class="fa-solid fa-key" aria-hidden="true"></i> Acessar com protocolo e código</h2>
@@ -38,7 +58,6 @@
         </form>
       </section>
 
-      {% if not current_user.is_authenticated %}
       <section class="resultados-card mt-4" aria-labelledby="clinica-titulo">
         <h2 id="clinica-titulo" class="h5"><i class="fa-solid fa-hospital" aria-hidden="true"></i> Sua clínica pede exames de imagem?</h2>
         <p class="small mb-3">
@@ -55,10 +74,10 @@
           </a>
         </div>
       </section>
-      {% endif %}
     </div>
+    {% endif %}
 
-    <div class="col-lg-7">
+    <div class="{% if current_user.is_authenticated %}col-12{% else %}col-lg-7{% endif %}">
       {% if current_user.is_authenticated %}
 
         {% if eh_laudante or emitidos %}
@@ -83,6 +102,8 @@
           {% endif %}
           {% if emitidos %}
             {% with exames=emitidos, visao='emitidos' %}{% include 'resultados/_lista.html' %}{% endwith %}
+          {% elif busca %}
+            <p class="text-muted mb-0">Nenhum laudo emitido para “{{ busca }}”.</p>
           {% else %}
             <p class="text-muted mb-0">Nenhum laudo emitido ainda.</p>
           {% endif %}
@@ -117,10 +138,13 @@
         </section>
         {% endif %}
 
+        {% if eh_equipe_clinica or recebidos %}
         <section class="resultados-card mb-4" aria-labelledby="recebidos-titulo">
           <h2 id="recebidos-titulo" class="h5"><i class="fa-solid fa-inbox" aria-hidden="true"></i> Resultados recebidos pela clínica</h2>
           {% if recebidos %}
             {% with exames=recebidos, visao='recebidos' %}{% include 'resultados/_lista.html' %}{% endwith %}
+          {% elif busca %}
+            <p class="text-muted mb-0">Nenhum resultado da clínica para “{{ busca }}”.</p>
           {% else %}
             <p class="text-muted mb-0">
               Nenhum resultado liberado para a sua clínica até agora. Quando o laudante liberar um exame
@@ -133,6 +157,7 @@
           </p>
           {% endif %}
         </section>
+        {% endif %}
 
         {% if pacientes %}
         <section class="resultados-card mb-4" id="pacientes-examinados" aria-labelledby="pacientes-titulo">
@@ -181,10 +206,16 @@
         </section>
         {% endif %}
 
-        {% if do_tutor %}
+        {% if do_tutor or not (eh_laudante or emitidos or eh_equipe_clinica or recebidos) %}
         <section class="resultados-card mb-4" aria-labelledby="tutor-titulo">
           <h2 id="tutor-titulo" class="h5"><i class="fa-solid fa-paw" aria-hidden="true"></i> Exames dos meus pets</h2>
-          {% with exames=do_tutor, visao='tutor' %}{% include 'resultados/_lista.html' %}{% endwith %}
+          {% if do_tutor %}
+            {% with exames=do_tutor, visao='tutor' %}{% include 'resultados/_lista.html' %}{% endwith %}
+          {% elif busca %}
+            <p class="text-muted mb-0">Nenhum exame dos seus pets para “{{ busca }}”.</p>
+          {% else %}
+            <p class="text-muted mb-0">Nenhum exame liberado para os seus pets ainda.</p>
+          {% endif %}
         </section>
         {% endif %}
 
