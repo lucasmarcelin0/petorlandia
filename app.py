@@ -6388,14 +6388,20 @@ def _integration_find_or_create_external_clinic(user: User, clinic_data: dict, *
     if aproximado and not criar_nova:
         from services.portal_resultados import localizar_clinica_atendida
 
-        existing, candidatas = localizar_clinica_atendida(user, clinic_name)
+        # Nome que diverge de uma clínica atendida é outra clínica: o laudo
+        # nunca vai para a de nome parecido e o laudante não é interrompido.
+        existing, candidatas = localizar_clinica_atendida(user, clinic_name, incluir_divergentes=False)
         if not existing and candidatas:
             existing = query.first()
             if not existing:
                 opcoes = '; '.join(f'{c.nome} (clinica_id {c.id})' for c in candidatas[:6])
+                if len(candidatas) > 1:
+                    inicio = f'O nome "{clinic_name}" serve para mais de uma clinica atendida: {opcoes}. '
+                else:
+                    inicio = f'O nome "{clinic_name}" parece com uma clinica atendida, mas nao e igual: {opcoes}. '
                 raise ValueError(
-                    f'O nome "{clinic_name}" serve para mais de uma clinica atendida: {opcoes}. '
-                    'Pergunte qual e envie clinica_id ou o nome completo. '
+                    inicio
+                    + 'Pergunte qual e envie clinica_id ou o nome completo. '
                     'Se for uma clinica nova, envie criar_nova=true.'
                 )
     if existing is None:
@@ -6427,7 +6433,14 @@ def _integration_find_or_create_external_clinic(user: User, clinic_data: dict, *
 
 
 def _integration_ensure_clinic_admin_user(clinic: Clinica, *, email: str | None = None, phone: str | None = None, name: str | None = None):
-    email = (email or clinic.email or '').strip().lower()
+    """Responsável da clínica solicitante para o primeiro acesso aos laudos.
+
+    Quem vira dono passa a ver todos os laudos da clínica, então a regra é
+    estrita: só o e-mail cadastrado da própria clínica (o informado no laudo
+    vale apenas se ela não tiver um) e nunca uma conta que já existe fora
+    dela. Essa conta entra pelo link de acesso, que confere o contato.
+    """
+    email = ((clinic.email or '').strip() or (email or '').strip()).lower()
     phone = (phone or clinic.telefone or '').strip() or None
     if clinic.owner_id:
         owner = db.session.get(User, clinic.owner_id)
@@ -6438,6 +6451,8 @@ def _integration_ensure_clinic_admin_user(clinic: Clinica, *, email: str | None 
             return owner, False
 
     owner = User.query.filter(func.lower(User.email) == email).first() if email else None
+    if owner is not None and owner.clinica_id != clinic.id:
+        return None, False
     created = False
     if not owner and email:
         owner = User(
@@ -6453,8 +6468,6 @@ def _integration_ensure_clinic_admin_user(clinic: Clinica, *, email: str | None 
         db.session.flush()
         created = True
     if owner:
-        if not owner.clinica_id:
-            owner.clinica_id = clinic.id
         if phone and not owner.phone:
             owner.phone = phone
         clinic.owner_id = owner.id
@@ -7661,6 +7674,34 @@ def _integration_truthy(value, default: bool = False) -> bool:
     if isinstance(value, bool):
         return value
     return str(value).strip().lower() in {'1', 'true', 'sim', 's', 'yes', 'y', 'on'}
+
+
+#: Status de laudo que o laudante já deu como pronto.
+STATUS_LAUDO_FINAL = {'finalizado', 'liberado_para_clinica', 'liberado_para_tutor'}
+
+
+def _integration_entregar_laudo_final(user: User, exame: ExameImagem) -> bool:
+    """Laudo final do laudante (MCP) vai direto para a clínica solicitante.
+
+    O laudante não precisa de um passo extra para "liberar": quando ele dá o
+    laudo como pronto (status final ou PDF enviado), a clínica que pediu o
+    exame passa a vê-lo, com o link de acesso preparado. Só a clínica
+    solicitante do próprio exame recebe; rascunho e laudo sem conteúdo não.
+    """
+    from services.portal_resultados import tem_conteudo
+
+    if not exame or exame.liberado_para_clinica or not exame.clinica_requisitante_id:
+        return False
+    if exame.profissional_id != getattr(user, 'id', None):
+        return False
+    if (exame.status or '') not in STATUS_LAUDO_FINAL or not tem_conteudo(exame):
+        return False
+    _integration_release_exame_imagem(user, {'exame_id': exame.id}, target='clinica')
+    exame = db.session.get(ExameImagem, exame.id)
+    invite = _web_exame_imagem_ensure_invite(user, exame, 'clinic')
+    _web_exame_imagem_notify(exame, invite, 'clinic')
+    db.session.commit()
+    return True
 
 
 def _integration_registrar_laudo_imagem(user: User, payload: dict):

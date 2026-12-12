@@ -1,4 +1,5 @@
 import io
+import json
 import sys
 from datetime import date, timedelta
 
@@ -1447,6 +1448,149 @@ def test_clinica_atendida_e_achada_pelo_nome_curto(app):
         exata, criada = _integration_find_or_create_external_clinic(laudante, {'nome': 'UBS Pet'})
         assert criada is True and exata.id != parceiras['UBS Vet - Clínica Veterinária 24h']
         db.session.rollback()
+
+
+def _clinica_alfa_atendida(app, ids, **dados):
+    with app.app_context():
+        alfa = Clinica(nome='Clínica Teste Portal Alfa', telefone='31900000001', **dados)
+        db.session.add(alfa)
+        db.session.flush()
+        db.session.add(ExternalOnboardingInvite(
+            token=f'tok-alfa-{alfa.id}', invite_type='clinic', clinica_id=alfa.id,
+            created_by_id=ids['laudante_id'], expires_at=utcnow() + timedelta(days=30),
+        ))
+        db.session.commit()
+        return alfa.id
+
+
+def test_nome_que_diverge_nao_leva_o_laudo_para_outra_clinica(app):
+    """"Teste Portal Beta" é outra clínica: nunca cai na "Teste Portal Alfa"."""
+    from app import _integration_find_or_create_external_clinic
+    from services.portal_resultados import localizar_clinica_atendida
+
+    ids = _seed(app)
+    parceiras = _parceiras_convidadas(app, ids)
+    alfa_id = _clinica_alfa_atendida(app, ids)
+    with app.app_context():
+        alfa = db.session.get(Clinica, alfa_id)
+        laudante = db.session.get(User, ids['laudante_id'])
+
+        # Na tela de cadastro aparece como parecida, para conferir; nunca é escolhida sozinha.
+        assert localizar_clinica_atendida(laudante, 'Clínica Teste Portal Beta') == (None, [alfa])
+        assert localizar_clinica_atendida(laudante, 'Clínica Teste Portal Beta', incluir_divergentes=False) == (None, [])
+        assert localizar_clinica_atendida(laudante, 'Teste Portal Alfa') == (alfa, [])
+        # Os nomes curtos das parceiras continuam sendo achados.
+        assert localizar_clinica_atendida(laudante, 'UBS Pet')[0].id == parceiras['UBS Vet - Clínica Veterinária 24h']
+        assert localizar_clinica_atendida(laudante, 'Clinica veterinaria Solaris (barreiro)')[0].id == parceiras['Solares Clínica Veterinária']
+
+        # Pelo MCP, sem perguntar nada ao laudante: cadastra a clínica nova.
+        total = Clinica.query.count()
+        beta, criada = _integration_find_or_create_external_clinic(
+            laudante, {'nome': 'Clínica Teste Portal Beta'}, aproximado=True,
+        )
+        assert criada is True and beta.id != alfa_id and Clinica.query.count() == total + 1
+        db.session.rollback()
+
+
+def test_mcp_laudo_de_nome_parecido_vai_so_para_a_propria_clinica(app, client, monkeypatch):
+    from services.portal_resultados import exames_recebidos
+
+    _fake_upload(app, monkeypatch)
+    ids = _seed(app)
+    alfa_id = _clinica_alfa_atendida(app, ids, email='alfa@clinica-teste.com.br')
+    with app.app_context():
+        equipe_alfa = User(name='Equipe Alfa', email='equipe-alfa@example.com', role='adotante', worker='colaborador', clinica_id=alfa_id)
+        equipe_alfa.set_password('secret123')
+        db.session.add(equipe_alfa)
+        db.session.commit()
+        equipe_alfa_id = equipe_alfa.id
+        token = _mcp_token(ids['laudante_id'], 'profile exams:write exams:read tutors:write pets:write')
+    resposta = _mcp_call(client, token, 'registrar_laudo_imagem', {
+        'tipo_exame': 'Ultrassonografia abdominal', 'data_exame': '2026-12-05',
+        'nome_clinica': 'Clínica Teste Portal Beta', 'email_clinica': 'beta@clinica-teste.com.br',
+        'nome_animal': 'Mel', 'nome_tutor': 'Carla', 'laudo_texto': 'Baço aumentado.', 'confirmar_gravacao': 'sim',
+    }).get_json()
+    dados = resposta['result']['structuredContent']
+    beta_id = dados['clinica']['id']
+    assert beta_id != alfa_id and dados['clinica']['nome'] == 'Clínica Teste Portal Beta'
+    assert dados['portal_resultado']['publicado'] is True
+    with app.app_context():
+        assert db.session.get(Clinica, alfa_id).owner_id is None
+        assert ExameImagem.query.filter_by(clinica_requisitante_id=alfa_id).count() == 0
+        exame = db.session.get(ExameImagem, dados['exame']['id'])
+        assert exame.clinica_requisitante_id == beta_id and exame.liberado_para_clinica is True
+        # A equipe da Alfa não recebe o laudo da Beta.
+        assert exames_recebidos(db.session.get(User, equipe_alfa_id)) == []
+        dono_beta = db.session.get(User, db.session.get(Clinica, beta_id).owner_id)
+        assert dono_beta.email == 'beta@clinica-teste.com.br'
+    client_alfa = _as(app, equipe_alfa_id)
+    assert client_alfa.get(f"/resultados/laudo/{dados['exame']['id']}").status_code in (403, 404)
+
+
+def test_email_informado_no_laudo_nao_vira_dono_de_clinica_alheia(app):
+    """Só o e-mail da própria clínica cria o responsável; conta de fora nunca vira dona."""
+    from app import _integration_ensure_clinic_admin_user
+
+    ids = _seed(app)
+    with app.app_context():
+        com_email = Clinica(nome='Clínica Com E-mail', email='contato@com-email.com.br')
+        sem_dono = Clinica(nome='Clínica Sem Dono')
+        db.session.add_all([com_email, sem_dono])
+        db.session.flush()
+
+        dono, criado = _integration_ensure_clinic_admin_user(com_email, email='outra-pessoa@example.com')
+        assert criado is True and dono.email == 'contato@com-email.com.br'
+        assert User.query.filter_by(email='outra-pessoa@example.com').count() == 0
+
+        # Conta existente de outra clínica (ou de ninguém) não ganha a clínica.
+        membro_outra = db.session.get(User, ids['membro_outra_id'])
+        dono, criado = _integration_ensure_clinic_admin_user(sem_dono, email=membro_outra.email)
+        assert dono is None and criado is False and sem_dono.owner_id is None
+        tutor = db.session.get(User, ids['tutor_id'])
+        tutor.clinica_id = None
+        dono, criado = _integration_ensure_clinic_admin_user(sem_dono, email=tutor.email)
+        assert dono is None and sem_dono.owner_id is None
+        db.session.rollback()
+
+
+def test_mcp_laudo_final_vai_direto_para_a_clinica(app, client, monkeypatch):
+    """Sem passo extra: laudo dado como pronto aparece para a clínica solicitante."""
+    _fake_upload(app, monkeypatch)
+    ids = _seed(app)
+    with app.app_context():
+        token = _mcp_token(ids['laudante_id'], 'profile exams:write exams:read tutors:write pets:write')
+    base = {
+        'tipo_exame': 'Ultrassonografia abdominal', 'data_exame': '2026-12-10',
+        'nome_clinica': 'Clínica Solicitante', 'nome_tutor': 'Rosa Tutora', 'nome_animal': 'Sid',
+        'descricao': 'Fígado sem alterações.', 'impressao_diagnostica': 'Sem alterações.', 'confirmar_gravacao': 'sim',
+    }
+    pronto = _mcp_call(client, token, 'criar_exame_imagem', {**base, 'status': 'finalizado'}).get_json()
+    pronto_id = json.loads(pronto['result']['content'][0]['text'])['exame']['id']
+    rascunho = _mcp_call(client, token, 'criar_exame_imagem', base).get_json()
+    rascunho_id = json.loads(rascunho['result']['content'][0]['text'])['exame']['id']
+    with app.app_context():
+        assert db.session.get(ExameImagem, pronto_id).liberado_para_clinica is True
+        # Rascunho continua privado até o laudante dar como pronto.
+        assert not db.session.get(ExameImagem, rascunho_id).liberado_para_clinica
+
+    # Enviar o PDF pelo link do MCP é dar o laudo como pronto.
+    laudante = _as(app, ids['laudante_id'])
+    response = laudante.post(
+        f'/exames-imagem/{rascunho_id}/anexar-pdf',
+        data={'arquivo_pdf': (io.BytesIO(b'%PDF-1.4\nus'), 'US_Sid.pdf')},
+        content_type='multipart/form-data',
+    )
+    assert response.status_code == 302
+    with app.app_context():
+        exame = db.session.get(ExameImagem, rascunho_id)
+        assert exame.liberado_para_clinica is True and exame.status == 'liberado_para_clinica'
+        clinica_id = exame.clinica_requisitante_id
+    membro = _as(app, ids['membro_id'])
+    assert membro.get(f'/resultados/laudo/{rascunho_id}').status_code == 200
+    outra = _as(app, ids['membro_outra_id'])
+    assert outra.get(f'/resultados/laudo/{rascunho_id}').status_code in (403, 404)
+    with app.app_context():
+        assert db.session.get(Clinica, clinica_id).nome == 'Clínica Solicitante'
 
 
 def test_mcp_registra_laudo_para_clinica_pelo_nome_curto(app, client, monkeypatch):

@@ -45,6 +45,7 @@ from app import (  # noqa: E402
     _integration_create_exam_block,
     _integration_attach_exam_block_laudo,
     _integration_create_exame_imagem,
+    _integration_entregar_laudo_final,
     _integration_create_or_reuse_tutor_and_pets,
     _integration_download_and_store_carteirinha_file,
     _integration_ensure_clinic_admin_user,
@@ -2419,7 +2420,9 @@ def mcp_server():
             },
             {
                 'name': 'criar_exame_imagem',
-                'description': 'Cria exame de imagem com paciente, tutor, clinica requisitante, profissional, CRMV, data e status.',
+                'description': ('Cria exame de imagem com paciente, tutor, clinica requisitante, profissional, CRMV, data e status. '
+                                'Com status finalizado (laudo pronto, com texto), o laudo ja e entregue a clinica solicitante, '
+                                'sem passo extra de liberacao; sem status fica como rascunho privado.'),
                 'inputSchema': {'type': 'object', 'properties': {'animal_id': {'type': 'integer'}, 'nome_animal': {'type': 'string'}, 'tutor_id': {'type': 'integer'}, 'nome_tutor': {'type': 'string'}, 'clinica_id': {'type': 'integer'}, 'nome_clinica': {'type': 'string'}, 'tipo_exame': {'type': 'string'}, 'data_exame': {'type': 'string'}, 'profissional_nome': {'type': 'string'}, 'profissional_crmv': {'type': 'string'}, 'descricao': {'type': 'string'}, 'impressao_diagnostica': {'type': 'string'}, 'confirmar_gravacao': {'type': 'string'}}, 'required': ['tipo_exame', 'data_exame', 'confirmar_gravacao']},
             },
             {
@@ -2569,7 +2572,8 @@ def mcp_server():
                 'description': (
                     'Anexa ao exame de imagem o PDF autorizado pelo ChatGPT (arquivo_pdf com download_url). '
                     'No Claude o anexo nao chega ao servidor: a tool devolve envio_pdf_url para o laudante '
-                    'enviar o PDF original pelo navegador.'
+                    'enviar o PDF original pelo navegador. Com o PDF anexado o laudo esta pronto e ja e entregue '
+                    'a clinica solicitante (entregue_para_clinica), sem passo extra de liberacao.'
                 ),
                 'inputSchema': {
                     'type': 'object',
@@ -3551,9 +3555,16 @@ def mcp_server():
                 return _mcp_err(req_id, -32003, 'This MCP tool is restricted to veterinarian accounts.')
             try:
                 result = _integration_create_exame_imagem(user, tool_args)
+                exame = db.session.get(ExameImagem, result['exame']['id'])
+                # Laudo dado como pronto vai direto para a clínica solicitante.
+                if _integration_entregar_laudo_final(user, exame):
+                    result['exame'] = _integration_serialize_exame_imagem(db.session.get(ExameImagem, exame.id), user)
+                    result['entregue_para_clinica'] = True
             except PermissionError as exc:
+                db.session.rollback()
                 return _mcp_err(req_id, -32003, str(exc))
             except ValueError as exc:
+                db.session.rollback()
                 return _mcp_err(req_id, -32602, str(exc))
             return _mcp_ok(req_id, _mcp_json_content(result))
 
@@ -3592,7 +3603,20 @@ def mcp_server():
                 response = _mcp_json_content(pending)
                 response['structuredContent'] = pending
                 return _mcp_ok(req_id, response)
-            return _mcp_ok(req_id, _mcp_json_content({'exame': result}))
+            # O PDF enviado é o laudo pronto: vai direto para a clínica solicitante.
+            exame = db.session.get(ExameImagem, exame.id)
+            if exame.status == 'rascunho' and exame.arquivo_pdf_url:
+                exame.status = 'finalizado'
+                db.session.commit()
+            entregue = False
+            try:
+                entregue = _integration_entregar_laudo_final(user, exame)
+            except (PermissionError, ValueError) as exc:
+                db.session.rollback()
+                return _mcp_err(req_id, -32602, str(exc))
+            if entregue:
+                result = _integration_serialize_exame_imagem(db.session.get(ExameImagem, exame.id), user)
+            return _mcp_ok(req_id, _mcp_json_content({'exame': result, 'entregue_para_clinica': entregue}))
 
         if tool_name in ('consultar_rascunho_laudo', 'salvar_rascunho_laudo'):
             from services.central_laudos import mcp

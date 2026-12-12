@@ -1252,6 +1252,13 @@ def api_integrations_generate_clinic_first_access_invite():
             clinic, _created = _integration_find_or_create_external_clinic(auth_user, {'nome': payload.get('nome_clinica'), 'email': payload.get('email'), 'telefone': payload.get('telefone')})
         if not clinic:
             raise ValueError('Informe clinica_id ou nome_clinica.')
+        from services.portal_resultados import usuario_atende_clinica
+        if (
+            (getattr(auth_user, 'role', '') or '').lower() != 'admin'
+            and clinic.id != _integration_user_clinic_id(auth_user)
+            and not usuario_atende_clinica(auth_user, clinic)
+        ):
+            return _integration_error('forbidden_clinic', 'A clinica informada nao pertence ao escopo desta conta.', 403)
         if not (payload.get('email') or payload.get('telefone') or clinic.email or clinic.telefone):
             raise ValueError('Informe email ou telefone para enviar o primeiro acesso da clinica.')
         _integration_ensure_clinic_admin_user(
