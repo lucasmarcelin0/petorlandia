@@ -1979,3 +1979,115 @@ def test_busca_filtra_por_animal_tutor_e_protocolo_sem_vazar_outras_clinicas(app
     # A busca de outra clínica nunca traz laudos desta.
     html = _as(app, ids['membro_outra_id']).get('/resultados?busca=Sid').get_data(as_text=True)
     assert f"/resultados/laudo/{ids['exame_id']}" not in html
+
+
+def test_editor_mcp_privado_conflito_e_publicacao(app, monkeypatch):
+    enviados = _fake_upload(app, monkeypatch)
+    ids = _seed(app, pdf_url='/static/antigo.pdf')
+    eid = ids['exame_id']
+    url = f'/exames-imagem/{eid}/editor'
+    with app.app_context():
+        token = _mcp_token(ids['laudante_id'], 'profile exams:write exams:read')
+    vet = _as(app, ids['laudante_id'])
+    assert vet.get(url).status_code == 200
+    assert vet.get('/resultados/central').status_code == 200
+    args = {'exame_id': eid}
+    consulta = _mcp_call(vet, token, 'consultar_rascunho_laudo', args).get_json()
+    assert consulta['result']['structuredContent']['revisao'] == 0
+    args.update(descricao='Texto privado MCP', revisao=0)
+    assert 'error' in _mcp_call(vet, token, 'salvar_rascunho_laudo', args).get_json()
+    args['confirmar_gravacao'] = True
+    r = _mcp_call(vet, token, 'salvar_rascunho_laudo', args).get_json()
+    assert r['result']['structuredContent']['revisao'] == 1
+    assert 'error' in _mcp_call(vet, token, 'salvar_rascunho_laudo', args).get_json()
+    for uid in ['membro_id', 'tutor_id', 'membro_outra_id']:
+        pessoa = _as(app, ids[uid])
+        assert pessoa.get(url).status_code in (403, 404)
+        assert pessoa.post(url+'?acao=salvar', json={}).status_code in (403, 404)
+        assert b'Texto privado MCP' not in pessoa.get(f'/resultados/laudo/{eid}').data
+    vet = _as(app, ids['laudante_id'])
+    assert b'Texto privado MCP' in vet.get(url).data
+    dados = {'titulo': 'Radiografia', 'descricao': 'Texto corrigido', 'impressao_diagnostica': 'Revisado'}
+    body = dict(revisao=0, dados=dados)
+    assert vet.post(url+'?acao=salvar', json=body).status_code == 409
+    body['revisao'] = 1
+    assert vet.post(url+'?acao=salvar', json=body).json['revisao'] == 2
+    body['revisao'] = 2
+    assert vet.post(url+'?acao=pdf', json=body).data.startswith(b'%PDF')
+    assert vet.post(url+'?acao=word', json=body).data.startswith(b'PK')
+    assert vet.post(url+'?acao=finalizar', json=body).status_code == 400
+    assert not enviados
+    body['conferido'] = True
+    final = vet.post(url+'?acao=finalizar', json=body)
+    assert final.status_code == 200, final.data
+    assert len(enviados) == 1
+    with app.app_context():
+        from models.consulta import LaudoVersao
+        assert LaudoVersao.query.count() == 2
+        assert ExameImagem.query.get(eid).descricao == 'Texto corrigido'
+        assert not ExameImagem.query.get(eid).liberado_para_tutor
+    assert _as(app, ids['membro_id']).get(url.replace('/editor', '/versao/1')).status_code in (403, 404)
+
+
+def test_solicitacao_e_correcao_na_central(app):
+    ids = _seed(app)
+    with app.app_context():
+        eid = ids['exame_id']
+        animal = db.session.get(ExameImagem, eid).animal_id
+    url = '/resultados/central'
+    clinica = _as(app, ids['membro_id'])
+    assert clinica.get(url).status_code == 200
+    pedido = dict(acao='solicitar', animal=animal, vet=ids['laudante_id'], tipo='Eco',
+                  data='2026-12-12', prazo='2026-12-13', urgente='on')
+    assert clinica.post(url, data=pedido).status_code == 302
+    assert clinica.post(url, data=dict(id=eid, revisao=0, motivo='Conferir medida')).status_code == 302
+    vet = _as(app, ids['laudante_id'])
+    tela = vet.get(url)
+    assert b'Conferir medida' in tela.data and b'Solicitado' in tela.data
+    assert vet.post(url, data=dict(id=eid, revisao=1, valor='180', recebido='60')).status_code == 302
+    assert b'120,00' in vet.get(url+'?mes=2026-12').data
+    assert b'180,00' not in _as(app, ids['membro_id']).get(url).data
+    assert _as(app, ids['membro_outra_id']).post(url, data=pedido).status_code == 404
+    assert _as(app, ids['tutor_id']).get(url).status_code in (403, 404)
+
+
+def test_editor_fotos_modelos_e_falha_de_upload(app, monkeypatch):
+    from models.consulta import LaudoTrabalho, LaudoVersao
+    ids = _seed(app, pdf_url='/static/original.pdf')
+    vet = _as(app, ids['laudante_id'])
+    eid = ids['exame_id']
+    url = f'/exames-imagem/{eid}/editor?acao='
+    modelo = vet.post(url+'modelo', data={'nome': 'Abdome', 'logo': (io.BytesIO(_png()), 'logo.png')}).json
+    fotos = vet.post(url+'fotos', data={'fotos': (io.BytesIO(_png()), 'us.png')}).json['fotos']
+    fotos[0].update(tamanho=75, legenda='Imagem • medida')
+    body = dict(revisao=0, dados=dict(titulo='US', descricao='Exame privado', impressao_diagnostica='Conclusão',
+                                     modelo=modelo['id'], marca='Personalizada', fotos=fotos))
+    assert vet.post(url+'revisar', json=body).status_code == 200
+    assert vet.post(url+'word', json=body).data.startswith(b'PK')
+    assert _paginas(vet.post(url+'pdf', json=body).data) == 2
+    monkeypatch.setattr(sys.modules[app.import_name], 'upload_to_s3', lambda *a, **kw: None)
+    resposta = vet.post(url+'finalizar', json=dict(body, revisao=1, conferido=True))
+    assert resposta.status_code == 400
+    with app.app_context():
+        assert db.session.get(ExameImagem, eid).arquivo_pdf_url == '/static/original.pdf'
+        assert db.session.get(LaudoTrabalho, eid).revisao == 1
+        assert LaudoVersao.query.count() == 0
+    clinica = _as(app, ids['membro_id'])
+    assert clinica.get(f"/exames-imagem/{eid}/editor/foto/{fotos[0]['ref']}").status_code in (403, 404)
+
+
+def test_word_do_exame_apenas_com_pdf(app, monkeypatch):
+    from docx import Document
+    from services import exame_imagem_galeria as galeria
+    from services.laudo_imagem_pdf import gerar_pdf_laudo_imagem
+    ids = _seed(app, pdf_url='/static/documento.pdf')
+    with app.app_context():
+        exame = db.session.get(ExameImagem, ids['exame_id'])
+        pdf = gerar_pdf_laudo_imagem(exame)
+        exame.descricao = exame.impressao_diagnostica = None
+        db.session.commit()
+    monkeypatch.setattr(galeria, 'ler_url', lambda *a, **kw: pdf)
+    vet = _as(app, ids['laudante_id'])
+    resposta = vet.get(f"/exames-imagem/{ids['exame_id']}/word")
+    assert resposta.status_code == 200
+    assert 'preservadas' in Document(io.BytesIO(resposta.data)).paragraphs[0].text

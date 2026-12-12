@@ -429,7 +429,7 @@ def gerar_docx_laudo_imagem(exame, imagens: list[bytes] | None = None, *, aviso:
     imagens = imagens[:MAX_IMAGENS]
 
     clinica = _clinica_laudante(exame)
-    logo = elementos['logo']
+    logo = exame.logo_personalizado[0] if getattr(exame, 'logo_personalizado', None) else elementos['logo']
     if logo is None and clinica is not None:
         carregado = _carregar_logo(clinica)
         logo = carregado[0] if carregado else None
@@ -470,6 +470,34 @@ def gerar_docx_laudo_imagem(exame, imagens: list[bytes] | None = None, *, aviso:
     propriedades.subject = _limpo(getattr(exame, 'tipo_exame', None) or 'Laudo de imagem')
     propriedades.comments = 'Gerado pelo PetOrlândia'
 
+    saida = BytesIO()
+    documento.save(saida)
+    return saida.getvalue()
+
+
+def word_de_pdf(dados):
+    """Cópia editável para revisão. Mantém o original assinado separado."""
+    from docx import Document
+    from pypdf import PdfReader
+
+    if not dados or len(dados) > LIMITE_PDF_WORD:
+        raise ValueError('PDF indisponível ou muito grande para conversão.')
+    leitor = PdfReader(BytesIO(dados))
+    if leitor.is_encrypted or len(leitor.pages) > 50:
+        raise ValueError('Este PDF está protegido ou ultrapassa 50 páginas.')
+    documento = Document()
+    documento.sections[0].header.paragraphs[0].text = 'Cópia editável • confira o texto com o PDF original'
+    total = 0
+    for i, pagina in enumerate(leitor.pages):
+        trecho = pagina.extract_text() or ''
+        total += len(trecho.strip())
+        if total > 200000:
+            raise ValueError('Texto muito longo para conversão.')
+        if i:
+            documento.add_page_break()
+        documento.add_paragraph(trecho.strip() or '[Página sem texto selecionável. Consulte o PDF.]')
+    if not total:
+        raise ValueError('PDF sem texto selecionável. Abra o original ou transcreva no editor.')
     saida = BytesIO()
     documento.save(saida)
     return saida.getvalue()
