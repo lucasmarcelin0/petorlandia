@@ -1,13 +1,11 @@
-"""Google Drive do laudante: guarda as imagens e o PDF de cada laudo.
+"""Google Drive do laudante: guarda o PDF de cada laudo.
 
 O laudante conecta o Drive uma vez (OAuth com o escopo ``drive.file``, que só
 dá acesso ao que o próprio PetOrlândia criar). Depois, sempre que o PDF de um
 laudo de imagem é montado, o PetOrlândia envia em segundo plano, para
-``PetOrlândia – Laudos/<data> – <animal> (<clínica>)``:
-
-* as imagens novas (as que vieram de um link do próprio Drive ficam de fora,
-  porque já estão lá);
-* o PDF do laudo, substituído a cada nova montagem.
+``PetOrlândia – Laudos/<data> – <animal> (<clínica>)``, o PDF do laudo,
+substituído a cada nova montagem. As imagens não vão ao Drive: já estão no
+PDF e ficam guardadas na galeria do exame no PetOrlândia.
 
 Uma falha no Drive nunca impede montar ou liberar o laudo: fica registrada na
 conexão (``ultimo_erro``) e no exame (``ExameImagemDrive.erro``).
@@ -451,8 +449,8 @@ def _registro_exame(exame_id: int, user_id: int):
     return registro
 
 
-def sincronizar_exame(exame_id: int, user_id: int, imagens: list[tuple[str, bytes]], pdf: bytes | None, pdf_nome: str | None):
-    """Envia imagens e PDF do exame ao Drive. Devolve o registro ``ExameImagemDrive``."""
+def sincronizar_exame(exame_id: int, user_id: int, pdf: bytes | None, pdf_nome: str | None):
+    """Envia o PDF do exame ao Drive. Devolve o registro ``ExameImagemDrive``."""
     from models import ExameImagem
     from time_utils import utcnow
 
@@ -468,10 +466,6 @@ def sincronizar_exame(exame_id: int, user_id: int, imagens: list[tuple[str, byte
             pasta = criar_pasta(access, nome_pasta_exame(exame), _garantir_pasta_raiz(access, conexao))
             registro.pasta_id = pasta
             registro.pdf_id = None
-        enviados = 0
-        for nome, dados in imagens or []:
-            enviar_arquivo(access, nome, dados, 'image/jpeg', pasta)
-            enviados += 1
         if pdf:
             nome_pdf = pdf_nome or f'laudo-{exame_id}.pdf'
             if registro.pdf_id:
@@ -481,7 +475,6 @@ def sincronizar_exame(exame_id: int, user_id: int, imagens: list[tuple[str, byte
                     registro.pdf_id = None
             if not registro.pdf_id:
                 registro.pdf_id = enviar_arquivo(access, nome_pdf, pdf, 'application/pdf', pasta)
-        registro.imagens_enviadas = (registro.imagens_enviadas or 0) + enviados
         registro.status = 'enviado'
         registro.erro = None
         registro.enviado_em = utcnow()
@@ -510,12 +503,14 @@ def _executar(app, *args):
             db.session.remove()
 
 
-def agendar_envio(user, exame, imagens: list[tuple[str, bytes]] | None, pdf: bytes | None, pdf_nome: str | None) -> bool:
+def agendar_envio(user, exame, pdf: bytes | None, pdf_nome: str | None) -> bool:
     """Dispara o envio se o laudante conectou o Drive. Nunca levanta exceção."""
     try:
         if not user or not exame or not conexao_do_usuario(user):
             return False
-        args = (exame.id, user.id, list(imagens or []), pdf, pdf_nome)
+        if not pdf:
+            return False
+        args = (exame.id, user.id, pdf, pdf_nome)
         app = current_app._get_current_object()
         if app.config.get('TESTING') or _verdadeiro(app.config.get('GOOGLE_DRIVE_SYNC_INLINE')):
             sincronizar_exame(*args)
@@ -556,9 +551,7 @@ _trava_clinicas = threading.Lock()
 
 def _pendentes_da_clinica(clinica_id: int, limite: int):
     """Laudos liberados para a clínica que faltam (ou mudaram) no Drive dela."""
-    from sqlalchemy import func
-
-    from models import ExameImagem, ExameImagemArquivo, ExameImagemDriveClinica
+    from models import ExameImagem, ExameImagemDriveClinica
 
     exames = (
         ExameImagem.query.filter(
@@ -580,12 +573,6 @@ def _pendentes_da_clinica(clinica_id: int, limite: int):
             ExameImagemDriveClinica.exame_imagem_id.in_(ids),
         ).all()
     }
-    ultimas_imagens = dict(
-        db.session.query(ExameImagemArquivo.exame_imagem_id, func.max(ExameImagemArquivo.id))
-        .filter(ExameImagemArquivo.exame_imagem_id.in_(ids))
-        .group_by(ExameImagemArquivo.exame_imagem_id)
-        .all()
-    )
     pendentes = []
     for exame in exames:
         registro = registros.get(exame.id)
@@ -593,7 +580,6 @@ def _pendentes_da_clinica(clinica_id: int, limite: int):
             registro is None
             or registro.status != 'enviado'
             or registro.pdf_url != exame.arquivo_pdf_url
-            or (ultimas_imagens.get(exame.id) or 0) > (registro.ultima_imagem_id or 0)
         ):
             pendentes.append((exame, registro))
         if len(pendentes) >= limite:
@@ -601,20 +587,13 @@ def _pendentes_da_clinica(clinica_id: int, limite: int):
     return pendentes
 
 
-def _enviar_exame_para_clinica(access: str, conexao, exame, registro, raiz: str) -> int:
+def _enviar_exame_para_clinica(access: str, conexao, exame, registro, raiz: str) -> None:
+    """Envia (ou substitui) o PDF do laudo na pasta do exame no Drive da clínica."""
     from services import exame_imagem_galeria as galeria
 
     if not registro.pasta_id or not _pasta_existe(access, registro.pasta_id):
         registro.pasta_id = criar_pasta(access, nome_pasta_exame(exame, para_clinica=True), raiz)
         registro.pdf_id = None
-        registro.ultima_imagem_id = 0
-    enviados = 0
-    for arquivo in galeria.arquivos(exame):
-        if arquivo.id <= (registro.ultima_imagem_id or 0):
-            continue
-        enviar_arquivo(access, arquivo.filename or f'imagem-{arquivo.ordem:02d}.jpg', galeria.ler(arquivo), 'image/jpeg', registro.pasta_id)
-        registro.ultima_imagem_id = arquivo.id
-        enviados += 1
     if registro.pdf_url != exame.arquivo_pdf_url or not registro.pdf_id:
         pdf = galeria.ler_url(exame.arquivo_pdf_url, max_bytes=40 * 1024 * 1024)
         if registro.pdf_id:
@@ -626,14 +605,13 @@ def _enviar_exame_para_clinica(access: str, conexao, exame, registro, raiz: str)
             nome = exame.arquivo_pdf_filename or f'laudo-{exame.id}.pdf'
             registro.pdf_id = enviar_arquivo(access, nome, pdf, 'application/pdf', registro.pasta_id)
         registro.pdf_url = exame.arquivo_pdf_url
-    return enviados
 
 
 def sincronizar_clinica(clinica_id: int, *, limite: int = LIMITE_POR_RODADA_CLINICA) -> int:
     """Envia ao Drive da clínica os laudos liberados que ainda não estão lá.
 
-    Idempotente: refaz só o que falta ou mudou (PDF novo, imagens novas, envio
-    que falhou). Devolve quantos laudos foram enviados nesta rodada.
+    Só o PDF vai ao Drive. Idempotente: refaz só o que falta ou mudou (PDF
+    novo, envio que falhou). Devolve quantos laudos foram enviados nesta rodada.
     """
     from models import ExameImagemDriveClinica
     from time_utils import utcnow
@@ -657,7 +635,7 @@ def sincronizar_clinica(clinica_id: int, *, limite: int = LIMITE_POR_RODADA_CLIN
         if registro is None:
             registro = ExameImagemDriveClinica(exame_imagem_id=exame.id, clinica_id=clinica_id, imagens_enviadas=0, ultima_imagem_id=0)
         try:
-            registro.imagens_enviadas = (registro.imagens_enviadas or 0) + _enviar_exame_para_clinica(access, conexao, exame, registro, raiz)
+            _enviar_exame_para_clinica(access, conexao, exame, registro, raiz)
             registro.status = 'enviado'
             registro.erro = None
             registro.enviado_em = utcnow()

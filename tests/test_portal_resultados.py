@@ -1274,11 +1274,12 @@ def test_laudante_conecta_drive_e_laudo_vai_para_a_pasta(app, monkeypatch):
     nomes_pastas = [c[3] for c in google.chamadas if c[0] == 'POST' and c[1] == 'https://www.googleapis.com/drive/v3/files']
     assert len(nomes_pastas) == 2  # pasta raiz (criada ao conectar) + pasta do exame
     assert 'Laudos' in nomes_pastas[0]
-    assert len(google.envios()) == 3  # 2 imagens + PDF
+    assert len(google.envios()) == 1  # só o PDF: as imagens não vão ao Drive
+    assert all(b'Content-Type: application/pdf' in c[3] for c in google.envios())
     with app.app_context():
         registro = ExameImagemDrive.query.filter_by(exame_imagem_id=ids['exame_id']).one()
         assert registro.status == 'enviado' and registro.pasta_id and registro.pdf_id
-        assert registro.imagens_enviadas == 2
+        assert registro.imagens_enviadas == 0
         conexao = GoogleDriveConexao.query.filter_by(user_id=ids['laudante_id']).one()
         assert conexao.pasta_raiz_id and conexao.ultimo_envio_em
 
@@ -1298,7 +1299,7 @@ def test_laudante_conecta_drive_e_laudo_vai_para_a_pasta(app, monkeypatch):
         'confirmar_gravacao': 'sim',
     }).get_json()['result']['structuredContent']
     assert resultado['pdf_montado'] is True
-    assert len(google.envios()) == antes  # nada novo criado: imagem já estava no Drive
+    assert len(google.envios()) == antes  # nada novo criado: só o PDF, substituído
     assert len(google.envios('PATCH')) == 1  # PDF substituído no mesmo arquivo
 
     # Desconectar revoga a autorização e para os envios.
@@ -1553,7 +1554,7 @@ def test_clinica_conecta_o_proprio_drive_e_recebe_os_laudos_liberados(app, monke
     membro.get('/resultados')
     assert len(google.envios()) == 1
 
-    # O laudante monta o PDF com imagens: a clínica recebe as imagens e o PDF novo.
+    # O laudante monta o PDF com imagens: a clínica recebe só o PDF novo.
     laudante = _as(app, ids['laudante_id'])
     resposta = laudante.post(
         f"/exames-imagem/{ids['exame_id']}/imagens",
@@ -1561,12 +1562,11 @@ def test_clinica_conecta_o_proprio_drive_e_recebe_os_laudos_liberados(app, monke
         content_type='multipart/form-data',
     )
     assert resposta.status_code == 302
-    assert len(google.envios()) == 3  # +2 imagens
+    assert len(google.envios()) == 1  # nenhuma imagem enviada
     assert len(google.envios('PATCH')) == 1  # PDF substituído no mesmo arquivo
     with app.app_context():
         registro = ExameImagemDriveClinica.query.filter_by(exame_imagem_id=ids['exame_id'], clinica_id=clinica_id).one()
-        assert registro.imagens_enviadas == 2
-        assert registro.ultima_imagem_id == max(a.id for a in ExameImagemArquivo.query.all())
+        assert registro.imagens_enviadas == 0
         assert registro.pdf_url == db.session.get(ExameImagem, ids['exame_id']).arquivo_pdf_url
         assert GoogleDriveConexaoClinica.query.filter_by(clinica_id=outra_id).first() is None
 

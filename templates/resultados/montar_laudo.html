@@ -34,9 +34,9 @@
     <p class="small" id="drive-montar">
       <i class="fa-brands fa-google-drive" aria-hidden="true"></i>
       {% if drive_conectado %}
-        Seu Google Drive está conectado: o PDF e as imagens enviadas daqui também vão para a pasta do exame no Drive.
+        Seu Google Drive está conectado: o PDF montado daqui também vai para a pasta do exame no Drive.
       {% elif drive_disponivel %}
-        <a href="{{ url_for('google_drive_conexao') }}">Conecte seu Google Drive</a> para guardar uma cópia do PDF e das imagens.
+        <a href="{{ url_for('google_drive_conexao') }}">Conecte seu Google Drive</a> para guardar uma cópia do PDF.
       {% else %}
         As imagens ficam guardadas no PetOrlândia, na página do laudo.
       {% endif %}
