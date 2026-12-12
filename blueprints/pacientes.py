@@ -734,7 +734,12 @@ def exames_imagem_baixar_word(exame_id):
     e o tutor recebem o PDF, que não se altera com facilidade.
     """
     from services import exame_imagem_galeria as galeria
-    from services.laudo_imagem_docx import MIMETYPE_DOCX, gerar_docx_laudo_imagem, nome_arquivo_docx
+    from services.laudo_imagem_docx import (
+        LIMITE_PDF_WORD,
+        MIMETYPE_DOCX,
+        gerar_docx_laudo_imagem,
+        nome_arquivo_docx,
+    )
 
     _web_exame_imagem_operator_required()
     exame = db.session.get(ExameImagem, exame_id)
@@ -748,7 +753,15 @@ def exames_imagem_baixar_word(exame_id):
         flash('O exame ainda não tem texto do laudo nem imagens para gerar o Word.', 'warning')
         return redirect(url_for('portal_resultado_logado', exame_id=exame.id))
 
-    arquivo = gerar_docx_laudo_imagem(exame, imagens)
+    # Logotipo, assinatura e imagens do PDF anexado deixam o Word igual a ele.
+    pdf_anexado = None
+    if exame.arquivo_pdf_url:
+        try:
+            pdf_anexado = galeria.ler_url(exame.arquivo_pdf_url, max_bytes=LIMITE_PDF_WORD)
+        except Exception as exc:  # noqa: BLE001 - sem o PDF, o Word sai só com o texto
+            current_app.logger.warning('PDF do exame %s indisponível para o Word: %s', exame.id, exc)
+
+    arquivo = gerar_docx_laudo_imagem(exame, imagens, pdf_anexado=pdf_anexado)
     track_event('laudo_imagem_word_baixado', channel='web')
     response = current_app.response_class(arquivo, mimetype=MIMETYPE_DOCX)
     response.headers['Content-Disposition'] = f'attachment; filename="{nome_arquivo_docx(exame)}"'
