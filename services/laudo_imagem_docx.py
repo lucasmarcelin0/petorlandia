@@ -1,14 +1,19 @@
-"""Laudo de imagem em Word (.docx), editável, no mesmo modelo do PDF.
+"""Laudo de imagem em Word (.docx), editável, no modelo dos laudos do laudante.
 
-Espelha ``services/laudo_imagem_pdf.py``: logotipo da clínica laudante no
-canto, título do exame e quadro do paciente repetidos em todas as páginas
-(no cabeçalho do Word), achados por órgão, impressão diagnóstica, assinatura
-com CRMV, aviso de interpretação no rodapé e páginas de imagens em grade
-2 x 3. O texto e os dados do paciente vêm das mesmas funções do PDF para os
-dois arquivos nunca divergirem.
+Segue o modelo do PDF do laudo da RS Serviços Veterinários (medidas tiradas
+do próprio PDF): logotipo no canto direito, título e quadro do paciente em
+Calibri, separados por linhas de sublinhado, repetidos no cabeçalho de toda
+página; achados em Arial 9 justificado com o órgão em negrito; impressão
+diagnóstica em negrito; assinatura (imagem) com nome e CRMV; aviso de
+interpretação no rodapé e páginas de imagens em grade 2 x 3.
+
+Quando o exame tem um PDF anexado, o logotipo, a assinatura e as imagens
+saem dele (:func:`elementos_do_pdf`): é o que deixa o Word igual ao PDF que
+o laudante já envia. O texto vem do exame, como no PDF.
 """
 from __future__ import annotations
 
+import logging
 from io import BytesIO
 
 from services.laudo_imagem_pdf import (
@@ -19,32 +24,37 @@ from services.laudo_imagem_pdf import (
     _nome,
     dados_paciente,
     nome_arquivo,
+    preparar_imagem,
 )
-from services.receita_docx import (
-    MIMETYPE_DOCX,
-    _borda,
-    _campo_pagina,
-    _largura_celulas,
-    _limpo,
-    _paragrafo,
-    _run,
-    _tabela_sem_bordas,
-)
+from services.receita_docx import MIMETYPE_DOCX, _limpo, _tabela_sem_bordas
 from services.receita_pdf import _carregar_logo
 
-__all__ = ['MIMETYPE_DOCX', 'gerar_docx_laudo_imagem', 'nome_arquivo_docx']
+__all__ = ['LIMITE_PDF_WORD', 'MIMETYPE_DOCX', 'elementos_do_pdf', 'gerar_docx_laudo_imagem', 'nome_arquivo_docx']
 
-_TEXTO = '#1f2328'
-_SUAVE = '#5f6670'
-_LINHA = '#3a3f45'
+logger = logging.getLogger(__name__)
 
-# Mesma página do PDF: A4, margens laterais de 1,8 cm, corpo entre 6,3 cm
-# (cabeçalho com o quadro do paciente) e 3,0 cm (aviso e numeração).
-_MARGEM_X_CM = 1.8
-_TOPO_CM = 6.3
-_BASE_CM = 3.0
-_LARGURA_CM = 21 - 2 * _MARGEM_X_CM
-_ESPACO_IMAGEM_CM = 0.35
+# Medidas do modelo, em pontos (A4 = 595 x 842 pt).
+_MARGEM_ESQ = 64
+_MARGEM_DIR = 56
+_LARGURA = 595.28 - _MARGEM_ESQ - _MARGEM_DIR
+_RECUO_CABECALHO = 21  # título, quadro e aviso começam 21 pt para dentro
+_TOPO = 227  # primeira linha do texto do laudo
+_BASE = 120
+_DISTANCIA_CABECALHO = 47
+_DISTANCIA_RODAPE = 48
+_LOGO = 71
+_COLUNAS_QUADRO = (301 - _MARGEM_ESQ, 397 - _MARGEM_ESQ)  # "Espécie", "Idade"
+_SUBLINHADO = '_' * 77
+_IMAGEM_L, _IMAGEM_A = 200, 150
+_GRADE_RECUO = 97 - _MARGEM_ESQ
+_GRADE_COLUNA = 201
+_GRADE_LINHA = 155
+_ASSINATURA_L = 82
+
+_CALIBRI = 'Calibri'
+_ARIAL = 'Arial'
+
+LIMITE_PDF_WORD = 40 * 1024 * 1024
 
 
 def nome_arquivo_docx(exame) -> str:
@@ -52,137 +62,282 @@ def nome_arquivo_docx(exame) -> str:
     return (nome[:-len('.pdf')] if nome.lower().endswith('.pdf') else nome) + '.docx'
 
 
-def _crmv(exame):
-    crmv = getattr(exame, 'profissional_crmv', None)
-    if crmv and not crmv.upper().startswith('CRMV'):
-        crmv = f'CRMV {crmv}'
-    return crmv
+# ---------------------------------------------------------------------------
+# Logotipo, assinatura e imagens do PDF anexado
+# ---------------------------------------------------------------------------
 
-
-def _cabecalho(secao, *, clinica, logo, titulo, campos):
-    """Logotipo, título e quadro do paciente: o Word repete em toda página."""
-    from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT, WD_ROW_HEIGHT_RULE
-    from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_LINE_SPACING
-    from docx.shared import Cm, Pt
-
-    # Alturas fixas: o cabeçalho cabe na margem de 6,3 cm, como no PDF, e
-    # o corpo começa na mesma altura (a grade de imagens depende disso).
-    cabecalho = secao.header
-    cabecalho.is_linked_to_previous = False
-    largura = Cm(_LARGURA_CM)
-
-    topo = cabecalho.paragraphs[0]
-    topo.alignment = WD_ALIGN_PARAGRAPH.RIGHT
-    topo.paragraph_format.space_after = Pt(0)
-    if logo:
-        dados_logo, largura_px, altura_px = logo
-        escala = 2.4 / max(largura_px, altura_px, 1)
-        topo.add_run().add_picture(
-            BytesIO(dados_logo), width=Cm(largura_px * escala), height=Cm(altura_px * escala),
-        )
-        espaco_titulo = Cm(max(0.15, 2.5 - 2.4 * altura_px / max(largura_px, altura_px, 1)))
-    else:
-        if clinica is not None and clinica.nome:
-            _run(topo, clinica.nome, tamanho=9, negrito=True, cor=_SUAVE)
-        espaco_titulo = Cm(2.0)
-
-    titulo_p = _paragrafo(cabecalho, titulo, tamanho=13, negrito=True, cor=_TEXTO, depois=2)
-    titulo_p.paragraph_format.space_before = espaco_titulo
-    titulo_p.paragraph_format.line_spacing_rule = WD_LINE_SPACING.EXACTLY
-    titulo_p.paragraph_format.line_spacing = Pt(16)
-    _borda(titulo_p._p.get_or_add_pPr(), ['bottom'], cor=_LINHA, espessura=6)
-
-    linhas = (
-        ('Paciente', 'Espécie', 'Idade'),
-        ('Raça', 'Sexo', None),
-        ('Tutor', 'Data', None),
-        ('Clínica Veterinária requisitante', None, None),
+def _multiplicar(a, b):
+    return (
+        a[0] * b[0] + a[1] * b[2], a[0] * b[1] + a[1] * b[3],
+        a[2] * b[0] + a[3] * b[2], a[2] * b[1] + a[3] * b[3],
+        a[4] * b[0] + a[5] * b[2] + b[4], a[4] * b[1] + a[5] * b[3] + b[5],
     )
-    quadro = cabecalho.add_table(rows=len(linhas), cols=3, width=largura)
-    _tabela_sem_bordas(quadro)
-    _sem_margem_lateral(quadro)
-    quadro.autofit = False
-    _largura_celulas(quadro, [Cm(_LARGURA_CM * 0.48), Cm(_LARGURA_CM * 0.30), Cm(_LARGURA_CM * 0.22)])
-    for linha, rotulos in zip(quadro.rows, linhas):
-        linha.height = Cm(0.45)
-        linha.height_rule = WD_ROW_HEIGHT_RULE.EXACTLY
-        celulas = linha.cells
-        if rotulos[1] is None and rotulos[2] is None:
-            # A clínica requisitante ocupa a linha inteira, como no PDF.
-            celulas = [celulas[0].merge(celulas[2])]
-        for celula, rotulo in zip(celulas, rotulos):
-            celula.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
-            paragrafo = celula.paragraphs[0]
-            paragrafo.paragraph_format.space_after = Pt(0)
-            paragrafo.paragraph_format.line_spacing = 1.0
-            if not rotulo:
+
+
+def _percorrer(leitor, conteudo, recursos, ctm, saida, pagina, profundidade=0):
+    """Imagens desenhadas na página, com posição e tamanho em pontos."""
+    from pypdf.generic import ContentStream, IndirectObject
+
+    xobjetos = recursos.get('/XObject') if recursos else None
+    xobjetos = xobjetos.get_object() if xobjetos is not None else {}
+    pilha = []
+    for operandos, operador in ContentStream(conteudo, leitor).operations:
+        if operador == b'q':
+            pilha.append(ctm)
+        elif operador == b'Q':
+            ctm = pilha.pop() if pilha else ctm
+        elif operador == b'cm' and len(operandos) == 6:
+            ctm = _multiplicar(tuple(float(v) for v in operandos), ctm)
+        elif operador == b'Do' and operandos:
+            referencia = xobjetos.get(operandos[0])
+            if referencia is None:
                 continue
-            _run(paragrafo, f'{rotulo}: ', tamanho=9.5, cor=_TEXTO)
-            _run(paragrafo, _limpo(campos.get(rotulo)) or '-', tamanho=9.5, negrito=True, cor=_TEXTO)
+            objeto = referencia.get_object()
+            subtipo = objeto.get('/Subtype')
+            if subtipo == '/Image':
+                xs = (ctm[4], ctm[4] + ctm[0], ctm[4] + ctm[2], ctm[4] + ctm[0] + ctm[2])
+                ys = (ctm[5], ctm[5] + ctm[1], ctm[5] + ctm[3], ctm[5] + ctm[1] + ctm[3])
+                saida.append({
+                    'pagina': pagina,
+                    'id': referencia.idnum if isinstance(referencia, IndirectObject) else id(objeto),
+                    'x': min(xs), 'y': min(ys),
+                    'l': max(xs) - min(xs), 'a': max(ys) - min(ys),
+                    'objeto': objeto,
+                })
+            elif subtipo == '/Form' and profundidade < 6:
+                matriz = tuple(float(v) for v in objeto.get('/Matrix', (1, 0, 0, 1, 0, 0)))
+                _percorrer(leitor, objeto, objeto.get('/Resources') or recursos,
+                           _multiplicar(matriz, ctm), saida, pagina, profundidade + 1)
 
-    fecho = _paragrafo(cabecalho, depois=0)
-    fecho.paragraph_format.space_before = Pt(0)
-    fecho.paragraph_format.line_spacing_rule = WD_LINE_SPACING.EXACTLY
-    fecho.paragraph_format.line_spacing = Pt(2)
-    _borda(fecho._p.get_or_add_pPr(), ['top'], cor=_LINHA, espessura=6)
+
+def _jpeg(objeto) -> bytes | None:
+    try:
+        imagem = objeto.decode_as_image()
+        buffer = BytesIO()
+        imagem.save(buffer, format='PNG')
+        return preparar_imagem(buffer.getvalue())
+    except Exception as exc:  # noqa: BLE001 - imagem que não abre fica de fora
+        logger.warning('Imagem do PDF do laudo ignorada: %s', exc)
+        return None
 
 
-def _sem_margem_lateral(tabela):
-    """Texto da tabela alinhado à margem, como o título acima dela."""
+def elementos_do_pdf(dados: bytes | None) -> dict:
+    """Logotipo, assinatura e imagens do exame contidos no PDF do laudo.
+
+    - logotipo: imagem pequena no topo da página (repetida no cabeçalho);
+    - assinatura: imagem baixa e larga, fora do topo;
+    - imagens: as demais imagens grandes, na ordem de leitura.
+
+    Nunca levanta: um PDF que não dá para ler devolve tudo vazio.
+    """
+    vazio = {'logo': None, 'assinatura': None, 'imagens': []}
+    if not dados:
+        return vazio
+    try:
+        from pypdf import PdfReader
+
+        leitor = PdfReader(BytesIO(dados))
+        achados = []
+        alturas = {}
+        for numero, pagina in enumerate(leitor.pages):
+            alturas[numero] = float(pagina.mediabox.height)
+            conteudo = pagina.get_contents()
+            if conteudo is None:
+                continue
+            _percorrer(leitor, conteudo, pagina.get('/Resources'), (1, 0, 0, 1, 0, 0), achados, numero)
+    except Exception as exc:  # noqa: BLE001 - PDF ilegível não impede o Word
+        logger.warning('PDF do laudo ilegível para o Word: %s', exc)
+        return vazio
+
+    paginas_por_id = {}
+    for item in achados:
+        paginas_por_id.setdefault(item['id'], set()).add(item['pagina'])
+
+    def no_topo(item):
+        return item['y'] + item['a'] > alturas.get(item['pagina'], 842) * 0.8
+
+    logo = None
+    candidatos = [i for i in achados if no_topo(i) and i['l'] <= 160 and i['a'] <= 160]
+    if candidatos:
+        escolhido = max(candidatos, key=lambda i: len(paginas_por_id[i['id']]))
+        logo = escolhido
+
+    assinatura = None
+    imagens = []
+    vistos = {logo['id']} if logo else set()
+    for item in sorted(achados, key=lambda i: (i['pagina'], -(i['y'] + i['a']), i['x'])):
+        if item['id'] in vistos:
+            continue
+        largura, altura = item['l'], item['a']
+        if (assinatura is None and not no_topo(item) and altura <= 72 and largura <= 300
+                and largura >= 2 * altura and len(paginas_por_id[item['id']]) == 1):
+            assinatura = item
+            vistos.add(item['id'])
+        elif largura >= 100 and altura >= 70 and len(imagens) < MAX_IMAGENS:
+            imagens.append(item)
+            vistos.add(item['id'])
+
+    resultado = {
+        'logo': _jpeg(logo['objeto']) if logo else None,
+        'assinatura': _jpeg(assinatura['objeto']) if assinatura else None,
+        'imagens': [dados_imagem for dados_imagem in (_jpeg(i['objeto']) for i in imagens) if dados_imagem],
+    }
+    return resultado
+
+
+# ---------------------------------------------------------------------------
+# Auxiliares do Word
+# ---------------------------------------------------------------------------
+
+def _tamanho(dados: bytes):
+    from PIL import Image as PILImage
+
+    with PILImage.open(BytesIO(dados)) as imagem:
+        return imagem.size
+
+
+def _run(paragrafo, texto, *, fonte=_ARIAL, tamanho=9, negrito=False, italico=False):
+    from docx.oxml.ns import qn
+    from docx.shared import Pt
+
+    run = paragrafo.add_run(_limpo(texto, aparar=False))
+    run.bold = negrito
+    run.italic = italico
+    run.font.size = Pt(tamanho)
+    run.font.name = fonte
+    # Sem isto o Word usa a fonte do tema em parte do texto (acentos etc.).
+    r_fonts = run._r.get_or_add_rPr().get_or_add_rFonts()
+    for atributo in ('w:ascii', 'w:hAnsi', 'w:cs', 'w:eastAsia'):
+        r_fonts.set(qn(atributo), fonte)
+    return run
+
+
+def _formato(paragrafo, *, linha=None, antes=0, depois=0, recuo=0, recuo_dir=0, alinhamento=None,
+             junto=False):
+    from docx.enum.text import WD_LINE_SPACING
+    from docx.shared import Pt
+
+    formato = paragrafo.paragraph_format
+    formato.space_before = Pt(antes)
+    formato.space_after = Pt(depois)
+    formato.left_indent = Pt(recuo)
+    formato.right_indent = Pt(recuo_dir)
+    formato.keep_with_next = junto
+    formato.widow_control = True
+    if linha is not None:
+        formato.line_spacing_rule = WD_LINE_SPACING.EXACTLY
+        formato.line_spacing = Pt(linha)
+    if alinhamento is not None:
+        paragrafo.alignment = alinhamento
+    return paragrafo
+
+
+def _tabela_sem_margens(tabela, recuo_pt=0):
     from docx.oxml import OxmlElement
     from docx.oxml.ns import qn
 
+    tbl_pr = tabela._tbl.tblPr
     margens = OxmlElement('w:tblCellMar')
     for lado in ('top', 'left', 'bottom', 'right'):
         item = OxmlElement(f'w:{lado}')
         item.set(qn('w:w'), '0')
         item.set(qn('w:type'), 'dxa')
         margens.append(item)
-    tabela._tbl.tblPr.append(margens)
+    tbl_pr.append(margens)
+    if recuo_pt:
+        recuo = OxmlElement('w:tblInd')
+        recuo.set(qn('w:w'), str(int(recuo_pt * 20)))
+        recuo.set(qn('w:type'), 'dxa')
+        tbl_pr.append(recuo)
+    layout = OxmlElement('w:tblLayout')
+    layout.set(qn('w:type'), 'fixed')
+    tbl_pr.append(layout)
 
 
-def _rodape(secao, *, aviso, protocolo):
+def _larguras(tabela, larguras_pt):
+    from docx.oxml.ns import qn
+    from docx.shared import Pt
+
+    for coluna, largura in zip(tabela._tbl.tblGrid.findall(qn('w:gridCol')), larguras_pt):
+        coluna.set(qn('w:w'), str(int(largura * 20)))
+    for linha in tabela.rows:
+        for celula, largura in zip(linha.cells, larguras_pt):
+            celula.width = Pt(largura)
+
+
+# ---------------------------------------------------------------------------
+# Partes do documento
+# ---------------------------------------------------------------------------
+
+def _cabecalho(secao, *, logo, titulo, campos):
     from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_TAB_ALIGNMENT
-    from docx.shared import Cm, Pt
+    from docx.shared import Pt
 
-    rodape = secao.footer
-    rodape.is_linked_to_previous = False
-    texto_aviso = rodape.paragraphs[0]
-    texto_aviso.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
-    texto_aviso.paragraph_format.space_after = Pt(4)
-    texto_aviso.paragraph_format.line_spacing = 1.0
-    _run(texto_aviso, _limpo(aviso), tamanho=7.5, cor=_SUAVE)
+    cabecalho = secao.header
+    cabecalho.is_linked_to_previous = False
 
-    linha = rodape.add_paragraph()
-    linha.paragraph_format.space_after = Pt(0)
-    linha.paragraph_format.tab_stops.add_tab_stop(Cm(_LARGURA_CM), WD_TAB_ALIGNMENT.RIGHT)
-    _run(linha, 'Laudo disponível no Portal de Resultados do PetOrlândia', tamanho=7, cor=_SUAVE)
-    _run(linha, f'\tProtocolo {protocolo} · pág. ' if protocolo else '\tpág. ', tamanho=7, cor=_SUAVE)
-    _campo_pagina(linha, 7, cor=_SUAVE)
+    # Logotipo com a borda direita a 508,5 pt da esquerda da página.
+    topo = _formato(cabecalho.paragraphs[0], alinhamento=WD_ALIGN_PARAGRAPH.RIGHT,
+                    recuo_dir=_MARGEM_ESQ + _LARGURA - 508.5)
+    if logo:
+        largura_px, altura_px = _tamanho(logo)
+        escala = _LOGO / max(largura_px, altura_px, 1)
+        topo.add_run().add_picture(BytesIO(logo), width=Pt(largura_px * escala), height=Pt(altura_px * escala))
+    else:
+        # Sem logotipo, o título fica na mesma altura do modelo.
+        _formato(topo, linha=_LOGO)
+
+    titulo_p = _formato(cabecalho.add_paragraph(), linha=16.8, antes=4, recuo=_RECUO_CABECALHO)
+    _run(titulo_p, titulo, fonte=_CALIBRI, tamanho=14, negrito=True)
+
+    def linha_de_campos(texto=None, pares=()):
+        paragrafo = _formato(cabecalho.add_paragraph(), linha=13.7, recuo=_RECUO_CABECALHO)
+        for posicao in _COLUNAS_QUADRO:
+            paragrafo.paragraph_format.tab_stops.add_tab_stop(Pt(posicao), WD_TAB_ALIGNMENT.LEFT)
+        if texto is not None:
+            _run(paragrafo, texto, fonte=_CALIBRI, tamanho=11)
+        for indice, (rotulo, coluna) in enumerate(pares):
+            if indice:
+                _run(paragrafo, '\t' * coluna, fonte=_CALIBRI, tamanho=11)
+            _run(paragrafo, f'{rotulo}: {_limpo(campos.get(rotulo)) or "-"}', fonte=_CALIBRI, tamanho=11)
+
+    linha_de_campos(_SUBLINHADO)
+    linha_de_campos(pares=(('Paciente', 0), ('Espécie', 1), ('Idade', 1)))
+    linha_de_campos(pares=(('Raça', 0), ('Sexo', 1)))
+    linha_de_campos(pares=(('Tutor', 0), ('Data', 1)))
+    linha_de_campos(pares=(('Clínica Veterinária requisitante', 0),))
+    linha_de_campos(_SUBLINHADO)
 
 
-def _texto_do_laudo(documento, exame, profissional_nome, crmv):
+def _rodape(secao, aviso):
+    footer = secao.footer
+    footer.is_linked_to_previous = False
+    paragrafo = _formato(footer.paragraphs[0], linha=13.3, recuo=_RECUO_CABECALHO,
+                         recuo_dir=_MARGEM_ESQ + _LARGURA - 507)
+    _run(paragrafo, aviso, fonte=_CALIBRI, tamanho=11)
+
+
+def _texto_do_laudo(documento, exame):
     from docx.enum.text import WD_ALIGN_PARAGRAPH
-    from docx.shared import Cm, Pt
 
     for linha in _limpo(getattr(exame, 'descricao', None)).splitlines():
         linha = linha.strip()
         if not linha:
             continue
-        if linha.startswith('*'):
-            paragrafo = _paragrafo(documento, depois=3)
-            paragrafo.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
-            run = _run(paragrafo, linha, tamanho=8, cor=_SUAVE)
-            run.italic = True
+        if linha.startswith(('- ', '– ', '− ')):
+            paragrafo = _formato(documento.add_paragraph(), linha=12, depois=8, recuo=18,
+                                 alinhamento=WD_ALIGN_PARAGRAPH.LEFT)
+            _run(paragrafo, '− ' + linha[2:].strip())
             continue
-        paragrafo = _paragrafo(documento, depois=3)
-        paragrafo.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
-        casado = _ROTULO.match(linha)
+        paragrafo = _formato(documento.add_paragraph(), linha=12, depois=8, alinhamento=WD_ALIGN_PARAGRAPH.JUSTIFY)
+        italico = linha.startswith('*')
+        casado = _ROTULO.match(linha.lstrip('*'))
         if casado and casado.group(2):
-            _run(paragrafo, f'{casado.group(1)}: ', tamanho=9, negrito=True, cor=_TEXTO)
-            _run(paragrafo, casado.group(2), tamanho=9, cor=_TEXTO)
+            prefixo = '*' * (len(linha) - len(linha.lstrip('*')))
+            _run(paragrafo, f'{prefixo}{casado.group(1)}:', negrito=True, italico=italico)
+            _run(paragrafo, f' {casado.group(2)}', italico=italico)
         else:
-            _run(paragrafo, linha, tamanho=9, cor=_TEXTO)
+            _run(paragrafo, linha, italico=italico)
 
     impressao = [
         linha.strip()
@@ -190,117 +345,128 @@ def _texto_do_laudo(documento, exame, profissional_nome, crmv):
         if linha.strip()
     ]
     if impressao:
-        _paragrafo(documento, 'Impressão diagnóstica:', tamanho=10, negrito=True, cor=_TEXTO,
-                   antes=6, depois=3, junto_do_proximo=True)
+        cabeca = _formato(documento.add_paragraph(), linha=12, antes=12, depois=11, recuo=_RECUO_CABECALHO,
+                          junto=True)
+        _run(cabeca, 'Impressão diagnóstica:', negrito=True)
         for indice, linha in enumerate(impressao):
-            item = _paragrafo(documento, linha, tamanho=9, cor=_TEXTO, depois=1,
-                              junto_do_proximo=indice < len(impressao) - 1)
-            item.paragraph_format.left_indent = Pt(8)
-
-    # Assinatura: o bloco não se separa entre páginas.
-    assinatura = [
-        (profissional_nome, True),
-        ('Médico veterinário', False),
-        (crmv, False),
-    ]
-    assinatura = [(texto, negrito) for texto, negrito in assinatura if texto]
-    espaco = _paragrafo(documento, depois=0, junto_do_proximo=True)
-    espaco.paragraph_format.space_before = Cm(0.9)
-    for indice, (texto, negrito) in enumerate(assinatura):
-        _paragrafo(documento, texto, tamanho=9, negrito=negrito, cor=_TEXTO,
-                   alinhamento=WD_ALIGN_PARAGRAPH.CENTER, depois=0,
-                   junto_do_proximo=indice < len(assinatura) - 1)
+            item = _formato(documento.add_paragraph(), linha=12, depois=11, recuo=_RECUO_CABECALHO,
+                            junto=indice < len(impressao) - 1)
+            _run(item, linha, negrito=True)
 
 
-def _grade_imagens(documento, imagens: list[bytes]):
-    """Páginas com até 6 imagens (2 colunas x 3 linhas), como no PDF."""
-    from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT, WD_ROW_HEIGHT_RULE, WD_TABLE_ALIGNMENT
-    from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_BREAK, WD_LINE_SPACING
+def _assinatura(documento, *, imagem, nome, crmv):
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.shared import Pt
+
+    centro = WD_ALIGN_PARAGRAPH.CENTER
+    # O bloco não se separa entre páginas.
+    _formato(documento.add_paragraph(), linha=12, antes=64, junto=True)
+    if imagem:
+        largura_px, altura_px = _tamanho(imagem)
+        figura = _formato(documento.add_paragraph(), alinhamento=centro, depois=6, junto=True)
+        figura.add_run().add_picture(
+            BytesIO(imagem), width=Pt(_ASSINATURA_L), height=Pt(_ASSINATURA_L * altura_px / max(largura_px, 1)),
+        )
+    linhas = [texto for texto in (nome, 'Médico veterinário', crmv) if texto]
+    for indice, texto in enumerate(linhas):
+        paragrafo = _formato(documento.add_paragraph(), linha=11.5, alinhamento=centro,
+                             junto=indice < len(linhas) - 1)
+        _run(paragrafo, texto, fonte=_CALIBRI, tamanho=9)
+
+
+def _grade_imagens(documento, imagens):
+    """Páginas com até 6 imagens (2 colunas x 3 linhas) de 200 x 150 pt."""
+    from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT, WD_ROW_HEIGHT_RULE
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.oxml import OxmlElement
-    from docx.shared import Cm, Pt
-    from PIL import Image as PILImage
+    from docx.shared import Pt
 
-    altura_util = 29.7 - _TOPO_CM - _BASE_CM - 0.6
-    largura_celula = _LARGURA_CM / 2 - _ESPACO_IMAGEM_CM
-    altura_celula = altura_util / 3 - _ESPACO_IMAGEM_CM
     for inicio in range(0, len(imagens), 6):
-        # A quebra fica num parágrafo de 1 pt: a página nova é toda da grade.
-        quebra = documento.add_paragraph()
-        quebra.paragraph_format.space_before = Pt(0)
-        quebra.paragraph_format.space_after = Pt(0)
-        quebra.paragraph_format.line_spacing_rule = WD_LINE_SPACING.EXACTLY
-        quebra.paragraph_format.line_spacing = Pt(1)
-        run = quebra.add_run()
-        run.font.size = Pt(1)
-        run.add_break(WD_BREAK.PAGE)
         grupo = imagens[inicio:inicio + 6]
+        # Página nova com 18 pt de respiro entre o cabeçalho e a grade.
+        respiro = _formato(documento.add_paragraph(), linha=18)
+        respiro.paragraph_format.page_break_before = True
+
         tabela = documento.add_table(rows=(len(grupo) + 1) // 2, cols=2)
         _tabela_sem_bordas(tabela)
-        _sem_margem_lateral(tabela)
-        tabela.alignment = WD_TABLE_ALIGNMENT.CENTER
+        _tabela_sem_margens(tabela, _GRADE_RECUO)
         tabela.autofit = False
-        _largura_celulas(tabela, [Cm(largura_celula + _ESPACO_IMAGEM_CM)] * 2)
+        _larguras(tabela, [_GRADE_COLUNA, _GRADE_COLUNA])
         for linha in tabela.rows:
-            linha.height = Cm(altura_celula + _ESPACO_IMAGEM_CM)
+            linha.height = Pt(_GRADE_LINHA)
             linha.height_rule = WD_ROW_HEIGHT_RULE.EXACTLY
-            # Uma linha da grade nunca é partida entre páginas.
-            tr_pr = linha._tr.get_or_add_trPr()
-            tr_pr.append(OxmlElement('w:cantSplit'))
+            linha._tr.get_or_add_trPr().append(OxmlElement('w:cantSplit'))
         for posicao, dados in enumerate(grupo):
-            with PILImage.open(BytesIO(dados)) as img:
-                largura_px, altura_px = img.size
-            escala = min(largura_celula / largura_px, altura_celula / altura_px)
+            largura_px, altura_px = _tamanho(dados)
+            escala = min(_IMAGEM_L / largura_px, _IMAGEM_A / altura_px)
             celula = tabela.cell(posicao // 2, posicao % 2)
-            celula.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
-            paragrafo = celula.paragraphs[0]
-            paragrafo.alignment = WD_ALIGN_PARAGRAPH.CENTER
-            paragrafo.paragraph_format.space_after = Pt(0)
+            celula.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.TOP
+            paragrafo = _formato(celula.paragraphs[0], alinhamento=WD_ALIGN_PARAGRAPH.LEFT)
             paragrafo.paragraph_format.line_spacing = 1.0
             paragrafo.add_run().add_picture(
-                BytesIO(dados), width=Cm(largura_px * escala), height=Cm(altura_px * escala),
+                BytesIO(dados), width=Pt(largura_px * escala), height=Pt(altura_px * escala),
             )
 
 
-def gerar_docx_laudo_imagem(exame, imagens: list[bytes] | None = None, *, aviso: str | None = None) -> bytes:
-    """Bytes do Word do laudo. ``imagens`` já passadas por ``preparar_imagem``."""
+# ---------------------------------------------------------------------------
+# Documento
+# ---------------------------------------------------------------------------
+
+def gerar_docx_laudo_imagem(exame, imagens: list[bytes] | None = None, *, aviso: str | None = None,
+                            pdf_anexado: bytes | None = None) -> bytes:
+    """Bytes do Word do laudo.
+
+    ``imagens``: já passadas por ``preparar_imagem`` (galeria do exame).
+    ``pdf_anexado``: o PDF do laudo; dele saem o logotipo, a assinatura e,
+    se a galeria estiver vazia, as imagens.
+    """
     from docx import Document
-    from docx.shared import Cm, Pt
+    from docx.oxml.ns import qn
+    from docx.shared import Pt
 
-    from services.receita_docx import _cor
+    elementos = elementos_do_pdf(pdf_anexado) if pdf_anexado else {'logo': None, 'assinatura': None, 'imagens': []}
+    imagens = list(imagens or []) or elementos['imagens']
+    imagens = imagens[:MAX_IMAGENS]
 
-    imagens = list(imagens or [])[:MAX_IMAGENS]
     clinica = _clinica_laudante(exame)
-    logo = _carregar_logo(clinica) if clinica else None
+    logo = elementos['logo']
+    if logo is None and clinica is not None:
+        carregado = _carregar_logo(clinica)
+        logo = carregado[0] if carregado else None
+
     titulo = (getattr(exame, 'titulo', None) or getattr(exame, 'tipo_exame', None) or 'Laudo de imagem').strip()
     campos = dict(dados_paciente(exame, clinica))
     profissional_nome = getattr(exame, 'profissional_nome', None) or _nome(exame, 'profissional')
+    crmv = getattr(exame, 'profissional_crmv', None)
+    if crmv and not crmv.upper().startswith('CRMV'):
+        crmv = f'CRMV {crmv}'
 
     documento = Document()
     secao = documento.sections[0]
-    secao.page_width, secao.page_height = Cm(21), Cm(29.7)
-    secao.left_margin = secao.right_margin = Cm(_MARGEM_X_CM)
-    secao.top_margin = Cm(_TOPO_CM)
-    secao.bottom_margin = Cm(_BASE_CM)
-    secao.header_distance = Cm(1.2)
-    secao.footer_distance = Cm(0.5)
+    secao.page_width, secao.page_height = Pt(595.28), Pt(841.89)
+    secao.left_margin, secao.right_margin = Pt(_MARGEM_ESQ), Pt(_MARGEM_DIR)
+    secao.top_margin, secao.bottom_margin = Pt(_TOPO), Pt(_BASE)
+    secao.header_distance, secao.footer_distance = Pt(_DISTANCIA_CABECALHO), Pt(_DISTANCIA_RODAPE)
 
     normal = documento.styles['Normal']
-    normal.font.name = 'Arial'
+    normal.font.name = _ARIAL
     normal.font.size = Pt(9)
-    normal.font.color.rgb = _cor(_TEXTO)
-    normal.paragraph_format.space_after = Pt(3)
-    normal.paragraph_format.line_spacing = 1.15
+    normal.element.get_or_add_rPr().get_or_add_rFonts().set(qn('w:eastAsia'), _ARIAL)
+    normal.paragraph_format.space_after = Pt(0)
+    normal.paragraph_format.space_before = Pt(0)
 
-    _cabecalho(secao, clinica=clinica, logo=logo, titulo=titulo, campos=campos)
-    _rodape(secao, aviso=aviso or AVISO_PADRAO, protocolo=getattr(exame, 'id', None))
-
-    _texto_do_laudo(documento, exame, profissional_nome, _crmv(exame))
+    _cabecalho(secao, logo=logo, titulo=titulo, campos=campos)
+    _rodape(secao, _limpo(aviso or AVISO_PADRAO))
+    _texto_do_laudo(documento, exame)
+    _assinatura(documento, imagem=elementos['assinatura'], nome=_limpo(profissional_nome), crmv=_limpo(crmv))
     if imagens:
         _grade_imagens(documento, imagens)
 
     propriedades = documento.core_properties
-    propriedades.title = _limpo(titulo)
-    propriedades.author = _limpo(profissional_nome or getattr(clinica, 'nome', None) or 'PetOrlândia')
+    animal_nome = getattr(getattr(exame, 'animal', None), 'name', None)
+    propriedades.title = _limpo(f'{titulo} - {animal_nome}' if animal_nome else titulo)
+    autoria = ' - '.join(p for p in (profissional_nome, getattr(clinica, 'nome', None)) if p)
+    propriedades.author = _limpo(autoria or 'PetOrlândia')
     propriedades.subject = _limpo(getattr(exame, 'tipo_exame', None) or 'Laudo de imagem')
     propriedades.comments = 'Gerado pelo PetOrlândia'
 

@@ -55,8 +55,15 @@ def test_laudante_baixa_o_laudo_em_word(app):
     assert 'Rosa Tutora' in texto
     assert 'Clínica Solicitante' in texto
     assert '10/12/2026' in texto
-    assert f"Protocolo {ids['exame_id']}" in texto
     assert 'A impressão diagnóstica em exames de imagem não é absoluta' in texto
+
+    # Modelo do laudante: Calibri no cabeçalho, Arial 9 no texto do laudo.
+    documento = Document(BytesIO(dados))
+    cabecalho = documento.sections[0].header.paragraphs
+    assert any(run.font.name == 'Calibri' and run.bold for p in cabecalho for run in p.runs
+               if 'Radiografia de tórax' in run.text)
+    rotulo = next(run for p in documento.paragraphs for run in p.runs if run.text == 'Fígado:')
+    assert rotulo.bold and rotulo.font.name == 'Arial' and rotulo.font.size.pt == 9
 
     documento = Document(BytesIO(dados))
     secao = documento.sections[0]
@@ -136,3 +143,78 @@ def test_nome_arquivo_docx_do_laudo():
     exame = SimpleNamespace(id=9, animal=SimpleNamespace(name='Mãezinha'), tipo_exame='Ultrassonografia abdominal',
                             data_exame=date(2026, 12, 10))
     assert nome_arquivo_docx(exame) == 'Ultrassonografia_Maezinha_10-12-2026.docx'
+
+
+def _pdf_do_laudante(imagens: int = 7) -> bytes:
+    """PDF como o que o laudante anexa: logotipo no topo de toda página,
+    assinatura no fim do texto e imagens em grade nas páginas seguintes."""
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfgen import canvas
+
+    logo = ImageReader(BytesIO(_png((200, 220, 200), (500, 500))))
+    assinatura = ImageReader(BytesIO(_png((120, 120, 120), (1600, 355))))
+    saida = BytesIO()
+    folha = canvas.Canvas(saida, pagesize=A4)
+    folha.drawImage(logo, 437.5, 723.9, 71, 71)
+    folha.drawString(64, 600, 'Fígado: dimensões preservadas.')
+    folha.drawImage(assinatura, 260.5, 396.9, 82, 18)
+    for inicio in range(0, imagens, 6):
+        folha.showPage()
+        folha.drawImage(logo, 437.5, 723.9, 71, 71)
+        for posicao in range(min(6, imagens - inicio)):
+            cor = (10 + 20 * (inicio + posicao), 30, 30)
+            x = 97 if posicao % 2 == 0 else 298
+            y = 446.9 - 155 * (posicao // 2)
+            folha.drawImage(ImageReader(BytesIO(_png(cor, (1200, 900)))), x, y, 200, 150)
+    folha.save()
+    return saida.getvalue()
+
+
+def test_elementos_do_pdf_separa_logo_assinatura_e_imagens():
+    from services.laudo_imagem_docx import elementos_do_pdf
+
+    elementos = elementos_do_pdf(_pdf_do_laudante(7))
+    assert elementos['logo'] is not None
+    assert elementos['assinatura'] is not None
+    assert len(elementos['imagens']) == 7
+    assert elementos_do_pdf(b'isto nao e um pdf') == {'logo': None, 'assinatura': None, 'imagens': []}
+    assert elementos_do_pdf(None) == {'logo': None, 'assinatura': None, 'imagens': []}
+
+
+def test_word_segue_o_pdf_anexado_com_logo_assinatura_e_imagens(app, monkeypatch):
+    from services import exame_imagem_galeria
+
+    pdf = _pdf_do_laudante(7)
+    lidos = []
+    monkeypatch.setattr(exame_imagem_galeria, 'carregar', lambda exame: [])
+    monkeypatch.setattr(exame_imagem_galeria, 'ler_url', lambda url, **kw: lidos.append(url) or pdf)
+    ids = _seed(app, pdf_url='https://bucket.exemplo/laudos_exames/laudo.pdf')
+
+    resposta = _as(app, ids['laudante_id']).get(f"/exames-imagem/{ids['exame_id']}/word")
+
+    assert resposta.status_code == 200
+    assert lidos == ['https://bucket.exemplo/laudos_exames/laudo.pdf']
+    documento = Document(BytesIO(resposta.get_data()))
+    # Assinatura + 7 imagens no corpo; o logotipo vai no cabeçalho.
+    assert len(documento.inline_shapes) == 8
+    assert [len(tabela.rows) for tabela in documento.tables] == [3, 1]
+    cabecalho = documento.sections[0].header
+    assert cabecalho._element.xpath('.//pic:pic')
+
+
+def test_word_sai_mesmo_sem_conseguir_ler_o_pdf_anexado(app, monkeypatch):
+    from services import exame_imagem_galeria
+
+    def falha(url, **kwargs):
+        raise ValueError('sem rede')
+
+    monkeypatch.setattr(exame_imagem_galeria, 'carregar', lambda exame: [])
+    monkeypatch.setattr(exame_imagem_galeria, 'ler_url', falha)
+    ids = _seed(app, pdf_url='https://bucket.exemplo/laudos_exames/laudo.pdf')
+
+    resposta = _as(app, ids['laudante_id']).get(f"/exames-imagem/{ids['exame_id']}/word")
+
+    assert resposta.status_code == 200
+    assert 'Sem alterações radiográficas significativas.' in _texto_do_docx(resposta.get_data())
+    assert len(Document(BytesIO(resposta.get_data())).inline_shapes) == 0
