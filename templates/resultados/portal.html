@@ -33,6 +33,41 @@
       <li>Colegas da clínica podem ter o próprio acesso: inclua-os na <a href="{{ bem_vindo.equipe_url }}">equipe da clínica</a>.</li>
       {% endif %}
     </ol>
+    {% if bem_vindo.avaliacao %}
+    <div class="alert alert-success mb-0">
+      <i class="fa-solid fa-gift" aria-hidden="true"></i>
+      <strong>Avaliação gratuita ativa: {{ bem_vindo.avaliacao.dias }} dias</strong> com agenda, prontuário, receitas,
+      vacinas e todas as ferramentas da clínica, sem cartão.
+      <a class="alert-link" href="{{ bem_vindo.avaliacao.url }}">Conhecer as ferramentas</a>
+    </div>
+    {% endif %}
+  </section>
+  {% endif %}
+
+  {% if avaliacao_clinica %}
+  <section class="resultados-card mb-4 border-success" id="avaliacao-gratis" aria-labelledby="avaliacao-gratis-titulo">
+    <h2 id="avaliacao-gratis-titulo" class="h5"><i class="fa-solid fa-gift text-success" aria-hidden="true"></i> {{ dias_avaliacao }} dias grátis para {{ avaliacao_clinica.nome }}</h2>
+    <p class="mb-3">
+      Além dos laudos, teste agenda, prontuário, receitas, vacinas e financeiro da clínica, sem cartão.
+      Informe o CRMV do(a) veterinário(a) responsável para liberar.
+    </p>
+    <form method="post" action="{{ url_for('portal_avaliacao_gratis') }}" class="row g-2 align-items-end">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <div class="col-7 col-md-4">
+        <label class="form-label small mb-1" for="avaliacao-crmv">CRMV</label>
+        <input class="form-control" id="avaliacao-crmv" name="crmv" inputmode="numeric" maxlength="20" autocomplete="off" required placeholder="Ex.: 12345">
+      </div>
+      <div class="col-5 col-md-2">
+        <label class="form-label small mb-1" for="avaliacao-uf">UF</label>
+        <select class="form-select" id="avaliacao-uf" name="crmv_estado" required>
+          <option value="">UF</option>
+          {% for uf in ufs %}<option value="{{ uf }}">{{ uf }}</option>{% endfor %}
+        </select>
+      </div>
+      <div class="col-12 col-md-6">
+        <button class="btn btn-success w-100" type="submit"><i class="fa-solid fa-unlock" aria-hidden="true"></i> Liberar {{ dias_avaliacao }} dias grátis</button>
+      </div>
+    </form>
   </section>
   {% endif %}
 

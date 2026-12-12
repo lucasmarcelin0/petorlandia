@@ -41,6 +41,7 @@
       <li><i class="fa-solid fa-folder-open text-success" aria-hidden="true"></i> Todos os laudos liberados para a clínica reunidos por paciente e data, sem digitar código.</li>
       <li><i class="fa-solid fa-file-pdf text-success" aria-hidden="true"></i> PDF pronto para imprimir ou enviar ao tutor.</li>
       <li><i class="fa-solid fa-circle-check text-success" aria-hidden="true"></i> Gratuito para a clínica, sem instalar nada. Leva 1 minuto.</li>
+      <li><i class="fa-solid fa-gift text-success" aria-hidden="true"></i> Veterinário(a) com CRMV ganha {{ dias_avaliacao }} dias grátis de agenda, prontuário, receitas e vacinas.</li>
     </ul>
     {% endif %}
 
@@ -105,6 +106,25 @@
           <label class="form-label" for="telefone">Celular da clínica com DDD <span class="text-muted small">(se o laudante pedir)</span></label>
           <input class="form-control" id="telefone" name="telefone" inputmode="tel" autocomplete="tel" value="{{ dados.telefone }}">
         </div>
+        {% if not ja_veterinario %}
+        <div class="mb-4 p-3 rounded-3 border border-success-subtle bg-success-subtle">
+          <div class="fw-semibold mb-1"><i class="fa-solid fa-gift text-success" aria-hidden="true"></i> É veterinário(a)? Ganhe {{ dias_avaliacao }} dias grátis</div>
+          <div class="small mb-2">Com o CRMV, sua conta já começa com todas as ferramentas da clínica liberadas: agenda, prontuário, receitas, vacinas e financeiro. Sem cartão.</div>
+          <div class="row g-2">
+            <div class="col-7">
+              <label class="form-label small mb-1" for="crmv">CRMV <span class="text-muted">(opcional)</span></label>
+              <input class="form-control" id="crmv" name="crmv" inputmode="numeric" maxlength="20" autocomplete="off" value="{{ dados.crmv }}" placeholder="Ex.: 12345">
+            </div>
+            <div class="col-5">
+              <label class="form-label small mb-1" for="crmv_estado">UF</label>
+              <select class="form-select" id="crmv_estado" name="crmv_estado">
+                <option value="">UF</option>
+                {% for uf in ufs %}<option value="{{ uf }}"{% if dados.crmv_estado == uf %} selected{% endif %}>{{ uf }}</option>{% endfor %}
+              </select>
+            </div>
+          </div>
+        </div>
+        {% endif %}
         <button class="btn btn-primary btn-lg w-100" type="submit">
           <i class="fa-solid fa-check" aria-hidden="true"></i> Vincular e ver os laudos
         </button>
@@ -155,6 +175,25 @@
           </div>
           <div class="form-text" id="senha-ajuda">Pelo menos 6 caracteres.</div>
         </div>
+        {% if not ja_veterinario %}
+        <div class="mb-4 p-3 rounded-3 border border-success-subtle bg-success-subtle">
+          <div class="fw-semibold mb-1"><i class="fa-solid fa-gift text-success" aria-hidden="true"></i> É veterinário(a)? Ganhe {{ dias_avaliacao }} dias grátis</div>
+          <div class="small mb-2">Com o CRMV, sua conta já começa com todas as ferramentas da clínica liberadas: agenda, prontuário, receitas, vacinas e financeiro. Sem cartão.</div>
+          <div class="row g-2">
+            <div class="col-7">
+              <label class="form-label small mb-1" for="crmv">CRMV <span class="text-muted">(opcional)</span></label>
+              <input class="form-control" id="crmv" name="crmv" inputmode="numeric" maxlength="20" autocomplete="off" value="{{ dados.crmv }}" placeholder="Ex.: 12345">
+            </div>
+            <div class="col-5">
+              <label class="form-label small mb-1" for="crmv_estado">UF</label>
+              <select class="form-select" id="crmv_estado" name="crmv_estado">
+                <option value="">UF</option>
+                {% for uf in ufs %}<option value="{{ uf }}"{% if dados.crmv_estado == uf %} selected{% endif %}>{{ uf }}</option>{% endfor %}
+              </select>
+            </div>
+          </div>
+        </div>
+        {% endif %}
         <button class="btn btn-success btn-lg w-100" type="submit">
           <i class="fa-solid fa-unlock" aria-hidden="true"></i> Ativar acesso e ver os laudos
         </button>
