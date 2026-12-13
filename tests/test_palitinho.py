@@ -1,6 +1,6 @@
 """Desafio dos Palitos 2 (palitinho online, jogadores ilimitados).
 
-Trava as regras pedidas: 5 palitos por jogador, mão de 0 a 5 (até os palitos
+Trava as regras pedidas: 2 palitos por jogador, mão de 0 a 2 (até os palitos
 que restam), palpite para a soma, quem acerta perde um palito e o primeiro a
 zerar vence. Trava também que a mão de um jogador nunca vaza para os outros
 antes da revelação e que o jogo não interfere no Nim (namespace próprio).
@@ -82,16 +82,16 @@ def test_arcade_mostra_o_desafio_dos_palitos_2(app):
     assert '"/palitinho"' in script.get_data(as_text=True)
 
 
-def test_muitos_jogadores_e_partida_com_5_palitos(app):
+def test_muitos_jogadores_e_partida_com_2_palitos(app):
     clientes = _mesa(app, 7)
     try:
         clientes[0].emit("iniciar", namespace=NS)
         estado = _ultimo(clientes[3])
         assert estado["fase"] == "esconder"
         assert len([p for p in estado["jogadores"] if p["na_partida"]]) == 7
-        assert all(p["palitos"] == 5 for p in estado["jogadores"])
-        assert estado["total_em_jogo"] == 35
-        assert estado["maximo_na_mao"] == 5
+        assert all(p["palitos"] == 2 for p in estado["jogadores"])
+        assert estado["total_em_jogo"] == 14
+        assert estado["maximo_na_mao"] == 2
     finally:
         for c in clientes:
             c.disconnect(NS)
@@ -118,19 +118,19 @@ def test_mao_escondida_nao_vaza_e_limites(app):
     a, b, c = _mesa(app, 3)
     try:
         a.emit("iniciar", namespace=NS)
-        a.emit("esconder", {"quantidade": 6}, namespace=NS)
-        assert "0 a 5" in _ultimo(a, "erro")["mensagem"]
-        a.emit("esconder", {"quantidade": 4}, namespace=NS)
+        a.emit("esconder", {"quantidade": 3}, namespace=NS)
+        assert "0 a 2" in _ultimo(a, "erro")["mensagem"]
+        a.emit("esconder", {"quantidade": 2}, namespace=NS)
         visto_por_b = _ultimo(b)
         assert visto_por_b["minha_mao"] is None
-        assert 4 not in [p.get("mao") for p in visto_por_b["jogadores"]]
+        assert 2 not in [p.get("mao") for p in visto_por_b["jogadores"]]
         assert "maos" not in visto_por_b
         jogador_a = next(p for p in visto_por_b["jogadores"] if p["id"] == 1)
         assert jogador_a["escondeu"] is True
-        assert _ultimo(a)["minha_mao"] == 4
+        assert _ultimo(a)["minha_mao"] == 2
         # Não dá para trocar a mão depois de esconder.
         a.emit("esconder", {"quantidade": 1}, namespace=NS)
-        assert palitinho_salas["MESA"]["maos"]["tok0"] == 4
+        assert palitinho_salas["MESA"]["maos"]["tok0"] == 2
     finally:
         for cl in (a, b, c):
             cl.disconnect(NS)
@@ -140,7 +140,7 @@ def test_palpites_em_vez_sem_repetir_e_acerto_perde_palito(app):
     a, b, c = _mesa(app, 3)
     try:
         a.emit("iniciar", namespace=NS)
-        for cl, m in zip((a, b, c), (2, 3, 0)):
+        for cl, m in zip((a, b, c), (2, 1, 0)):
             cl.emit("esconder", {"quantidade": m}, namespace=NS)
         estado = _ultimo(a)
         assert estado["fase"] == "palpites"
@@ -151,27 +151,27 @@ def test_palpites_em_vez_sem_repetir_e_acerto_perde_palito(app):
         b.emit("palpite", {"palpite": 5}, namespace=NS)
         assert "sua vez" in _ultimo(b, "erro")["mensagem"]
 
-        a.emit("palpite", {"palpite": 7}, namespace=NS)
+        a.emit("palpite", {"palpite": 4}, namespace=NS)
         # Repetir palpite não vale; acima do total também não.
+        b.emit("palpite", {"palpite": 4}, namespace=NS)
+        assert "já disse 4" in _ultimo(b, "erro")["mensagem"]
         b.emit("palpite", {"palpite": 7}, namespace=NS)
-        assert "já disse 7" in _ultimo(b, "erro")["mensagem"]
-        b.emit("palpite", {"palpite": 16}, namespace=NS)
-        assert "0 a 15" in _ultimo(b, "erro")["mensagem"]
-        b.emit("palpite", {"palpite": 5}, namespace=NS)
-        c.emit("palpite", {"palpite": 4}, namespace=NS)
+        assert "0 a 6" in _ultimo(b, "erro")["mensagem"]
+        b.emit("palpite", {"palpite": 3}, namespace=NS)
+        c.emit("palpite", {"palpite": 1}, namespace=NS)
 
         estado = _ultimo(c)
         ult = estado["ultima_rodada"]
-        assert ult["soma"] == 5
+        assert ult["soma"] == 3
         assert ult["acertou"] == 2
-        assert [j["mao"] for j in ult["jogadas"]] == [2, 3, 0]
+        assert [j["mao"] for j in ult["jogadas"]] == [2, 1, 0]
         palitos = {p["id"]: p["palitos"] for p in estado["jogadores"]}
-        assert palitos == {1: 5, 2: 4, 3: 5}
+        assert palitos == {1: 2, 2: 1, 3: 2}
         # Nova rodada, e quem começa os palpites gira.
         assert estado["fase"] == "esconder"
         assert estado["rodada"] == 2
         assert estado["ordem_palpites"] == [2, 3, 1]
-        assert estado["total_em_jogo"] == 14
+        assert estado["total_em_jogo"] == 5
     finally:
         for cl in (a, b, c):
             cl.disconnect(NS)
@@ -183,10 +183,10 @@ def test_mao_limitada_aos_palitos_restantes_e_primeiro_a_zerar_vence(app):
         a.emit("iniciar", namespace=NS)
         # A sempre acerta: esconde 0, B esconde 0 e A diz 0 quando começa;
         # quando B começa, B diz 1 e A diz 0.
-        for rodada in range(5):
+        for rodada in range(2):
             estado = _ultimo(a)
             assert estado["fase"] == "esconder"
-            assert estado["maximo_na_mao"] == 5 - rodada
+            assert estado["maximo_na_mao"] == 2 - rodada
             a.emit("esconder", {"quantidade": 0}, namespace=NS)
             b.emit("esconder", {"quantidade": 0}, namespace=NS)
             ordem = _ultimo(a)["ordem_palpites"]
@@ -195,13 +195,13 @@ def test_mao_limitada_aos_palitos_restantes_e_primeiro_a_zerar_vence(app):
         estado = _ultimo(b)
         assert estado["fase"] == "fim"
         assert estado["vencedor"] == 1
-        assert {p["id"]: p["palitos"] for p in estado["jogadores"]} == {1: 0, 2: 5}
+        assert {p["id"]: p["palitos"] for p in estado["jogadores"]} == {1: 0, 2: 2}
 
-        # O anfitrião começa uma nova partida com todos de volta a 5.
+        # O anfitrião começa uma nova partida com todos de volta a 2.
         a.emit("iniciar", namespace=NS)
         estado = _ultimo(b)
         assert estado["fase"] == "esconder" and estado["vencedor"] is None
-        assert all(p["palitos"] == 5 for p in estado["jogadores"])
+        assert all(p["palitos"] == 2 for p in estado["jogadores"])
     finally:
         a.disconnect(NS)
         b.disconnect(NS)
@@ -216,7 +216,7 @@ def test_quem_cai_volta_ao_mesmo_lugar_e_quem_chega_assiste(app):
         b = _entrar(app, "MESA", "tok1")
         estado = _ultimo(b)
         assert estado["meu_id"] == 2 and estado["na_partida"] is True
-        assert estado["meus_palitos"] == 5
+        assert estado["meus_palitos"] == 2
 
         novato = _entrar(app, "MESA", "tok9", "Novo")
         estado = _ultimo(novato)
@@ -244,7 +244,7 @@ def test_anfitriao_tira_ausentes_e_rodada_segue(app):
         # C saiu e era o único que faltava esconder: a rodada anda.
         assert estado["fase"] == "palpites"
         assert [p["id"] for p in estado["jogadores"]] == [1, 2]
-        assert estado["total_em_jogo"] == 10
+        assert estado["total_em_jogo"] == 4
 
         b.emit("sair", namespace=NS)
         estado = _ultimo(a)
@@ -274,16 +274,16 @@ def test_cada_um_ve_a_propria_mao_durante_os_palpites(app):
     a, b = _mesa(app, 2)
     try:
         a.emit("iniciar", namespace=NS)
-        a.emit("esconder", {"quantidade": 3}, namespace=NS)
+        a.emit("esconder", {"quantidade": 2}, namespace=NS)
         b.emit("esconder", {"quantidade": 1}, namespace=NS)
         visto_por_a = _ultimo(a)
         visto_por_b = _ultimo(b)
         assert visto_por_a["fase"] == "palpites"
-        assert visto_por_a["minha_mao"] == 3
+        assert visto_por_a["minha_mao"] == 2
         assert visto_por_b["minha_mao"] == 1
         # Depois de um palpite a mão continua visível para quem espera a vez.
         a.emit("palpite", {"palpite": 2}, namespace=NS)
-        assert _ultimo(a)["minha_mao"] == 3
+        assert _ultimo(a)["minha_mao"] == 2
         assert _ultimo(b)["minha_mao"] == 1
     finally:
         a.disconnect(NS)
