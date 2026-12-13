@@ -51,6 +51,12 @@ def _set_request_id_header(response):
                 "Permissions-Policy",
                 "camera=(self), microphone=(self), display-capture=(self), geolocation=(self)",
             )
+        elif request.path in {"/surpresa/musica.html", "/surpresa/estudio.html"}:
+            # Somente as páginas de prática podem pedir acesso ao instrumento.
+            response.headers.setdefault(
+                "Permissions-Policy",
+                "camera=(), microphone=(self), midi=(self), geolocation=(self)",
+            )
         elif request.path.rstrip("/") == "/vacina-pmo":
             # A tela do vacinador abre a camera dentro da pagina quando o
             # aparelho nao tem camera nativa de arquivo (notebook). Com

@@ -1,0 +1,143 @@
+'use strict';
+class Sound {
+  voices = new Set();
+  active = new Map();
+  muted = false;
+  instrument = 'Piano';
+  listener = new MUSIC.Listener();
+  offset = 0;
+  pedal = false;
+  async ready() {
+    if (!this.ctx) {
+      this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+      this.gain = this.ctx.createGain();
+      const limiter = this.ctx.createDynamicsCompressor();
+      this.gain.connect(limiter).connect(this.ctx.destination);
+      this.volume();
+    }
+    await this.ctx.resume();
+  }
+  volume() {
+    if (this.gain) this.gain.gain.value = this.muted ? 0 : 0.62;
+  }
+  now() {
+    return this.ctx.currentTime;
+  }
+  tone(m, time, length, vol = 0.3, type = this.instrument) {
+    const ctx = this.ctx,
+      voice = ctx.createGain();
+    voice.connect(this.gain);
+    const parts =
+      type === 'Piano'
+        ? [
+            [1, 1],
+            [2, 0.28],
+            [3, 0.1],
+            [4, 0.05],
+          ]
+        : type === 'Sinos'
+          ? [
+              [1, 1],
+              [2.005, 0.45],
+              [4.02, 0.14],
+            ]
+          : type === 'Órgão'
+            ? [
+                [1, 0.8],
+                [2, 0.32],
+                [3, 0.2],
+              ]
+            : [[1, 1]];
+    const oscillators = [];
+    for (const [ratio, amp] of parts) {
+      const o = ctx.createOscillator(),
+        g = ctx.createGain();
+      o.type = type === 'Baixo' ? 'triangle' : 'sine';
+      o.frequency.value = MUSIC.frequency(m) * ratio;
+      g.gain.value = amp;
+      o.connect(g).connect(voice);
+      oscillators.push(o);
+    }
+    const start = Math.max(this.now(), time),
+      end = start + length;
+    const env = voice.gain;
+    env.setValueAtTime(0.0001, start);
+    env.exponentialRampToValueAtTime(vol, start + 0.006);
+    env.exponentialRampToValueAtTime(
+      type === 'Órgão' ? vol * 0.8 : vol * 0.28,
+      start + Math.min(0.35, length * 0.6),
+    );
+    env.exponentialRampToValueAtTime(0.0001, end + 0.09);
+    const stop = () => {
+      const t = this.now();
+      env.cancelScheduledValues(t);
+      env.setTargetAtTime(0.0001, t, 0.012);
+      for (const o of oscillators) o.stop(t + 0.045);
+    };
+    this.voices.add(stop);
+    oscillators[0].onended = () => {
+      this.voices.delete(stop);
+      voice.disconnect();
+    };
+    for (const o of oscillators) {
+      o.start(start);
+      o.stop(end + 0.12);
+    }
+    return stop;
+  }
+  down(m, id) {
+    this.active.get(id)?.();
+    if (this.ctx) this.active.set(id, this.tone(m, this.now(), 3.2));
+  }
+  up(id) {
+    if (!this.pedal) {
+      this.active.get(id)?.();
+      this.active.delete(id);
+    }
+  }
+  silence() {
+    for (const stop of this.voices) stop();
+    this.voices.clear();
+    this.active.clear();
+    this.pedal = false;
+  }
+  async mic(onNote, onSignal, onLost) {
+    await this.ready();
+    if (!navigator.mediaDevices?.getUserMedia)
+      throw Error('Microfone indisponível. Use HTTPS ou teste com as teclas.');
+    this.closeMic();
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+      },
+    });
+    this.stream = stream;
+    const ctx = this.ctx,
+      anal = ctx.createAnalyser();
+    anal.fftSize = 2048;
+    this.source = ctx.createMediaStreamSource(stream);
+    this.source.connect(anal);
+    const data = new Float32Array(anal.fftSize);
+    const track = stream.getAudioTracks()[0];
+    track.onended = track.onmute = () => {
+      if (this.stream === stream) onLost();
+    };
+    this.listener.reset();
+    this.interval = setInterval(() => {
+      anal.getFloatTimeDomainData(data);
+      const now = this.now() - data.length / (2 * ctx.sampleRate);
+      const p = MUSIC.detect(data, ctx.sampleRate);
+      onSignal(p);
+      const attack = this.listener.sample(p, now, this.offset);
+      if (attack) onNote(attack.m, attack.time);
+    }, 16);
+  }
+  closeMic() {
+    clearInterval(this.interval);
+    this.source?.disconnect();
+    for (const track of this.stream?.getTracks() || []) track.stop();
+    this.stream = null;
+  }
+}
