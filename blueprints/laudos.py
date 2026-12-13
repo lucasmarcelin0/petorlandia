@@ -10,15 +10,14 @@ from flask import abort, current_app, flash, jsonify, make_response, redirect, r
 from flask_login import current_user, login_required
 from sqlalchemy.orm import joinedload
 from sqlalchemy.orm.exc import StaleDataError
-from werkzeug.datastructures import FileStorage
 
 from blueprints.pacientes import bp, _portal_registrar_acesso
 from extensions import db
 from helpers import has_veterinarian_profile
-from models import Animal, Clinica, ExameImagem, ExameImagemArquivo, Notification, User, Veterinario
+from models import Animal, Clinica, ExameImagem, Notification, User, Veterinario
 from models.consulta import EntregaLaudo, LaudoFoto, LaudoModelo, LaudoTrabalho, LaudoVersao, ParceriaLaudo
 from services import fluxo_laudos as fluxo
-from services import central_laudos as central, exame_imagem_galeria as galeria, portal_resultados as portal
+from services import central_laudos as central, portal_resultados as portal
 from services.laudo_imagem_docx import gerar_docx_laudo_imagem, MIMETYPE_DOCX, nome_arquivo_docx
 from services.laudo_imagem_pdf import gerar_pdf_laudo_imagem, nome_arquivo, preparar_imagem, MAX_IMAGENS, MAX_BYTES_IMAGEM
 from time_utils import now_in_brazil
@@ -79,53 +78,7 @@ def _modelo(exame):
 
 
 def _finalizar(exame, trabalho, dados, doc, imagens, destino):
-    from app import _integration_store_exame_pdf_upload
-    from services import google_drive
-    if (current_user.id != exame.profissional_id or not doc.profissional_crmv
-            or not current_user.veterinario.pode_assinar):
-        raise ValueError('O responsável deve entrar com seu perfil e informar o CRMV.')
-    if dados['marca'] == 'Personalizada' and not getattr(doc, 'logo_personalizado', None):
-        raise ValueError('Selecione um modelo com logotipo personalizado.')
-    if not dados['descricao'] or not dados['impressao_diagnostica']:
-        raise ValueError('Confira os achados e a impressão diagnóstica antes de finalizar.')
-    if destino is not None:
-        if not exame.clinica_requisitante or destino != exame.clinica_requisitante_id:
-            raise ValueError('Confira a clínica de destino e recarregue o editor.')
-    central.arquivar(exame)
-    pdf = gerar_pdf_laudo_imagem(doc, imagens)
-    nome = nome_arquivo(doc)
-    for campo in (*central.CAMPOS, 'profissional_nome', 'profissional_crmv'):
-        setattr(exame, campo, getattr(doc, campo))
-    if imagens:
-        galeria.salvar(exame, imagens, commit=False)
-    else:
-        ExameImagemArquivo.query.filter_by(exame_imagem_id=exame.id).delete()
-    LaudoFoto.query.filter_by(exame_id=exame.id).delete()
-    anterior = exame.status
-    arquivo = FileStorage(stream=BytesIO(pdf), filename=nome, content_type='application/pdf')
-    _integration_store_exame_pdf_upload(current_user, exame, arquivo, commit=False)
-    if anterior.startswith('liberado'):
-        exame.status = anterior
-    central.arquivar(exame, current_user.id, pdf, trabalho.origem)
-    trabalho.dados = {k: dados[k] for k in ('marca', 'modelo')}
-    trabalho.etapa = 'Finalizado'
-    trabalho.correcao = None
-    if trabalho.pedido:
-        trabalho.pedido = dict(trabalho.pedido, pendencias=[])
-    fluxo.lancar(exame, trabalho)
-    if destino is not None and not exame.liberado_para_clinica:
-        exame.liberado_para_clinica = True
-        exame.data_liberacao_clinica = now_in_brazil()
-        exame.usuario_que_liberou_id = current_user.id
-        exame.status = 'liberado_para_clinica'
-    fluxo.recibo(exame, trabalho)
-    central.gravar()
-    try:
-        google_drive.agendar_envio(current_user, exame, pdf, nome)
-        if exame.liberado_para_clinica:
-            google_drive.agendar_clinica(exame.clinica_requisitante_id)
-    except Exception:
-        current_app.logger.exception('Falha de sincronização do exame %s', exame.id)
+    if not central.finalizar(current_user, exame, trabalho, dados, doc, imagens, destino):
         flash('Laudo salvo. Verifique a sincronização com o Drive.', 'warning')
     if destino is not None:
         seguinte = fluxo.proximo(current_user.id, exame.id)

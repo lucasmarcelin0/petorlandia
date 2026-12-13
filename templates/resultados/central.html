@@ -46,6 +46,7 @@
     <a class="btn btn-link" href="{{ url_for('central_laudos',visao='clinica' if equipe else 'profissional', clinica=cid) }}">Todos os meses</a>
   </form>
   </details>
+  {% if not equipe %}{% include 'resultados/_conectar_mcp.html' %}{% endif %}
   {% include 'resultados/_parcerias.html' %}
   {% if equipe %}
   <details class="resultados-card mb-3" id="solicitacao" {{ 'open' if request.args.get('animal') }}>
@@ -162,4 +163,4 @@
   {% else %}<p class="text-muted">Nenhum exame neste período.</p>{% endfor %}
 </div>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static',filename='js/central_laudos.js') }}" defer></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static',filename='js/central_laudos.js',v='20261213') }}" defer></script>{% endblock %}

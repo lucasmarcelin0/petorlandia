@@ -261,7 +261,7 @@ CORS(app, resources={
         "allow_headers": ["Content-Type", "Authorization"],
     },
     # MCP server endpoint — Claude and ChatGPT connect here after OAuth
-    r"/mcp(?:/v2)?": {
+    r"/mcp(?:/v2|/laudos)?": {
         "origins": app.config.get("CORS_ALLOWED_ORIGINS", ()),
         "methods": ["GET", "POST", "OPTIONS"],
         "allow_headers": ["Content-Type", "Authorization", "Mcp-Session-Id", "MCP-Protocol-Version"],
@@ -7015,7 +7015,8 @@ def integration_bearer_required(*required_scopes: str):
                 )
 
             token = OAuthAccessToken.query.filter_by(access_token=access_token).first()
-            if not token or not token.is_active:
+            if (not token or not token.is_active
+                    or token.resource == f'{_oauth_issuer()}/mcp/laudos'):
                 return _integration_error(
                     'invalid_access_token',
                     'Access token is invalid or expired.',
