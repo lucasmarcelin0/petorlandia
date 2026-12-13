@@ -2,9 +2,10 @@
 
 Regras pedidas:
 
-- quantos jogadores quiserem na mesma sala; cada um começa com 5 palitos;
-- a cada rodada, cada jogador esconde de 0 até 5 palitos na mão (nunca mais
-  do que ainda tem: com 2 palitos, esconde 0, 1 ou 2) e depois dá um palpite
+- quantos jogadores quiserem na mesma sala; cada um começa com 2 palitos
+  (com 5 as partidas ficavam longas demais e quase nunca terminavam);
+- a cada rodada, cada jogador esconde de 0 até 2 palitos na mão (nunca mais
+  do que ainda tem: com 1 palito, esconde 0 ou 1) e depois dá um palpite
   para a soma de todas as mãos;
 - os palpites saem em vez, um de cada vez, e não podem se repetir (regra
   clássica: sem isso todo mundo copiaria o palpite do anterior);
@@ -33,8 +34,8 @@ from flask import request
 from flask_socketio import emit, join_room, leave_room
 
 PALITINHO_NAMESPACE = "/palitinho"
-PALITOS_INICIAIS = 5
-MAXIMO_NA_MAO = 5
+PALITOS_INICIAIS = 2
+MAXIMO_NA_MAO = 2
 TAMANHO_MAXIMO_NOME = 24
 # Salas sem ninguém conectado são descartadas depois deste tempo.
 SALA_ABANDONADA_SEGUNDOS = 2 * 60 * 60
