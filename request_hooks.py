@@ -97,7 +97,8 @@ def _set_request_id_header(response):
             # consentimento do Google: sem accounts.google.com o botão parava.
             "form-action 'self' https://chatgpt.com https://chat.openai.com "
             "https://claude.ai https://claude.com https://accounts.google.com "
-            "https://www.mercadopago.com.br",
+            "https://www.mercadopago.com.br"
+            + (" " + g.laudos_callback_origin if getattr(g, "laudos_callback_origin", None) else ""),
         )
         if request.is_secure or request.headers.get("X-Forwarded-Proto", "").split(",")[0].strip() == "https":
             response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")

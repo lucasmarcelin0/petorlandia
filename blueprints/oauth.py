@@ -3,6 +3,7 @@
 Migrado do app.py monolítico. A lógica do provider (scopes, PKCE, JWKS,
 tokens) vive em services/oauth_provider.py; o servidor MCP em blueprints/mcp.py.
 """
+import re
 import secrets
 from datetime import timedelta
 from urllib.parse import urlencode, urlparse
@@ -11,6 +12,7 @@ from authlib.jose import JsonWebKey, jwt
 from flask import (
     Blueprint,
     current_app,
+    g,
     jsonify,
     redirect,
     render_template,
@@ -71,7 +73,7 @@ def _oauth_normalize_mcp_resource(resource: str) -> str:
     if value == issuer:
         # Conector cadastrado com a URL raiz: POST / é atendido como /mcp.
         return f'{issuer}/mcp'
-    allowed_resources = {f'{issuer}/mcp', f'{issuer}/mcp/v2'}
+    allowed_resources = {f'{issuer}/mcp', f'{issuer}/mcp/v2', f'{issuer}/mcp/laudos'}
     if value not in allowed_resources:
         raise ValueError('The requested resource is not a PetOrlandia MCP endpoint.')
     return value
@@ -88,6 +90,15 @@ def _oauth_redirect_is_claude_mcp(redirect_uri: str) -> bool:
     )
 
 
+def _oauth_redirect_is_chatgpt_mcp(redirect_uri):
+    # Somente callbacks HTTPS do ChatGPT já validados no cadastro do cliente.
+    parsed = urlparse(redirect_uri)
+    return (parsed.scheme == 'https' and parsed.netloc in {'chatgpt.com', 'chat.openai.com'}
+            and not (parsed.query or parsed.fragment or parsed.params)
+            and (parsed.path == '/connector_platform_oauth_redirect'
+                 or parsed.path.startswith('/connector/oauth/')))
+
+
 def get_blueprint():
     return bp
 
@@ -96,6 +107,11 @@ def get_blueprint():
 from blueprints.mcp import mcp_protected_resource_metadata, mcp_server  # noqa: E402
 
 bp.add_url_rule("/mcp", view_func=mcp_server, methods=["GET", "POST", "OPTIONS"])
+bp.add_url_rule("/mcp/laudos", view_func=mcp_server, methods=["GET", "POST", "OPTIONS"],
+                endpoint="mcp_server_laudos")
+bp.add_url_rule("/.well-known/oauth-protected-resource/mcp/laudos",
+                view_func=mcp_protected_resource_metadata, methods=["GET"],
+                endpoint="mcp_metadata_laudos")
 # Versioned endpoint for clients that need a clean capability discovery cycle.
 bp.add_url_rule("/mcp/v2", view_func=mcp_server, methods=["GET", "POST", "OPTIONS"], endpoint="mcp_server_v2")
 
@@ -168,7 +184,13 @@ def oauth_authorize():
     if requires_pkce and (not code_challenge or code_challenge_method != 'S256'):
         return _oauth_error_response('invalid_request', 'PKCE with code_challenge_method=S256 is required.')
 
-    if _oauth_client_looks_like_openai_mcp(client, redirect_uri=redirect_uri, resource=resource):
+    laudos = resource.rstrip('/') == f'{_oauth_issuer()}/mcp/laudos'
+    if laudos:
+        if not scope_raw:
+            scope_raw = 'exams:read exams:write'
+        if not set(scope_raw.split()) <= {'exams:read', 'exams:write', 'openid', 'profile', 'email'}:
+            return _oauth_error_response('invalid_scope', 'Use only the scopes advertised by /mcp/laudos.')
+    elif _oauth_client_looks_like_openai_mcp(client, redirect_uri=redirect_uri, resource=resource):
         if _oauth_ensure_mcp_client_scopes(client):
             db.session.commit()
             _oauth_log_event('oauth_mcp_client_scopes_upgraded', client_id=client_id)
@@ -180,7 +202,7 @@ def oauth_authorize():
         resource = _oauth_normalize_mcp_resource(resource)
     except ValueError as exc:
         return _oauth_error_response('invalid_target', str(exc))
-    if not resource and _oauth_redirect_is_claude_mcp(redirect_uri):
+    if not resource and (_oauth_redirect_is_claude_mcp(redirect_uri) or _oauth_redirect_is_chatgpt_mcp(redirect_uri)):
         # O Claude nem sempre envia "resource"; sem ele o token não abriria o /mcp.
         resource = f'{_oauth_issuer().rstrip("/")}/mcp'
 
@@ -215,7 +237,9 @@ def oauth_authorize():
         ), 403
 
     if request.method == 'POST':
-        if request.form.get('consent_action') != 'approve':
+        somente_leitura = (laudos and request.form.get('consent_action') == 'read'
+                            and 'exams:read' in requested_scopes)
+        if not somente_leitura and request.form.get('consent_action') != 'approve':
             query = urlencode({'error': 'access_denied', 'state': state})
             return redirect(f'{redirect_uri}?{query}')
 
@@ -223,6 +247,8 @@ def oauth_authorize():
         if set(requested_scopes) != consented_scopes:
             return _oauth_error_response('invalid_scope', 'Explicit consent is required for each requested scope.')
 
+        if somente_leitura:
+            scope = 'exams:read'
         auth_code = OAuthAuthorizationCode(
             code=secrets.token_urlsafe(48),
             client_id=client_id,
@@ -243,6 +269,11 @@ def oauth_authorize():
         query = urlencode({'code': auth_code.code, 'state': state})
         return redirect(f'{redirect_uri}?{query}')
 
+    if laudos:
+        # Restrito à origem HTTPS de retorno validada para esta tela de consentimento.
+        host = urlparse(redirect_uri).netloc
+        if re.fullmatch(r'[A-Za-z0-9.-]+(?::[0-9]{1,5})?', host):
+            g.laudos_callback_origin = 'https://' + host
     return render_template(
         'auth/oauth_consent.html',
         client=client,
@@ -250,6 +281,7 @@ def oauth_authorize():
         scope=scope,
         requested_scopes=requested_scopes,
         scope_groups=_oauth_grouped_scope_details(requested_scopes),
+        laudos=laudos,
         state=state,
         redirect_uri=redirect_uri,
         response_type=response_type,
@@ -321,6 +353,13 @@ def oauth_token():
             'email': user.email if user else '',
             'name': user.name if user else '',
         }
+        laudos = resource == f'{_oauth_issuer()}/mcp/laudos'
+        granted = set(auth_code.scope.split())
+        if laudos:
+            if 'email' not in granted:
+                claims.pop('email')
+            if 'profile' not in granted:
+                claims.pop('name')
         if auth_code.nonce:
             claims['nonce'] = auth_code.nonce
 
@@ -362,14 +401,16 @@ def oauth_token():
         db.session.commit()
         _oauth_log_event('oauth_token_issued', client_id=client_id, user_id=auth_code.user_id, grant_type='authorization_code')
 
-        return jsonify({
+        response_payload = {
             'access_token': access_token,
             'token_type': 'Bearer',
             'expires_in': expires_in,
             'scope': auth_code.scope,
-            'id_token': id_token,
             'refresh_token': refresh_token.refresh_token,
-        })
+        }
+        if not laudos or 'openid' in granted:
+            response_payload['id_token'] = id_token
+        return jsonify(response_payload)
 
     if grant_type == 'refresh_token':
         client_id, client_secret = _oauth_extract_client_credentials()
@@ -467,7 +508,10 @@ def oauth_dynamic_client_registration():
         and _oauth_scope_needs_mcp_recovery(requested_scope)
     ):
         requested_scope = _oauth_default_mcp_scope()
-    scope = _oauth_normalize_scope(requested_scope) if requested_scope else _oauth_order_scopes(_oauth_allowed_scopes())
+    try:
+        scope = _oauth_normalize_scope(requested_scope) if requested_scope else _oauth_order_scopes(_oauth_allowed_scopes())
+    except ValueError as exc:
+        return _oauth_error_response('invalid_scope', str(exc))
     if not scope:
         return _oauth_error_response('invalid_scope', 'No valid scope was requested.')
 
@@ -552,6 +596,16 @@ def oauth_userinfo():
     if not user:
         return _oauth_error_response('invalid_token', 'Token subject no longer exists.', 401)
 
+    if token.resource == f'{_oauth_issuer()}/mcp/laudos':
+        scopes = set(token.scope.split())
+        if 'openid' not in scopes:
+            return _oauth_error_response('insufficient_scope', 'OpenID scope required.', 403)
+        info = {'sub': str(user.id)}
+        if 'email' in scopes:
+            info['email'] = user.email
+        if 'profile' in scopes:
+            info['name'] = user.name
+        return jsonify(info)
     return jsonify({'sub': str(user.id), 'email': user.email, 'name': user.name})
 
 

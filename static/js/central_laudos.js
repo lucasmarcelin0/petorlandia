@@ -1,6 +1,17 @@
 (() => {
   'use strict';
   const raiz = document.querySelector('#central-laudos');
+  raiz.querySelectorAll('[data-copiar]').forEach(btn => btn.addEventListener('click', async () => {
+    const campo = document.getElementById(btn.dataset.copiar);
+    const aviso = document.getElementById('status-copia');
+    try {
+      await navigator.clipboard.writeText(campo.value);
+      aviso.textContent = btn.dataset.copiar === 'url-laudos' ? 'Endereço copiado.' : 'Mensagem de teste copiada.';
+    } catch {
+      campo.select();
+      aviso.textContent = 'Copie o texto selecionado.';
+    }
+  }));
   const botoes = raiz.querySelectorAll('[data-filtro]');
   botoes.forEach(btn => btn.addEventListener('click', () => {
     let qtd = 0;

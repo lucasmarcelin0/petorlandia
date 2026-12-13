@@ -1,0 +1,21 @@
+<details id="conectar-laudos" style="scroll-margin-top:6rem" class="resultados-card mb-3" {% if request.args.get('conectar') == '1' %}open{% endif %}>
+  <summary class="fw-semibold">Conectar assistente de IA para laudos</summary>
+  <p class="mt-3">Use sua conta veterinária em um aplicativo com suporte a MCP remoto e OAuth. Esta conexão acessa apenas seus protocolos de laudos.</p>
+  <label for="url-laudos" class="form-label fw-semibold">Endereço do servidor MCP</label>
+  <div class="input-group mb-3">
+    <textarea id="url-laudos" rows="2" class="form-control" readonly>{{ config.OAUTH_ISSUER.rstrip('/') }}/mcp/laudos</textarea>
+    <button type="button" class="btn btn-outline-primary" data-copiar="url-laudos">Copiar endereço</button>
+  </div>
+  <ul>
+    <li><strong>ChatGPT</strong> · Adicione um servidor MCP em Aplicativos ou Plugins. Sua conta precisa permitir conectores personalizados com gravação.</li>
+    <li><strong>Claude</strong> · Em Personalizar → Conectores, adicione um conector personalizado e cole o endereço.</li>
+    <li><strong>Muse da Meta</strong> · A disponibilidade depende do conector no Muse. Se não houver opção de conexão, use a importação de texto no editor.</li>
+  </ul>
+  <p>Escolha OAuth e autorize a consulta e a gravação. O modo somente leitura permite conferir os exames. Para testar sem dados clínicos, envie esta mensagem em uma nova conversa.</p>
+  <div class="input-group">
+    <textarea rows="4" class="form-control" id="teste-laudos" readonly>Use verificar_conexao_laudos do PetOrlândia e informe se posso consultar, salvar e publicar. Não abra nenhum exame.</textarea>
+    <button type="button" class="btn btn-outline-primary" data-copiar="teste-laudos">Copiar teste</button>
+  </div>
+  <p id="status-copia" class="small mt-1 text-success" role="status"></p>
+  <p class="small mb-0">Se as ferramentas não aparecerem, atualize a conexão no aplicativo. Em cada exame, abra Editar → Redigir com IA via MCP. Crie o protocolo em Novo laudo e acessos se ele ainda não existir.</p>
+</details>

@@ -79,8 +79,18 @@
           <div id="fotos"></div>
         </details>
         <details><summary>Redigir com IA via MCP</summary>
-          <button class="btn btn-outline-secondary my-2" id="copiar-mcp" data-protocolo="{{ exame.id }}">Copiar instrução para o assistente</button>
-          <p>Com o conector PetOrlândia autorizado, peça ao assistente para consultar o rascunho #{{ exame.id }} e usar salvar_rascunho_laudo com os achados ditados. Recarregue após a gravação. Confira medidas, lateralidade e conclusão.</p>
+          <a class="d-block mt-2" href="{{ url_for('central_laudos',visao='profissional',conectar=1,_anchor='conectar-laudos') }}" target="_blank" rel="noopener">Configurar e testar a conexão</a>
+          <button type="button" class="btn btn-outline-secondary my-2" id="copiar-mcp" data-protocolo="{{ exame.id }}">Copiar instrução para o assistente</button>
+          <p>Salve aqui antes de continuar no chat. Após a gravação pelo assistente, reabra o editor pelo link recebido. Confira paciente, medidas, imagens e conclusão. Entregar à clínica exige uma aprovação separada.</p>
+          <details>
+            <summary>Importar texto de um aplicativo sem MCP</summary>
+            <p class="small mt-2">Copie a instrução e cole no chat que contém seu laudo. Cole a resposta abaixo. Confira o texto antes de aprovar no editor.</p>
+            <button type="button" class="btn btn-sm btn-outline-secondary" id="copiar-formato">Copiar formato para o chat</button>
+            <label for="resposta-ia">Resposta em JSON</label>
+            <textarea class="form-control" id="resposta-ia" maxlength="60000" rows="4" autocomplete="off"></textarea>
+            <button type="button" class="btn btn-primary mt-2" id="importar-ia">Usar no rascunho privado</button>
+            <p class="small mt-1" id="resultado-importacao" role="status"></p>
+          </details>
         </details>
       </div>
     </div>
@@ -136,5 +146,5 @@
   </fieldset>
 </div>
 <script type="application/json" id="laudo-inicial">{{ dict(dados=dados,modelos=modelos,revisao=trabalho.revisao)|tojson }}</script>
-<script src="{{ url_for('static', filename='js/editor_laudo.js', v='20261212c') }}" defer></script>
+<script src="{{ url_for('static', filename='js/editor_laudo.js', v='20261213') }}" defer></script>
 {% endblock %}

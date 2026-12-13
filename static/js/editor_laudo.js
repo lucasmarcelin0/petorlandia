@@ -92,13 +92,43 @@
   for (const aba of ['ver','editar']) el(aba).onclick=()=>{raiz.dataset.aba=aba;};
   el('conferido').onchange=()=>permitirFinalizar(el('conferido').checked && !conflito && !carregando);
   if (el('entregar')) el('entregar').onclick=()=>executar('finalizar', Number(el('entregar').dataset.clinica));
-  el('copiar-mcp').onclick=async e=>{
-    const id = e.currentTarget.dataset.protocolo;
-    const instrucao = 'Consulte o protocolo '+id+' com consultar_rascunho_laudo. Use o modelo sugerido para organizar meu ditado. Não converta a suspeita em achado. Aponte lacunas, medidas e lateralidade duvidosas em pendencias. Após minha confirmação, use salvar_rascunho_laudo e retorne o link para revisão. Não publique.';
+  const protocolo = Number(el('copiar-mcp').dataset.protocolo);
+  async function copiarInstrucao(texto) {
     try {
-      await navigator.clipboard.writeText(instrucao);
-      estado('Instrução copiada. Cole no assistente conectado.');
-    } catch { window.prompt('Copie a instrução', instrucao); }
+      await navigator.clipboard.writeText(texto);
+      estado('Instrução copiada. Cole no assistente.');
+    } catch { window.prompt('Copie a instrução', texto); }
+  }
+  el('copiar-mcp').onclick=()=>{
+    if (carregando || conflito || salvo !== alteracoes) {
+      estado('Aguarde o salvamento antes de continuar no chat.', true);
+      return;
+    }
+    copiarInstrucao('Consulte o protocolo '+protocolo+' com consultar_rascunho_laudo do PetOrlândia. Confira comigo paciente e clínica. Use o modelo sugerido para organizar meu ditado. Não converta suspeitas em achados. Aponte lacunas e inconsistências em pendencias. Após minha confirmação, use salvar_rascunho_laudo e retorne revisão e link do editor. Não publique sem uma nova aprovação explícita da revisão e do destino.');
+  };
+  el('copiar-formato').onclick=()=>copiarInstrucao(
+    'Organize apenas os achados e a conclusão que confirmei. Não invente informações. Retorne apenas JSON neste formato, sem Markdown. '+JSON.stringify({exame_id:protocolo,descricao:'',impressao_diagnostica:''})
+  );
+  el('importar-ia').onclick=()=>{
+    const aviso=el('resultado-importacao');
+    let r;
+    try { r=JSON.parse(el('resposta-ia').value); } catch { r=null; }
+    const camposTexto=['descricao','impressao_diagnostica'];
+    if (!r || r.exame_id !== protocolo || Object.keys(r).length !== 3 ||
+        camposTexto.some(k=>typeof r[k]!=='string' || r[k].length > el(k).maxLength) || !r.descricao.trim()) {
+      aviso.textContent='Confira o formato, o protocolo #'+protocolo+' e os achados. O rascunho foi preservado.';
+      return;
+    }
+    if (carregando || conflito || salvo !== alteracoes) {
+      aviso.textContent='Aguarde a gravação ou resolva o conflito antes de importar.';
+      return;
+    }
+    if (camposTexto.some(k=>el(k).value.trim()) && !confirm('Substituir os achados e a conclusão do rascunho #'+protocolo+' pelo texto importado?')) return;
+    camposTexto.forEach(k=>{el(k).value=r[k];});
+    el('resposta-ia').value='';
+    alterar();
+    aviso.textContent='Texto inserido para revisão. Confira o salvamento antes de sair.';
+    el('descricao').focus();
   };
   window.addEventListener('beforeunload', e => {
     if (salvo !== alteracoes || carregando) { e.preventDefault(); e.returnValue=''; }

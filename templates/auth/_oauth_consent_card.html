@@ -86,6 +86,11 @@
           <button class="btn btn-primary btn-lg rounded-pill" type="submit" name="consent_action" value="approve">
             <i class="fas fa-shield-halved me-1"></i> Autorizar acesso
           </button>
+          {% if laudos and 'exams:read' in requested_scopes and 'exams:write' in requested_scopes %}
+          <button class="btn btn-outline-primary rounded-pill" type="submit" name="consent_action" value="read">
+            Autorizar somente leitura de laudos
+          </button>
+          {% endif %}
           <button class="btn btn-light rounded-pill" type="submit" name="consent_action" value="deny">
             Agora não
           </button>
