@@ -33,6 +33,7 @@ def test_flow(page):
     ev, click = page.evaluate, page.click
     page.goto(URL + 'musica.html')
     assert ev('events.length') == 6
+    assert ev('dailyKey(new Date(2026, 0, 1, 23, 59))') == '2026-01-01'
     for w, h in [(320, 600), (390, 844), (768, 1024), (844, 390), (1280, 800)]:
         page.set_viewport_size({'width': w, 'height': h})
         assert ev('document.documentElement.scrollWidth<=innerWidth')

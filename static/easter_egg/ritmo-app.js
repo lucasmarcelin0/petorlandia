@@ -57,11 +57,16 @@ const pick = (key, title, description = '', active = false) =>
   '<small>' +
   esc(description) +
   '</small></button>';
-const dailyKey = () => new Date().toLocaleDateString('sv-SE');
+// Mantém a chave local AAAA-MM-DD das missões, inclusive perto da meia-noite.
+function dailyKey(date = new Date()) {
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${date.getFullYear()}-${month}-${day}`;
+}
 const startOfWeek = () => {
   const d = new Date();
   d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
-  return d.toLocaleDateString('sv-SE');
+  return dailyKey(d);
 };
 function refreshUser() {
   const u = person();
