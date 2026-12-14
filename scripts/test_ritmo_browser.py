@@ -150,6 +150,22 @@ def test_flow(page):
       zero=sound.now()-spb;device.onmidimessage({data:[144,59,120]});device.onmidimessage({data:[128,59,0]});
       return round.hits===1&&round.notes[1].status==='wrong'&&held.size===0;
     }""")
+    click('#stop')
+    # A segunda nota sob o pedal deve terminar só quando o pedal subir.
+    ev("chooseSong(CHORDS, true); synthMIDI=true")
+    click('#start')
+    assert ev("""() => {
+      const send=data=>device.onmidimessage({data});
+      zero=sound.now();send([176,64,127]);
+      for (const m of [60,64,67]) {send([144,m,100]);send([128,m,0]);}
+      if (round.notes[0].held!=null || pendingPedal.size!==3 || held.size!==0) return false;
+      zero=sound.now()-2*spb;send([144,60,100]);
+      send([176,64,0]);
+      return round.notes.slice(0,3).every(n=>n.held>1.8) && pendingPedal.size===0 &&
+          sound.active.size===1 && round.notes[3].held==null;
+    }""")
+    click('#stop')
+    ev("synthMIDI=false;chooseSong(ODE,false)")
     ev("device.state='disconnected';midiAccess.onstatechange()")
     assert ev("phase==='idle' && source==='Teclas'")
     ev("""() => {
@@ -166,7 +182,12 @@ def test_flow(page):
     assert ev('round.extra===0 && round.hits===1')
     ev("sound.stream.getAudioTracks()[0].onmute();osc.stop()")
     assert ev("phase==='idle' && !sound.stream && source==='Teclas'")
-    print('MIDI, oitavas, microfone via Web Audio e interrupção: OK')
+    page.keyboard.down('d')
+    page.wait_for_timeout(3550)
+    assert ev('sound.active.size===1 && sound.voices.size===1')
+    page.keyboard.up('d')
+    page.wait_for_function('sound.active.size===0 && sound.voices.size===0')
+    print('MIDI, pedal, som sustentado, oitavas, microfone via Web Audio e interrupção: OK')
     if len(sys.argv)==2:
         page.goto(URL+'portatil.html')
         click('#song')

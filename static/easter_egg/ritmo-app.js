@@ -148,7 +148,7 @@ let practiceReturn = null,
   review = null,
   duoSwap = false;
 const held = new Map(),
-  pendingPedal = new Set();
+  pendingPedal = new Map();
 const keys = new Map(),
   bindings = new Map(),
   geometry = new Map();
@@ -818,10 +818,9 @@ function input(m, id, stamp) {
   if (source !== 'MIDI' && id.startsWith('m')) return;
   if (!sound.ctx || sound.ctx.state === 'suspended')
     sound.ready().catch(() => tell('Áudio indisponível.'));
-  if (source === 'Teclas' || (source === 'MIDI' && synthMIDI)) {
-    pendingPedal.delete(id);
-    sound.down(m, id);
-  }
+  // Reatacar a mesma tecla encerra a nota anterior, mesmo com o pedal abaixado.
+  if (pendingPedal.has(id)) endNote(id, pendingPedal.get(id));
+  if (source === 'Teclas' || (source === 'MIDI' && synthMIDI)) sound.down(m, id);
   // Converter o instante DOM da tecla para o relógio musical.
   const elapsed = stamp ? MUSIC.clamp((performance.now() - stamp) / 1000, 0, 0.15) : 0;
   const n = phase === 'play' ? grade(m, currentTime() - elapsed - latency) : null;
@@ -829,12 +828,20 @@ function input(m, id, stamp) {
   keys.get(m)?.classList.add('pressed');
   if (canEdit()) msg(MUSIC.name(m) + ' · toque livre');
 }
+function endNote(id, entry) {
+  pendingPedal.delete(id);
+  if (phase === 'play' && entry.n) round.release(entry.n, currentTime() - latency);
+  sound.up(id);
+}
+function liftPedal() {
+  sound.pedal = false;
+  for (const [id, entry] of pendingPedal) endNote(id, entry);
+}
 function release(id) {
   const entry = held.get(id);
   if (!entry) return;
-  if (phase === 'play' && entry.n) round.release(entry.n, currentTime() - latency);
-  if (sound.pedal) pendingPedal.add(id);
-  else sound.up(id);
+  if (sound.pedal) pendingPedal.set(id, entry);
+  else endNote(id, entry);
   held.delete(id);
   keys.get(entry.m)?.classList.remove('pressed');
 }
@@ -846,11 +853,8 @@ function midiEvent(e) {
   if (status === 144 && v) input(m, id, e.timeStamp);
   else if (status === 144 || status === 128) release(id);
   else if (status === 176 && m === 64) {
-    sound.pedal = v >= 64;
-    if (!sound.pedal) {
-      for (const key of pendingPedal) if (!held.has(key)) sound.up(key);
-      pendingPedal.clear();
-    }
+    if (v >= 64) sound.pedal = true;
+    else liftPedal();
   }
 }
 function disconnect() {
@@ -862,6 +866,7 @@ function disconnect() {
   sound.closeMic();
   sound.silence();
   held.clear();
+  pendingPedal.clear();
   latest = null;
   lastMicTest = 0;
   source = 'Teclas';
@@ -1889,6 +1894,7 @@ window.addEventListener('keydown', (e) => {
 });
 window.addEventListener('keyup', (e) => release('k' + (e.code || e.key)));
 window.addEventListener('blur', () => {
+  liftPedal();
   for (const id of held.keys()) release(id);
 });
 document.addEventListener('visibilitychange', () => {

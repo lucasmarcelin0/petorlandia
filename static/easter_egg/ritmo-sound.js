@@ -67,7 +67,9 @@ class Sound {
       type === 'Órgão' ? vol * 0.8 : vol * 0.28,
       start + Math.min(0.35, length * 0.6),
     );
-    env.exponentialRampToValueAtTime(0.0001, end + 0.09);
+    // Só a reprodução programada tem duração conhecida. No toque ao vivo,
+    // a soltura da tecla ou do pedal dispara o final do envelope.
+    if (Number.isFinite(end)) env.exponentialRampToValueAtTime(0.0001, end + 0.09);
     const stop = () => {
       const t = this.now();
       env.cancelScheduledValues(t);
@@ -81,19 +83,17 @@ class Sound {
     };
     for (const o of oscillators) {
       o.start(start);
-      o.stop(end + 0.12);
+      if (Number.isFinite(end)) o.stop(end + 0.12);
     }
     return stop;
   }
   down(m, id) {
     this.active.get(id)?.();
-    if (this.ctx) this.active.set(id, this.tone(m, this.now(), 3.2));
+    if (this.ctx) this.active.set(id, this.tone(m, this.now(), Infinity));
   }
   up(id) {
-    if (!this.pedal) {
-      this.active.get(id)?.();
-      this.active.delete(id);
-    }
+    this.active.get(id)?.();
+    this.active.delete(id);
   }
   silence() {
     for (const stop of this.voices) stop();
