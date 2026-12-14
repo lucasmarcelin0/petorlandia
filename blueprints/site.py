@@ -171,6 +171,9 @@ def secret_game_static(filename: str):
         "palitinho.html", "palitinho.js",
         # Ilha dos Reinos: cliente e servidor também andam juntos.
         "ilha.html", "ilha.js",
+        # O palco, o avaliador e as duas páginas usam o mesmo formato de notas.
+        "musica.html", "estudio.html", "ritmo.css", "ritmo-core.js",
+        "ritmo-songs.js", "ritmo-sound.js", "ritmo-view.js", "ritmo-app.js",
     }:
         # A chamada muda rapidamente e uma versao antiga pode remover TURN,
         # chat ou permissoes. Nunca deixe o navegador reutilizar estes dois

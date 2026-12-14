@@ -1,0 +1,215 @@
+"""Fluxos reais de interface e rodadas com tempo controlado, sem rede nem banco.
+
+Execute com Playwright para Python e Chromium instalado. As entradas de hardware
+são simuladas. O caminho opcional testa também o HTML portátil.
+"""
+import io
+import os
+from pathlib import Path
+import shutil
+import sys
+import zipfile
+
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1] / 'static' / 'easter_egg'
+URL = 'https://ritmo.test/surpresa/'
+
+
+def serve(route):
+    path = route.request.url.split('?')[0].split('/surpresa/')[-1]
+    if path == 'partituras-list':
+        route.fulfill(json=[{'file': f.name, 'label': f.stem} for f in
+                            sorted((ROOT / 'partituras').glob('*.musicxml'))])
+    elif path == 'portatil.html' and len(sys.argv) == 2:
+        route.fulfill(path=Path(sys.argv[1]))
+    elif (ROOT / path).is_file() and ROOT in (ROOT / path).resolve().parents:
+        route.fulfill(path=ROOT / path)
+    else:
+        route.abort()
+
+
+def test_flow(page):
+    ev, click = page.evaluate, page.click
+    page.goto(URL + 'musica.html')
+    assert ev('events.length') == 6
+    assert ev('dailyKey(new Date(2026, 0, 1, 23, 59))') == '2026-01-01'
+    for w, h in [(320, 600), (390, 844), (768, 1024), (844, 390), (1280, 800)]:
+        page.set_viewport_size({'width': w, 'height': h})
+        assert ev('document.documentElement.scrollWidth<=innerWidth')
+        if h < 500:
+            ev('document.querySelector(".stage").scrollIntoView()')
+        assert ev('$("keys").getBoundingClientRect().bottom<innerHeight')
+    click('#song')
+    click('[data-pick="ode"]')
+    click('#listen')
+    page.wait_for_function('sound.now()>0 && phase==="listen"')
+    ev('zero=sound.now()-1.1*spb')
+    click('#start')
+    assert ev('phase==="paused" && position>spb')
+    click('#start')
+    assert ev('phase==="listen"&&currentTime()>spb')
+    click('#stop')
+    click('#start')
+    ev('zero=sound.now()')
+    page.keyboard.down('d')
+    assert ev('round.hits===1')
+    ev('zero=sound.now()-spb')
+    page.keyboard.down('d')
+    page.keyboard.up('d')
+    assert ev('round.hits===1')
+    ev('zero=sound.now()-beats*spb-.3; frame()')
+    assert ev('person().history[0].miss===7')
+    click('[data-pick="repair"]')
+    assert ev('hi-lo===1 && bpm()===64')
+    click('#stop')
+    print('Layout, audição, pausa, teclado, omissões e treino dirigido: OK')
+
+    ev('chooseSong(ODE,false)')
+    perfect = """async () => {
+      await begin();
+      if (phase==='demo'){zero=sound.now()-beats*spb-.5;frame()}
+      for (const n of round.notes) grade(n.m,n.time);
+      const r=round.result();finish();return r;
+    }"""
+    for i in range(2):
+        assert ev(perfect)['passed']
+        if i == 0:
+            click('#close')
+    click('[data-pick="fade"]')
+    assert ev('level===2')
+    click('#stop')
+    for mode in range(7):
+        click('#games')
+        click(f'[data-pick="{mode}"]')
+        assert ev('game') == mode
+        assert ev(perfect)['passed']
+        click('#close')
+    assert ev('person().stars>=15')
+    click('#settings')
+    page.select_option('#instrument', 'Órgão')
+    page.select_option('#scene', 'Festival')
+    click('[data-pick="save"]')
+    page.reload()
+    assert ev('sound.instrument==="Órgão" && person().scene==="Festival"')
+    ev('Object.values(person().practice).find(s=>s.learned).learned-=86401000')
+    click('#daily')
+    click('[data-pick="0"]')
+    assert ev('level===5 && phase==="play"')
+    ev('finish()')
+    assert ev('Object.values(person().practice).some(s=>s.reviews?.length===1)')
+    click('#close')
+    click('#profile')
+    page.fill('#nick', 'Música')
+    click('[data-pick="new"]')
+    assert ev('person().stars===0 && person().nick==="Música"')
+    click('#teacher')
+    click('[data-pick="set"]')
+    with page.expect_download() as data:
+        click('[data-pick="csv"]')
+    assert 'Visitante' in data.value.path().read_text()
+    click('#close')
+    print('Progressão, sete jogos, perfis, revisões e professor: OK')
+
+    page.goto(URL + 'estudio.html')
+    assert ev('studio && hi===16')
+    click('#song')
+    click('[data-pick="file:sadness_and_sorrow.musicxml"]')
+    page.wait_for_function('song.parts.length===2')
+    assert ev('events[0].m===80 && events[1].m===81 && events[1].b===2')
+    page.select_option('#track', 'all')
+    assert ev('events.filter(n=>n.b===0).length===4')
+    page.select_option('#track', '1')
+    assert ev('events[0].m===57')
+    page.click('#paper button[data-bar="1"]')
+    assert ev('lo===1&&hi===2')
+    mxl = io.BytesIO()
+    with zipfile.ZipFile(mxl,'w',zipfile.ZIP_DEFLATED) as z:
+        z.writestr('META-INF/container.xml','<container><rootfile full-path="ode.xml"/></container>')
+        z.write(ROOT/'partituras'/'ode_a_alegria.musicxml','ode.xml')
+    page.set_input_files('#file', {'name':'minha.mxl','mimeType':'application/zip','buffer':mxl.getvalue()})
+    page.wait_for_function('song.title==="minha"')
+    assert ev('events.length===62 && events[12].d===1.5 && events[13].b===13.5')
+    ev('render(1)')
+    assert ev('Math.abs(+document.getElementById("cursor").getAttribute("x")-173.75)<.1')
+    click('#loop')
+    click('#listen')
+    ev('zero=sound.now()-beats*spb-.3;frame()')
+    assert ev('phase==="listen" && currentTime()<.3')
+    click('#stop')
+    print('MusicXML, vozes, MXL, cursor, duração e loop: OK')
+
+    ev("""() => {
+      window.device={state:'connected',name:'Teste'};
+      Object.defineProperty(navigator,'requestMIDIAccess',{value:async()=>({inputs:new Map([['a',device]])})});
+    }""")
+    click('#inputs')
+    click('[data-pick="MIDI"]')
+    click('#start')
+    assert ev("""() => {
+      zero=sound.now();device.onmidimessage({data:[144,71,120]});device.onmidimessage({data:[144,71,0]});
+      zero=sound.now()-spb;device.onmidimessage({data:[144,59,120]});device.onmidimessage({data:[128,59,0]});
+      return round.hits===1&&round.notes[1].status==='wrong'&&held.size===0;
+    }""")
+    click('#stop')
+    # A segunda nota sob o pedal deve terminar só quando o pedal subir.
+    ev("chooseSong(CHORDS, true); synthMIDI=true")
+    click('#start')
+    assert ev("""() => {
+      const send=data=>device.onmidimessage({data});
+      zero=sound.now();send([176,64,127]);
+      for (const m of [60,64,67]) {send([144,m,100]);send([128,m,0]);}
+      if (round.notes[0].held!=null || pendingPedal.size!==3 || held.size!==0) return false;
+      zero=sound.now()-2*spb;send([144,60,100]);
+      send([176,64,0]);
+      return round.notes.slice(0,3).every(n=>n.held>1.8) && pendingPedal.size===0 &&
+          sound.active.size===1 && round.notes[3].held==null;
+    }""")
+    click('#stop')
+    ev("synthMIDI=false;chooseSong(ODE,false)")
+    ev("device.state='disconnected';midiAccess.onstatechange()")
+    assert ev("phase==='idle' && source==='Teclas'")
+    ev("""() => {
+      window.osc=sound.ctx.createOscillator();osc.frequency.value=MUSIC.frequency(71);
+      const dest=sound.ctx.createMediaStreamDestination();osc.connect(dest);
+      Object.defineProperty(navigator,'mediaDevices',{value:{getUserMedia:async ()=>dest.stream}});
+    }""")
+    click('#inputs')
+    click('[data-pick="Microfone"]')
+    click('#start')
+    ev('zero=sound.now()+.045;osc.start()')
+    page.wait_for_function('round.hits===1')
+    page.wait_for_timeout(350)
+    assert ev('round.extra===0 && round.hits===1')
+    ev("sound.stream.getAudioTracks()[0].onmute();osc.stop()")
+    assert ev("phase==='idle' && !sound.stream && source==='Teclas'")
+    page.keyboard.down('d')
+    page.wait_for_timeout(3550)
+    assert ev('sound.active.size===1 && sound.voices.size===1')
+    page.keyboard.up('d')
+    page.wait_for_function('sound.active.size===0 && sound.voices.size===0')
+    print('MIDI, pedal, som sustentado, oitavas, microfone via Web Audio e interrupção: OK')
+    if len(sys.argv)==2:
+        page.goto(URL+'portatil.html')
+        click('#song')
+        click('[data-pick="file:ode_a_alegria.musicxml"]')
+        page.wait_for_function('song.id.startsWith("xml-") && events.length===62')
+        assert ev(perfect)['hits']==62
+        print('Edição portátil: OK')
+
+
+if __name__=='__main__':
+    with sync_playwright() as engine:
+        browser=engine.chromium.launch(executable_path=os.getenv('CHROMIUM') or shutil.which('chromium'))
+        page=browser.new_page()
+        page.set_default_timeout(5000)
+        errors=[]
+        page.on('pageerror',lambda e:errors.append(str(e)))
+        page.route('**/*',serve)
+        try:
+            test_flow(page)
+            assert not errors, errors
+        finally:
+            if errors:
+                print(errors)
+            browser.close()
