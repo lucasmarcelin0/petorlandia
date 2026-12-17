@@ -51,6 +51,11 @@ def _set_request_id_header(response):
                 "Permissions-Policy",
                 "camera=(self), microphone=(self), display-capture=(self), geolocation=(self)",
             )
+        elif request.path == "/surpresa/karaoke.html":
+            response.headers.setdefault(
+                "Permissions-Policy",
+                "camera=(), microphone=(self), midi=(), geolocation=()",
+            )
         elif request.path in {"/surpresa/musica.html", "/surpresa/estudio.html"}:
             # Somente as páginas de prática podem pedir acesso ao instrumento.
             response.headers.setdefault(

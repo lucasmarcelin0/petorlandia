@@ -31,7 +31,7 @@ def test_card_do_ireverse_no_cantinho_secreto(client):
     assert 'href="/surpresa/ireverse.html"' in html
     # Os mini apps que já existiam continuam no arcade.
     for anterior in ("/sim/", "/surpresa/desafio.html", "/surpresa/musica.html",
-                     "/surpresa/estudio.html", "/surpresa/sala-a-dois.html"):
+                     "/surpresa/karaoke.html", "/surpresa/sala-a-dois.html"):
         assert anterior in html
 
 

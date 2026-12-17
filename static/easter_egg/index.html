@@ -170,6 +170,15 @@
     }
     .card--music:hover { border-color: rgba(245,158,11,.4); }
 
+    .card--karaoke {
+      --card-glow: radial-gradient(ellipse at 20% 0%, rgba(167,139,250,.18), transparent 65%);
+      --tag-bg: rgba(167,139,250,.15);
+      --tag-color: #c4b5fd;
+      --btn-bg: linear-gradient(135deg,#8b5cf6,#6d28d9);
+      --btn-shadow: rgba(139,92,246,.35);
+    }
+    .card--karaoke:hover { border-color: rgba(167,139,250,.5); }
+
     /* Card 3 – Sala a Dois */
     .card--date {
       --card-glow: radial-gradient(ellipse at 20% 0%, rgba(244,114,182,.15) 0%, transparent 65%);
@@ -410,22 +419,21 @@
         <span class="card-btn">Tocar agora →</span>
       </a>
 
-      <!-- Jogo 3: Estúdio de Prática -->
-      <a class="card card--music" href="/surpresa/estudio.html">
+      <!-- Jogo 3: Karaokê -->
+      <a class="card card--karaoke" href="/surpresa/karaoke.html">
         <span class="ribbon">NOVO</span>
-        <span class="card-icon">🎼</span>
-        <span class="card-tag">Música</span>
-        <div class="card-title">Estúdio de Prática</div>
+        <span class="card-icon">🎤</span>
+        <span class="card-tag">Canto</span>
+        <div class="card-title">Karaokê</div>
         <p class="card-desc">
-          Abra uma partitura MusicXML, ouça o arranjo e treine cada mão.
-          Repita os compassos difíceis e acompanhe o progresso da turma.
+          Siga a letra e cante com a música. Veja a nota da sua voz e receba
+          dicas de afinação, ritmo e força enquanto canta.
         </p>
         <div class="card-meta">
-          <span class="card-chip">🎼 MusicXML</span>
-          <span class="card-chip">🔁 Loop</span>
-          <span class="card-chip">🔊 Áudio</span>
+          <span class="card-chip">🎤 Microfone</span>
+          <span class="card-chip">🎧 Ouvir guia</span>
         </div>
-        <span class="card-btn">Abrir estúdio →</span>
+        <span class="card-btn">Cantar agora →</span>
       </a>
 
       <!-- Sala a Dois: videochamada e compartilhamento -->

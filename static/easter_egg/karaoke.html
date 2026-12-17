@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Karaokê · PetOrlândia</title>
+  <link rel="stylesheet" href="karaoke.css?v=1">
+  <script defer src="ritmo-core.js?v=1"></script>
+  <script defer src="ritmo-sound.js?v=2"></script>
+  <script defer src="karaoke-core.js?v=1"></script>
+  <script defer src="karaoke.js?v=1"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <a href="/surpresa" aria-label="Voltar ao Arcade" title="Voltar ao Arcade">
+        <svg viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></svg>
+      </a>
+      <h1>Karaokê <small>PetOrlândia</small></h1>
+      <button id="help">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 4 3q-1 .4-1 1.5M12 17h.01"/></svg>
+        Como jogar
+      </button>
+    </header>
+
+    <fieldset id="settings" aria-label="Escolha sua música">
+      <label class="song">
+        <svg viewBox="0 0 24 24"><path d="M9 17V5l11-2v12M9 17a3 3 0 1 1-3-3h3M20 15a3 3 0 1 1-3-3h3"/></svg>
+        Música<select id="song"></select>
+      </label>
+      <label>Tom<select id="key">
+        <option value="-5">Grave</option><option value="-2">−2 semitons</option>
+        <option value="0" selected>Original</option><option value="2">+2 semitons</option>
+        <option value="5">Agudo</option>
+      </select></label>
+      <label>Velocidade<select id="speed">
+        <option value=".75">75%</option><option value=".9">90%</option>
+        <option value="1" selected>100%</option><option value="1.15">115%</option>
+      </select></label>
+    </fieldset>
+
+    <section class="stage" aria-label="Palco">
+      <div class="lyrics">
+        <svg class="stars" aria-hidden="true" viewBox="0 0 130 100">
+          <path fill="#fde696" d="M47 4q1 14 12 15-11 1-12 15-1-14-12-15 11-1 12-15M99 55q1 10 8 11-7 1-8 11-1-10-8-11 7-1 8-11"/>
+          <path fill="#d5bfff" d="M14 45q1 9 8 10-7 1-8 10-1-9-8-10 7-1 8-10"/>
+          <g transform="rotate(-12 62 56)" stroke="#bba1ff" stroke-width="4" stroke-linejoin="round">
+            <path d="M52 69V44l26-5v25M52 50l26-5" fill="none"/>
+            <g fill="#bba1ff"><ellipse cx="46" cy="70" rx="6" ry="4"/><ellipse cx="72" cy="65" rx="6" ry="4"/></g>
+          </g>
+        </svg>
+        <div>
+          <div id="line"></div>
+          <div id="next"></div>
+        </div>
+        <svg class="singer" aria-hidden="true" viewBox="0 0 164 140">
+          <path d="M48 79C39 0 148 0 140 79" fill="none" stroke="#ac8aff" stroke-width="11"/>
+          <g stroke="#221b43" stroke-width="4" stroke-linejoin="round">
+            <path fill="#ffb469" d="M56 139q3-43 33-43t39 43"/>
+            <g transform="rotate(9 93 77)">
+              <path fill="#ffb469" d="M46 77l9-46q1-5 6-2l23 16q9-2 18 0l24-16q5-2 6 4l7 43q6 39-46 39T46 77"/>
+              <path fill="#ff8880" stroke="none" d="m58 53 4-13 11 10m39 0 12-10 3 14"/>
+              <path fill="#fff1cd" stroke="none" d="M67 99q0-19 24-19t26 19q0 12-24 14-24-1-26-14"/>
+              <path d="M66 76q6-10 13 0m24 0q7-10 13 0M88 82h6l-3 3z" fill="none" stroke-linecap="round"/>
+              <ellipse fill="#fa717f" cx="91" cy="97" rx="6" ry="8"/>
+              <path d="M65 85h6m40 0h6" stroke="#fb807c" stroke-linecap="round" stroke-width="6"/>
+              <g fill="#9b72ff"><rect x="36" y="63" width="17" height="32" rx="8"/><rect x="132" y="63" width="17" height="32" rx="8"/></g>
+            </g>
+            <path fill="#bfacf5" d="m45 94 11 10-29 33-8-8z"/>
+            <circle cx="54" cy="94" r="15" fill="#f1e7ff"/>
+            <path d="m44 83 21 21M23 139q-2-22 16-20t8 20" fill="#ffb469"/>
+          </g>
+          <path fill="#ffe69e" d="M24 31q0 12 10 13-10 1-10 13-1-12-11-13 10-1 11-13"/>
+        </svg>
+      </div>
+      <div class="track">
+        <canvas id="staff" aria-label="As notas da melodia passam pela linha vertical no instante de cantar."></canvas>
+        <strong id="count" hidden></strong>
+      </div>
+      <div class="legend">
+        <span class="target">Melodia</span><span class="voice">Sua voz</span>
+        <time id="clock"></time>
+      </div>
+      <div id="review" hidden>
+        <h2 id="reviewTitle"></h2>
+        <strong id="excerpt"></strong>
+        <p id="tip"></p>
+      </div>
+      <progress id="progress" value="0" max="1" aria-label="Progresso da música"></progress>
+
+      <div class="feedback">
+        <div>
+          <h2>Afinação</h2>
+          <strong id="pitch"></strong>
+          <span id="note"></span>
+        </div>
+        <div>
+          <h2>Ritmo</h2>
+          <strong id="rhythm"></strong>
+          <span id="beat"></span>
+        </div>
+        <div>
+          <h2>Força</h2>
+          <strong id="force"></strong>
+          <span id="dynamic"></span>
+          <div id="meter" aria-hidden="true"><i></i><b hidden></b></div>
+        </div>
+      </div>
+    </section>
+
+    <div class="controls">
+      <label id="guideChoice"><input type="checkbox" id="guide"> Melodia ao cantar</label>
+      <span id="mode" hidden></span>
+      <button id="listen">
+        <svg viewBox="0 0 24 24"><path d="M3 15v-3a9 9 0 0 1 18 0v3M3 13h4v7H5q-2 0-2-2zm18 0h-4v7h2q2 0 2-2z"/></svg>
+        Ouvir guia
+      </button>
+      <button id="sing" class="primary">
+        <svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0m-7 7v4m-4 0h8"/></svg>
+        Cantar
+      </button>
+      <button id="stop" hidden><svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" fill="currentColor" rx="2"/></svg>Parar</button>
+    </div>
+    <p id="status" role="status"></p>
+    <noscript>Ative o JavaScript para jogar.</noscript>
+  </main>
+  <dialog id="instructions" aria-labelledby="how">
+    <h2 id="how">Como jogar</h2>
+    <p>Ouça a guia para aprender a melodia. Escolha um tom confortável e reduza a velocidade para treinar.</p>
+    <p>Use fones para o microfone captar só você. Ao tocar em <b>Cantar</b>, permita o acesso e sustente um “lá” no seu volume normal. Espere quatro batidas.</p>
+    <p><b>Afinação</b> · Acompanhe as barras verdes com o traço amarelo da sua voz. Se ele estiver abaixo, cante mais agudo. Se estiver acima, cante mais grave. Vale cantar em outra oitava.</p>
+    <p><b>Ritmo</b> · Comece cada sílaba ao cruzar a linha e sustente até a barra terminar.</p>
+    <p><b>Força</b> · Mantenha o marcador na faixa verde. Cante mais suave ou mais forte sem forçar a garganta. Mantenha a distância do microfone.</p>
+    <form method="dialog"><button class="primary">Entendi</button></form>
+  </dialog>
+</body>
+</html>
