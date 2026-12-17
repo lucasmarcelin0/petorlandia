@@ -20,12 +20,64 @@ def test_karaoke_no_arcade(client):
     assert page.headers["Permissions-Policy"] == (
         "camera=(), microphone=(self), midi=(), geolocation=()"
     )
-    for name in ("ritmo-core.js", "ritmo-sound.js", "karaoke-core.js", "karaoke-audio.js", "karaoke-hits.js", "karaoke.js", "karaoke.css"):
+    for name in ("ritmo-core.js", "ritmo-sound.js", "karaoke-core.js", "karaoke-audio.js", "karaoke-pitch.js", "karaoke-hits.js", "karaoke.js", "karaoke.css"):
         assert name in page.get_data(as_text=True)
         asset = client.get("/surpresa/" + name)
         assert asset.status_code == 200
         assert "no-store" in asset.headers["Cache-Control"]
         assert "microphone=()" in asset.headers["Permissions-Policy"]
+
+
+def test_guia_vocal_no_video():
+    if not shutil.which("node"):
+        pytest.skip("A guia de notas requer Node")
+    code = "\n".join((ARCADE / name).read_text(encoding="utf-8")
+                     for name in ("ritmo-core.js", "karaoke-pitch.js"))
+    subprocess.run(["node"], check=True, text=True, input=code + r"""
+const assert = require('node:assert/strict');
+const guide = new PitchGuide();
+let time = 0;
+function hold(midi, ms) {
+  for (let t = 0; t <= ms; t += 50) {
+    guide.sample(midi, time);
+    time += 50;
+  }
+}
+hold(60.1, 200);
+hold(80, 0);
+assert.equal(guide.note, 60);
+assert.equal(guide.target, 60);
+hold(48, 400);
+hold(null, 250);
+assert.equal(guide.note, null);
+assert.equal(guide.reference, 48);
+assert.deepEqual([guide.low, guide.high], [48, 60]);
+
+guide.select('fixed', 60);
+hold(72, 400);
+assert.equal(guide.note, 72);
+assert.equal(guide.target, 60);
+assert.deepEqual([guide.low, guide.high], [48, 72]);
+
+guide.select('scale', 60);
+hold(72, 600);
+hold(60.3, 600);
+hold(60, 400);
+hold(null, 200);
+hold(60, 300);
+assert.equal(guide.step, 0);
+for (const m of [60, 62, 64, 65, 67, 65, 64, 62, 60]) {
+  assert.equal(guide.complete, false);
+  assert.equal(guide.target, m);
+  hold(m - .1, 650);
+}
+assert.equal(guide.complete, true);
+assert.ok(time - 50 - guide.history[0].time <= 6000);
+assert.deepEqual([guide.low, guide.high], [48, 72]);
+guide.select('scale', 84);
+assert.equal(guide.complete, false);
+assert.equal(guide.target, 77);
+""")
 
 
 def test_afinacao_ritmo_e_forca():

@@ -4,13 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Karaokê · PetOrlândia</title>
-  <link rel="stylesheet" href="karaoke.css?v=2">
+  <link rel="stylesheet" href="karaoke.css?v=3">
   <script defer src="ritmo-core.js?v=2"></script>
   <script defer src="ritmo-sound.js?v=3"></script>
   <script defer src="karaoke-core.js?v=2"></script>
   <script defer src="karaoke-audio.js?v=1"></script>
   <script defer src="karaoke.js?v=2"></script>
-  <script defer src="karaoke-hits.js?v=1"></script>
+  <script defer src="karaoke-pitch.js?v=1"></script>
+  <script defer src="karaoke-hits.js?v=2"></script>
 </head>
 <body>
   <main>
@@ -32,7 +33,7 @@
     <section id="library" aria-label="Sucessos">
       <div class="headline">
         <h2>Qual vai ser a sua música?</h2>
-        <p>Escolha um vídeo e cante com o afinador ao vivo.</p>
+        <p>Cante com o vídeo e veja sua voz na guia de notas.</p>
       </div>
       <input id="search" type="search" placeholder="Buscar música ou artista" aria-label="Buscar música ou artista">
       <div class="filters">
@@ -49,23 +50,46 @@
       <div id="versions">
         <button id="instrumental">Karaokê</button><button id="original">Com voz</button>
       </div>
-      <div id="player"></div>
-      <div class="sources">
-        <a id="youtube" target="_blank" rel="noopener">Abrir no YouTube</a>
-        <a id="spotify" target="_blank" rel="noopener">Ouvir no Spotify</a>
-      </div>
-      <div class="tuner">
-        <div class="tuning">
-          <strong id="liveNote">—</strong>
-          <div><b id="liveHint">Afinador vocal</b><div id="frequency">Use fones para isolar a sua voz.</div></div>
+      <div class="studio">
+        <div class="clip">
+          <div id="player"></div>
+          <div class="sources">
+            <a id="youtube" target="_blank" rel="noopener">Abrir no YouTube</a>
+            <a id="spotify" target="_blank" rel="noopener">Ouvir no Spotify</a>
+          </div>
         </div>
-        <div class="gauge"><i id="pointer" hidden></i></div>
-        <div class="gaugeLabels"><span>Grave</span><span>No centro</span><span>Agudo</span></div>
-        <label>Força da voz <meter id="power" min="0" max="1" value="0"></meter></label>
-        <button id="tune" class="primary">Ativar microfone</button>
-        <p id="liveStatus" role="status">Toque no vídeo para começar. O afinador mede sua voz em relação à nota mais próxima.</p>
+        <div class="tuner">
+          <div class="voiceControls">
+            <button id="tune" class="primary">Ativar microfone</button>
+            <label>Força da voz <meter id="power" min="0" max="1" value="0"></meter></label>
+          </div>
+          <div class="tuning">
+            <strong id="liveNote">—</strong>
+            <div><b id="liveHint">Guia de notas</b><div id="frequency">Use fones para isolar a sua voz.</div></div>
+          </div>
+          <div class="pitchLegend">
+            <span>● Sua voz</span><span id="targetLabel">Nota mais próxima</span>
+          </div>
+          <canvas id="pitchChart" aria-label="Notas graves embaixo, agudas em cima. Toque numa linha ou escolha uma nota abaixo."></canvas>
+          <div class="limits">
+            <span>Mais grave <b id="lowest">—</b></span>
+            <span>Mais aguda <b id="highest">—</b></span>
+          </div>
+          <div class="practice">
+            <select id="practiceMode" aria-label="Modo da guia de notas">
+              <option value="free">Livre</option>
+              <option value="fixed">Nota fixa</option>
+              <option value="scale">Escala</option>
+            </select>
+            <select id="rootNote" aria-label="Nota de referência">
+              <option value="" disabled>Nota…</option>
+            </select>
+            <button id="hearNote"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4 19 12 6 20Z"/></svg>Ouvir</button>
+          </div>
+          <p id="liveStatus" role="status"></p>
+        </div>
       </div>
-      <p class="fine">Para comparar sua voz com a melodia e ganhar pontos, escolha Treino guiado.</p>
+      <p class="fine">A guia mostra a sua voz. Para seguir a melodia nota por nota, <a href="#treino">abra o treino guiado</a>.</p>
     </section>
     <section id="training" hidden aria-label="Treino guiado">
     <fieldset id="settings" aria-label="Escolha sua música">
@@ -174,6 +198,8 @@
   <dialog id="instructions" aria-labelledby="how">
     <h2 id="how">Como jogar</h2>
     <p><b>Sucessos</b> · Escolha a música e toque no vídeo do YouTube. O Spotify abre em outra tela. Com fones, ative o afinador para ver a nota mais próxima e a intensidade da sua voz. A disponibilidade e a letra dependem do vídeo.</p>
+    <p><b>Guia de notas</b> · O traço amarelo acompanha sua voz. As notas mais agudas ficam em cima. Em Livre, a faixa verde acompanha a nota mais próxima. Cante uma nota por um instante para registrar os extremos.</p>
+    <p>Toque numa linha para fixar a nota. Use Ouvir para escutar o alvo. Em Escala, escolha a nota inicial e sustente cada alvo por meio segundo para avançar. A escala é um exercício independente do vídeo.</p>
     <p><b>Treino guiado</b> · Ouça a guia, escolha um tom confortável e ajuste a velocidade. Toque em Cantar e espere quatro batidas. A força se ajusta enquanto você canta.</p>
     <p>Use fones. O microfone funciona só neste aparelho, sem gravar ou enviar sua voz.</p>
     <p><b>Afinação</b> · Acompanhe as barras verdes com o traço amarelo da sua voz. Se ele estiver abaixo, cante mais agudo. Se estiver acima, cante mais grave. Vale cantar em outra oitava.</p>

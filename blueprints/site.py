@@ -175,7 +175,7 @@ def secret_game_static(filename: str):
         "musica.html", "estudio.html", "ritmo.css", "ritmo-core.js",
         "ritmo-songs.js", "ritmo-sound.js", "ritmo-view.js", "ritmo-app.js",
         "karaoke.html", "karaoke.css", "karaoke-core.js", "karaoke.js",
-        "karaoke-audio.js", "karaoke-hits.js",
+        "karaoke-audio.js", "karaoke-pitch.js", "karaoke-hits.js",
     }:
         # A chamada muda rapidamente e uma versao antiga pode remover TURN,
         # chat ou permissoes. Nunca deixe o navegador reutilizar estes dois
