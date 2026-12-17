@@ -92,50 +92,122 @@ filters.forEach((button, index) => {
 });
 $('search').oninput = listTracks;
 
-let mic, catalogScroll = 0;
-const liveTip = 'Toque no vídeo para começar. O afinador mede sua voz em relação à nota mais próxima.';
+let mic, preview, catalogScroll = 0, muteUntil = 0;
+const chart = new PitchChart($('pitchChart'));
+const liveTip = 'Ative o microfone e cante. Toque numa linha para treinar aquela nota.';
+for (let m = 36; m <= 84; m++) $('rootNote').add(new Option(MUSIC.name(m), m));
+
+function refreshGuide() {
+  const g = chart.guide;
+  const scale = g.mode === 'scale';
+  const target = g.target;
+  const label = target == null ? 'Nota mais próxima' : 'Alvo · ' + MUSIC.name(target);
+  cue('targetLabel', scale ? (g.step + 1) + '/' + PitchGuide.scale.length + ' · ' + label : label);
+  cue('lowest', g.low == null ? '—' : MUSIC.name(g.low));
+  cue('highest', g.high == null ? '—' : MUSIC.name(g.high));
+  cue('liveNote', g.note == null ? '—' : MUSIC.name(g.note));
+  if (g.pitch == null) {
+    cue('liveHint', g.complete ? 'Escala completa!' : mic ? 'Ouvindo…' : 'Guia de notas');
+    cue('frequency', scale ? 'Sustente cada alvo por ½ segundo.' : 'Use fones para isolar a sua voz.');
+  } else {
+    const cents = Math.round(100 * (g.pitch - target));
+    const tuned = Math.abs(cents) <= (scale ? 25 : 15);
+    cue('liveHint', g.complete ? 'Escala completa!' : tuned ? (scale ? 'Sustente…' : 'Afinou!')
+      : (cents < 0 ? '↑ Suba até ' : '↓ Desça até ') + MUSIC.name(target),
+      tuned || g.complete ? 'good' : 'adjust');
+    cue('frequency', Math.round(MUSIC.frequency(g.pitch)) + ' Hz · ' +
+      (cents > 0 ? '+' : '') + cents + ' cents');
+  }
+  chart.draw();
+}
+
+function selectGuide(mode, root) {
+  const g = chart.guide;
+  g.select(mode, root);
+  $('practiceMode').value = mode;
+  $('rootNote').value = mode === 'free' ? '' : g.root;
+  for (const option of $('rootNote').options) {
+    option.disabled = !option.value || (mode === 'scale' && Number(option.value) > 77);
+  }
+  $('liveStatus').textContent = mode === 'scale' ? 'Suba e desça no seu ritmo. A escala é independente do vídeo.'
+    : mode === 'fixed' ? 'Ouça a nota escolhida e leve sua voz até a faixa verde.'
+    : mic ? 'Toque numa linha para treinar aquela nota.' : liveTip;
+  refreshGuide();
+}
+
+$('practiceMode').onchange = () => selectGuide($('practiceMode').value, chart.guide.reference);
+$('rootNote').onchange = () => selectGuide(chart.guide.mode === 'scale' ? 'scale' : 'fixed', Number($('rootNote').value));
+$('pitchChart').onclick = event => selectGuide('fixed', chart.noteAt(event.clientY));
+
+function stopPreview() {
+  preview?.ctx?.close();
+  preview = null;
+  muteUntil = 0;
+}
+
+$('hearNote').onclick = async () => {
+  const g = chart.guide;
+  if (g.mode === 'free') selectGuide('fixed', g.reference);
+  if (g.complete) selectGuide('scale', g.root);
+  const sound = preview ??= new Sound();
+  try {
+    await sound.ready();
+    if (preview !== sound || g !== chart.guide || g.mode === 'free') return;
+    sound.silence();
+    // Não conte o próprio tom de referência entre as notas do cantor.
+    muteUntil = performance.now() + 950;
+    sound.tone(g.target, sound.now(), .72, .2, 'Órgão');
+  } catch {
+    $('liveStatus').textContent = 'Não consegui tocar a nota. Confira o som do aparelho.';
+  }
+};
+
 function closeTuner(message = liveTip) {
   mic?.close();
   mic = null;
+  stopPreview();
   $('liveStatus').textContent = message;
   $('tune').textContent = 'Ativar microfone';
+  $('tune').setAttribute('aria-pressed', 'false');
   $('power').value = 0;
-  $('pointer').hidden = true;
-  cue('liveNote', '—');
-  cue('liveHint', 'Afinador vocal');
-  cue('frequency', 'Use fones para isolar a sua voz.');
+  chart.guide.clearSignal();
+  refreshGuide();
 }
 
 function showVoice(signal, lag, peak) {
-  $('power').value = MUSIC.clamp((20 * Math.log10(peak || 1e-8) + 54) / 54, 0, 1);
-  $('pointer').hidden = !signal;
-  if (!signal) {
-    cue('liveNote', '—');
-    cue('liveHint', peak < .001 ? 'Sem sinal' : 'Ouvindo…');
-    cue('frequency', 'Cante uma nota perto do microfone.');
-    return;
+  const now = performance.now();
+  if (now < muteUntil) {
+    signal = null;
+    peak = 0;
   }
-  const m = Math.round(signal.midi);
-  const cents = Math.round((signal.midi - m) * 100);
-  const tuned = Math.abs(cents) <= 15;
-  cue('liveNote', MUSIC.name(m));
-  cue('liveHint', tuned ? 'Nota centrada' : cents < 0 ? '↑ Suba um pouco' : '↓ Desça um pouco',
-    tuned ? 'good' : 'adjust');
-  cue('frequency', Math.round(signal.hz) + ' Hz · ' + (cents > 0 ? '+' : '') + cents + ' cents');
-  $('pointer').style.left = (50 + cents) + '%';
+  $('power').value = MUSIC.clamp((20 * Math.log10(peak || 1e-8) + 54) / 54, 0, 1);
+  const g = chart.guide;
+  const completed = g.complete;
+  g.sample(signal?.midi, now);
+  if (g.complete && !completed) $('liveStatus').textContent = 'Você acertou as nove notas! Toque em Ouvir para repetir.';
+  refreshGuide();
 }
 
 $('tune').onclick = async () => {
   if (mic) return closeTuner();
+  const { mode, root } = chart.guide;
+  chart.guide = new PitchGuide();
+  selectGuide(mode, root);
   $('tune').textContent = 'Cancelar';
   $('liveStatus').textContent = 'Permita o acesso ao microfone.';
   const input = new Microphone(message => { if (mic === input) closeTuner(message); });
   mic = input;
   try {
-    await input.open(showVoice);
+    await input.open((...args) => {
+      if (mic === input) showVoice(...args);
+    });
     if (mic !== input) return;
     $('tune').textContent = 'Desligar microfone';
-    $('liveStatus').textContent = 'Microfone ligado. O afinador mede a nota mais próxima. Sua voz fica neste aparelho.';
+    $('tune').setAttribute('aria-pressed', 'true');
+    $('liveStatus').textContent = chart.guide.mode === 'scale'
+      ? 'Sustente cada nota por meio segundo para avançar.'
+      : 'Microfone ligado. Toque numa linha para fixar a nota.';
+    document.querySelector('.studio').scrollIntoView({ block: 'start' });
   } catch (error) {
     if (mic === input) closeTuner(micError(error));
   }
@@ -153,6 +225,8 @@ function page(name) {
 function openTrack([title, artist, br, video, karaoke]) {
   catalogScroll = scrollY;
   page('concert');
+  chart.guide = new PitchGuide();
+  selectGuide('free', 60);
   $('hitTitle').textContent = title;
   $('artist').textContent = artist + (karaoke ? '' : ' · Versão com voz');
   $('spotify').href = 'https://open.spotify.com/search/' + encodeURIComponent(title + ' ' + artist);

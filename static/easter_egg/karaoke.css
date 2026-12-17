@@ -277,7 +277,7 @@ dialog button { width: 100%; }
 }
 
 /* Repertório e afinador */
-nav, .filters, #versions, .sources, .songRow, .tuning, .gaugeLabels {
+nav, .filters, #versions, .sources, .songRow, .tuning, .pitchLegend, .limits {
   display: flex;
   align-items: center;
 }
@@ -375,6 +375,8 @@ nav button[aria-pressed=true] { background: #493886; color: white; }
 .heart { min-width: 46px; color: var(--violet); font-size: 24px; }
 .heart[aria-pressed=true] { color: #ff93bd; }
 #concert { max-width: 650px; margin: auto; }
+.studio { scroll-margin-top: 6px; }
+.fine a { color: var(--mint); }
 #backSongs {
   color: var(--violet);
   background: none;
@@ -402,22 +404,39 @@ nav button[aria-pressed=true] { background: #493886; color: white; }
   border: 1px solid #514375;
   background: var(--panel);
 }
-.tuning { gap: 18px; }
-#liveNote { min-width: 86px; text-align: center; color: var(--mint); font-size: 30px; }
-#frequency, .gaugeLabels, .tuner label { color: var(--muted); font-size: 13px; }
-.gauge {
-  position: relative;
-  height: 12px;
-  background: repeating-linear-gradient(90deg,#1a113655 0 2px,transparent 2px 5%),
-    linear-gradient(90deg, #ac8aff, var(--mint) 36% 64%, #ffd796);
-  border-radius: 5px;
-  margin: 20px 0 8px;
+.tuning { gap: 14px; min-height: 46px; }
+#liveNote { min-width: 83px; text-align: center; color: var(--yellow); font-size: 28px; }
+#frequency, .limits, .tuner label { color: var(--muted); font-size: 13px; }
+.pitchLegend, .limits { justify-content: space-between; gap: 3px; padding: 7px 0; }
+.pitchLegend { color: var(--yellow); font-size: 13px; font-weight: 700; }
+#targetLabel { color: var(--mint); }
+#pitchChart {
+  height: clamp(180px, 26svh, 250px);
+  border-radius: 12px;
+  background: #131028;
+  cursor: crosshair;
+  touch-action: manipulation;
 }
-.gauge i { position: absolute; top: -7px; margin-left: -3px; width: 6px; height: 26px; border: 1px solid white; background: #211238; border-radius: 5px; }
-.gaugeLabels { justify-content: space-between; }
-.tuner label { display: flex; align-items: center; gap: 12px; margin: 12px 0; }
-.tuner meter { flex: 1; min-width: 0; }
-#tune { width: 100%; }
+.limits b { color: white; padding-left: 2px; }
+.practice { display: grid; grid-template-columns: 1.1fr 1fr 1fr; gap: 6px; }
+.practice select, #hearNote {
+  font-size: 15px;
+  font-weight: 600;
+  min-height: 40px;
+  background: #332a55;
+  border: 1px solid #56487c;
+  border-radius: 10px;
+  padding: 4px;
+  text-align: center;
+}
+.practice select { appearance: auto; }
+#hearNote { color: var(--mint); gap: 4px; }
+#hearNote svg { fill: currentColor; width: 14px; }
+.voiceControls { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+.voiceControls label { flex: 1; min-width: 0; text-align: center; }
+.voiceControls meter { display: block; width: 100%; accent-color: var(--mint); }
+#tune { flex: 1.6; padding: 0 8px; font-size: 14px; min-height: 44px; }
+#tune[aria-pressed=true] { background: #332a55; border-color: #615188; color: var(--mint); box-shadow: none; }
 #liveStatus, .fine { text-align: center; margin: 10px 0 0; font-size: 13px; }
 @media (max-width: 710px) {
   nav { margin-bottom: 12px; }
@@ -433,5 +452,31 @@ nav button[aria-pressed=true] { background: #493886; color: white; }
   .pick i { width: 46px; height: 46px; }
   .sources a { font-size: 13px; }
   #mode { font-size: 12px; }
-  .tuner { padding: 14px; }
+  .tuner { padding: 10px 12px; }
+  .sources { margin: 7px 0; }
+  .tuner #tune { min-height: 43px; }
+  .pitchLegend, .limits { font-size: 12px; padding: 5px 0; }
+  .practice select, #hearNote { font-size: 14px; }
+  #liveStatus { margin-top: 6px; font-size: 12px; }
+  #liveNote { min-width: 72px; font-size: 25px; }
+  .tuning { gap: 8px; }
+}
+
+@media (min-width: 820px), (orientation: landscape) and (min-width: 660px) {
+  #concert { max-width: none; }
+  .studio { display: grid; grid-template-columns: 1.15fr 1fr; gap: 14px; }
+  .clip { min-width: 0; }
+  .tuner { min-width: 0; }
+}
+@media (orientation: landscape) and (max-height: 550px) {
+  .clip { align-self: start; }
+  #pitchChart { height: 164px; }
+  .tuner { padding: 6px 10px; }
+  .practice select, #hearNote { font-size: 13px; min-height: 34px; }
+  .sources { margin: 5px 0; }
+  .voiceControls { margin-bottom: 4px; }
+  .tuner #tune { min-height: 37px; }
+}
+@media (orientation: landscape) and (min-width: 660px) and (max-height: 550px) {
+  .clip { position: sticky; top: 4px; }
 }
