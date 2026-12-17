@@ -11,7 +11,7 @@ const MUSIC = (() => {
 
   // Correlação normalizada por energia. O primeiro pico forte evita múltiplos
   // do período. A interpolação parabólica reduz erros entre amostras.
-  function detect(buffer, rate) {
+  function detect(buffer, rate, confidence = 0.82) {
     const size = Math.floor(buffer.length / 2);
     let avg = 0,
       power = 0;
@@ -33,7 +33,7 @@ const MUSIC = (() => {
       }
       const c = cross / Math.sqrt(power * 0.5 * second || 1);
       if (c < 0.55) falling = true;
-      if (falling && b > 0.82 && b > a && b >= c && lag > rate / 2000) {
+      if (falling && b > confidence && b > a && b >= c && lag > rate / 2000) {
         const hz = rate / (lag - 1 + (0.5 * (a - c)) / (a - 2 * b + c));
         const midi = 69 + 12 * Math.log2(hz / 440);
         return { hz, midi, rms, confidence: Math.min(1, b) };

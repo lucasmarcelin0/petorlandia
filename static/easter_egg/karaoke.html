@@ -4,11 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Karaokê · PetOrlândia</title>
-  <link rel="stylesheet" href="karaoke.css?v=1">
-  <script defer src="ritmo-core.js?v=1"></script>
-  <script defer src="ritmo-sound.js?v=2"></script>
-  <script defer src="karaoke-core.js?v=1"></script>
-  <script defer src="karaoke.js?v=1"></script>
+  <link rel="stylesheet" href="karaoke.css?v=2">
+  <script defer src="ritmo-core.js?v=2"></script>
+  <script defer src="ritmo-sound.js?v=3"></script>
+  <script defer src="karaoke-core.js?v=2"></script>
+  <script defer src="karaoke-audio.js?v=1"></script>
+  <script defer src="karaoke.js?v=2"></script>
+  <script defer src="karaoke-hits.js?v=1"></script>
 </head>
 <body>
   <main>
@@ -23,6 +25,49 @@
       </button>
     </header>
 
+    <nav aria-label="Modo de canto">
+      <button id="hitsTab" aria-pressed="true">Sucessos</button>
+      <button id="trainTab" aria-pressed="false">Treino guiado</button>
+    </nav>
+    <section id="library" aria-label="Sucessos">
+      <div class="headline">
+        <h2>Qual vai ser a sua música?</h2>
+        <p>Escolha um vídeo e cante com o afinador ao vivo.</p>
+      </div>
+      <input id="search" type="search" placeholder="Buscar música ou artista" aria-label="Buscar música ou artista">
+      <div class="filters">
+        <button aria-pressed="true">Todas</button><button aria-pressed="false">Brasil</button>
+        <button aria-pressed="false">Internacionais</button><button aria-pressed="false">Favoritas</button>
+      </div>
+      <div id="tracks"></div>
+      <p id="noTracks" hidden>Nenhuma música encontrada. Tente outro filtro.</p>
+    </section>
+    <section id="concert" hidden aria-label="Canto livre">
+      <button id="backSongs">← Repertório</button>
+      <h2 id="hitTitle"></h2>
+      <p id="artist"></p>
+      <div id="versions">
+        <button id="instrumental">Karaokê</button><button id="original">Com voz</button>
+      </div>
+      <div id="player"></div>
+      <div class="sources">
+        <a id="youtube" target="_blank" rel="noopener">Abrir no YouTube</a>
+        <a id="spotify" target="_blank" rel="noopener">Ouvir no Spotify</a>
+      </div>
+      <div class="tuner">
+        <div class="tuning">
+          <strong id="liveNote">—</strong>
+          <div><b id="liveHint">Afinador vocal</b><div id="frequency">Use fones para isolar a sua voz.</div></div>
+        </div>
+        <div class="gauge"><i id="pointer" hidden></i></div>
+        <div class="gaugeLabels"><span>Grave</span><span>No centro</span><span>Agudo</span></div>
+        <label>Força da voz <meter id="power" min="0" max="1" value="0"></meter></label>
+        <button id="tune" class="primary">Ativar microfone</button>
+        <p id="liveStatus" role="status">Toque no vídeo para começar. O afinador mede sua voz em relação à nota mais próxima.</p>
+      </div>
+      <p class="fine">Para comparar sua voz com a melodia e ganhar pontos, escolha Treino guiado.</p>
+    </section>
+    <section id="training" hidden aria-label="Treino guiado">
     <fieldset id="settings" aria-label="Escolha sua música">
       <label class="song">
         <svg viewBox="0 0 24 24"><path d="M9 17V5l11-2v12M9 17a3 3 0 1 1-3-3h3M20 15a3 3 0 1 1-3-3h3"/></svg>
@@ -111,6 +156,7 @@
     <div class="controls">
       <label id="guideChoice"><input type="checkbox" id="guide"> Melodia ao cantar</label>
       <span id="mode" hidden></span>
+      <button id="retrySound" hidden>Ativar som</button>
       <button id="listen">
         <svg viewBox="0 0 24 24"><path d="M3 15v-3a9 9 0 0 1 18 0v3M3 13h4v7H5q-2 0-2-2zm18 0h-4v7h2q2 0 2-2z"/></svg>
         Ouvir guia
@@ -122,12 +168,14 @@
       <button id="stop" hidden><svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" fill="currentColor" rx="2"/></svg>Parar</button>
     </div>
     <p id="status" role="status"></p>
+    </section>
     <noscript>Ative o JavaScript para jogar.</noscript>
   </main>
   <dialog id="instructions" aria-labelledby="how">
     <h2 id="how">Como jogar</h2>
-    <p>Ouça a guia para aprender a melodia. Escolha um tom confortável e reduza a velocidade para treinar.</p>
-    <p>Use fones para o microfone captar só você. Ao tocar em <b>Cantar</b>, permita o acesso e sustente um “lá” no seu volume normal. Espere quatro batidas.</p>
+    <p><b>Sucessos</b> · Escolha a música e toque no vídeo do YouTube. O Spotify abre em outra tela. Com fones, ative o afinador para ver a nota mais próxima e a intensidade da sua voz. A disponibilidade e a letra dependem do vídeo.</p>
+    <p><b>Treino guiado</b> · Ouça a guia, escolha um tom confortável e ajuste a velocidade. Toque em Cantar e espere quatro batidas. A força se ajusta enquanto você canta.</p>
+    <p>Use fones. O microfone funciona só neste aparelho, sem gravar ou enviar sua voz.</p>
     <p><b>Afinação</b> · Acompanhe as barras verdes com o traço amarelo da sua voz. Se ele estiver abaixo, cante mais agudo. Se estiver acima, cante mais grave. Vale cantar em outra oitava.</p>
     <p><b>Ritmo</b> · Comece cada sílaba ao cruzar a linha e sustente até a barra terminar.</p>
     <p><b>Força</b> · Mantenha o marcador na faixa verde. Cante mais suave ou mais forte sem forçar a garganta. Mantenha a distância do microfone.</p>
