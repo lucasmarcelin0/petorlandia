@@ -165,7 +165,8 @@ function render() {
   lyrics(note);
   feedback(note, Math.max(0, index));
   $('progress').value = Math.max(0, position / duration);
-  cue('clock', clock(Math.max(0, position)) + ' / ' + clock(duration));
+  cue('clock', position < 0 ? 'Prepare-se · ' + Math.ceil(-position / beat)
+    : clock(position) + ' / ' + clock(duration));
   $('count').hidden = position >= 0;
   if (position < 0) cue('count', String(Math.min(4, Math.ceil(-position / beat))));
   draw();
@@ -186,6 +187,8 @@ function togglePlaying(playing) {
   document.body.classList.toggle('playing', playing);
   $('settings').disabled = $('guideChoice').hidden = playing;
   $('mode').hidden = !playing;
+  $('retrySound').hidden = true;
+  $('hitsTab').disabled = playing;
   if (playing) cue('mode', session.singing ? 'Aguardando acesso' : 'Ouvindo a guia');
   $('sing').hidden = $('listen').hidden = $('help').hidden = playing;
   $('stop').hidden = !playing;
@@ -193,13 +196,11 @@ function togglePlaying(playing) {
 
 function stop(message, error = false) {
   if (!session) return;
-  const { sound } = session;
-  clearTimeout(session.timeout);
+  const previous = session;
   session = null;
   cancelAnimationFrame(frame);
-  sound.closeMic();
-  sound.silence();
-  sound.ctx?.close();
+  previous.guide?.close();
+  previous.mic?.close();
   togglePlaying(false);
   reset();
   if (message) status(message, error);
@@ -241,127 +242,6 @@ function finish() {
   status('Microfone desligado. Toque em Cantar para repetir a música.');
 }
 
-function tick() {
-  const { sound, zero } = session;
-  position = sound.now() - zero;
-  if (position >= score.duration) {
-    finish();
-    return;
-  }
-  render();
-  frame = requestAnimationFrame(tick);
-}
-
-// O relógio do Web Audio também comanda o desenho e a avaliação.
-function play(s) {
-  const { sound } = s;
-  clearTimeout(s.timeout);
-  $('meter').hidden = false;
-  const { beat, notes, backing } = score;
-  const lead = !s.singing || $('guide').checked;
-  const start = sound.now() + .08;
-  s.zero = start + 4 * beat;
-  for (let b = 0; b < 4; b++) sound.tone(b ? 76 : 81, start + b * beat, .07, .15, 'Sinos');
-  // A nota de entrada soa antes da música, mesmo sem a guia.
-  sound.tone(notes[0].m, start, beat * 1.6, .14, 'Órgão');
-  for (const { start, chord } of backing) {
-    const at = s.zero + start;
-    sound.tone(chord[0], at, beat * 1.75, .11, 'Baixo');
-    sound.tone(chord[1], at + beat, beat * .8, .075);
-    sound.tone(chord[2], at + beat, beat * .8, .075);
-  }
-  if (lead) for (const n of notes)
-    sound.tone(n.m, s.zero + n.start, (n.end - n.start) * .9, .16 * 10 ** (n.db / 20), 'Órgão');
-  status(s.singing ? 'Siga a linha amarela e cante a sílaba em destaque.'
-    : 'Guia · Ouça a melodia e acompanhe a letra. O microfone está desligado.');
-  tick();
-}
-
-function listen(s, signal, now) {
-  if (session !== s) return;
-  if (!s.judge) {
-    if (!signal) {
-      if (now - s.lastVoice > .15 && s.levels.length) {
-        s.levels.length = 0;
-        $('progress').value = 0;
-        cue('pitch', '—');
-      }
-      return;
-    }
-    s.lastVoice = now;
-    s.levels.push(signal.rms);
-    cue('pitch', MUSIC.name(Math.round(signal.midi)));
-    $('progress').value = s.levels.length / 32;
-    if (s.levels.length >= 32) {
-      // A mediana reduz o efeito de estalos e do ataque inicial.
-      const reference = s.levels.sort((a, b) => a - b)[16];
-      s.judge = new VocalPerformance(score, reference);
-      s.sound.listener.reset();
-      play(s);
-    }
-    return;
-  }
-  const time = now - s.zero;
-  s.signal = signal;
-  s.reading = s.judge.sample(signal, time);
-  if (s.reading) {
-    s.trace.push({ t: time, m: s.reading.note.m + s.reading.cents / 100 });
-    while (s.trace[0].t < time - 3) s.trace.shift();
-  }
-}
-
-async function start(singing) {
-  if (session) return;
-  reset();
-  const sound = new Sound();
-  const s = { singing, sound, levels: [], trace: [] };
-  session = s;
-  togglePlaying(true);
-  try {
-    if (!singing) {
-      await sound.ready();
-      if (session === s) play(s);
-      return;
-    }
-    if (!navigator.mediaDevices?.getUserMedia) {
-      stop('Microfone indisponível. Abra em HTTPS ou use Ouvir guia para ensaiar.', true);
-      return;
-    }
-    status('Permita o acesso ao microfone para cantar.');
-    await sound.mic(
-      (_, now) => s.judge?.attack(now - s.zero),
-      (signal, now) => listen(s, signal, now),
-      () => {
-        if (session === s) stop('Microfone interrompido. Reconecte e tente de novo.', true);
-      },
-      { echoCancellation: true },
-    );
-    if (session !== s) return;
-    cue('mode', '● Microfone ligado');
-    s.timeout = setTimeout(() => {
-      if (session === s) stop('Não detectei uma nota contínua. Confira o microfone e tente de novo.', true);
-    }, 20000);
-    $('line').textContent = 'Sustente um “lá”';
-    $('next').textContent = 'Use seu volume natural';
-    lineIndex = null;
-    cue('pitch', '—');
-    cue('note', 'Sua nota');
-    cue('rhythm', 'Ajustando');
-    cue('beat', 'Microfone');
-    cue('force', 'Natural');
-    cue('dynamic', 'Sem forçar');
-    $('meter').hidden = true;
-    status('Cante “lá” até preencher a barra. Depois, espere quatro batidas.');
-  } catch (error) {
-    if (session === s) stop(error.name === 'NotAllowedError'
-      ? 'Microfone bloqueado. Libere o acesso no navegador ou use Ouvir guia.'
-      : 'Não foi possível iniciar o áudio. Verifique seu dispositivo e tente de novo.', true);
-  } finally {
-    // A permissão pode ser concedida depois de sair da página ou cancelar.
-    if (session !== s) sound.closeMic();
-  }
-}
-
 songs.forEach(song => $('song').add(new Option(song.title)));
 $('settings').addEventListener('change', reset);
 $('sing').onclick = () => start(true);
@@ -374,3 +254,76 @@ document.addEventListener('visibilitychange', () => {
 });
 new ResizeObserver(draw).observe(staff);
 reset();
+
+function tick() {
+  const { guide } = session;
+  position = guide.time();
+  if (position >= score.duration || guide.audio.ended) {
+    finish();
+    return;
+  }
+  render();
+  frame = requestAnimationFrame(tick);
+}
+
+function play(s) {
+  s.guide = new Guide(score, !s.singing || $('guide').checked, () => {
+    if (session !== s) return;
+    $('retrySound').hidden = false;
+    status('O navegador não iniciou o som. A guia visual continua. Toque em Ativar som.', true);
+  });
+  status(s.singing ? 'Cante após as quatro batidas. A força se ajusta à sua voz.'
+    : 'Acompanhe a letra e a melodia. O microfone está desligado.');
+  tick();
+}
+
+$('retrySound').onclick = () => {
+  $('retrySound').hidden = true;
+  status('Acompanhe a letra e a linha amarela.');
+  session.guide.retry();
+};
+
+async function start(singing) {
+  if (session) return;
+  reset();
+  const s = { singing, trace: [] };
+  session = s;
+  togglePlaying(true);
+  try {
+    if (singing) {
+      status('Permita o acesso ao microfone para cantar.');
+      s.judge = new VocalPerformance(score);
+      s.mic = new Microphone(message => {
+        if (session === s) stop(message, true);
+      });
+      await s.mic.open((signal, lag, peak) => {
+        if (!s.guide) return;
+        const time = s.guide.time() - lag;
+        s.signal = signal;
+        s.reading = s.judge.sample(signal, time);
+        if (signal) s.lastVoice = time;
+        cue('mode', signal ? '● ' + MUSIC.name(Math.round(signal.midi))
+          : peak < .001 ? 'Sem sinal' : '● Ouvindo');
+        if (s.reading) {
+          s.trace.push({ t: time, m: s.reading.note.m + s.reading.cents / 100 });
+          while (s.trace[0].t < time - 3) s.trace.shift();
+        }
+        if (!s.guide.silent && time > 2) {
+          const quiet = time - (s.lastVoice ?? 0) > 2;
+          if (s.quiet !== quiet) {
+            s.quiet = quiet;
+            status(quiet ? 'Não ouço uma nota. Aproxime o celular e confira o microfone ou os fones.'
+              : 'Siga a linha amarela e cante a sílaba em destaque.', quiet);
+          }
+        }
+      }, lag => {
+        if (s.guide) s.judge.attack(s.guide.time() - lag);
+      });
+      if (session !== s) return;
+      cue('mode', '● Microfone ligado');
+    }
+    play(s);
+  } catch (error) {
+    if (session === s) stop(singing ? micError(error) : 'Não foi possível iniciar a guia. Tente abrir no Chrome ou Safari.', true);
+  }
+}

@@ -20,7 +20,7 @@ def test_karaoke_no_arcade(client):
     assert page.headers["Permissions-Policy"] == (
         "camera=(), microphone=(self), midi=(), geolocation=()"
     )
-    for name in ("ritmo-core.js", "ritmo-sound.js", "karaoke-core.js", "karaoke.js", "karaoke.css"):
+    for name in ("ritmo-core.js", "ritmo-sound.js", "karaoke-core.js", "karaoke-audio.js", "karaoke-hits.js", "karaoke.js", "karaoke.css"):
         assert name in page.get_data(as_text=True)
         asset = client.get("/surpresa/" + name)
         assert asset.status_code == 200

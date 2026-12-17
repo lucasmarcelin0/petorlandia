@@ -101,8 +101,10 @@ class Sound {
     this.active.clear();
     this.pedal = false;
   }
-  async mic(onNote, onSignal, onLost, { echoCancellation = false } = {}) {
+  async mic(onNote, onSignal, onLost, { echoCancellation = false, vocal = false } = {}) {
     await this.ready();
+    const ctx = this.ctx;
+    if (ctx.state === 'closed') return;
     if (!navigator.mediaDevices?.getUserMedia)
       throw Error('Microfone indisponível. Use HTTPS ou teste com as teclas.');
     this.closeMic();
@@ -113,12 +115,29 @@ class Sound {
         autoGainControl: false,
       },
     });
+    if (ctx.state === 'closed') {
+      for (const t of stream.getTracks()) t.stop();
+      return;
+    }
     this.stream = stream;
-    const ctx = this.ctx,
-      anal = ctx.createAnalyser();
-    anal.fftSize = 2048;
+    const anal = ctx.createAnalyser();
+    anal.fftSize = vocal && ctx.sampleRate > 52000 ? 4096 : 2048;
     this.source = ctx.createMediaStreamSource(stream);
-    this.source.connect(anal);
+    if (vocal) {
+      // Filtra ruído grave e agudos antes de procurar o período de uma voz baixa.
+      const high = ctx.createBiquadFilter(), low = ctx.createBiquadFilter();
+      high.type = 'highpass';
+      high.frequency.value = 70;
+      low.type = 'lowpass';
+      low.frequency.value = 1500;
+      const gain = ctx.createGain();
+      gain.gain.value = 10;
+      this.silent = ctx.createGain();
+      this.silent.gain.value = 0;
+      // Mantém o processamento ativo em navegadores móveis sem retornar a voz.
+      this.source.connect(high).connect(low).connect(gain).connect(anal)
+        .connect(this.silent).connect(ctx.destination);
+    } else this.source.connect(anal);
     const data = new Float32Array(anal.fftSize);
     const track = stream.getAudioTracks()[0];
     track.onended = track.onmute = () => {
@@ -128,8 +147,13 @@ class Sound {
     this.interval = setInterval(() => {
       anal.getFloatTimeDomainData(data);
       const now = this.now() - data.length / (2 * ctx.sampleRate);
-      const p = MUSIC.detect(data, ctx.sampleRate);
-      onSignal(p, now);
+      let p = MUSIC.detect(data, ctx.sampleRate, vocal ? .72 : .82);
+      let peak = 0;
+      if (vocal) {
+        if (p && (p.hz < 65 || p.hz > 1150)) p = null;
+        for (const v of data) peak = Math.max(peak, Math.abs(v));
+      }
+      onSignal(p, now, peak);
       const attack = this.listener.sample(p, now, this.offset);
       if (attack) onNote(attack.m, attack.time);
     }, 16);
@@ -137,6 +161,7 @@ class Sound {
   closeMic() {
     clearInterval(this.interval);
     this.source?.disconnect();
+    this.silent?.disconnect();
     for (const track of this.stream?.getTracks() || []) track.stop();
     this.stream = null;
   }

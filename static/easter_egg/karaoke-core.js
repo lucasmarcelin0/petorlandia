@@ -70,6 +70,7 @@ const KARAOKE = (() => {
     constructor(score, reference) {
       this.notes = score.notes;
       this.reference = reference;
+      this.levels = [];
       this.lastTime = 0;
       this.stats = this.notes.map(() => ({ voiced: 0, tuned: 0, strength: 0, offset: null }));
     }
@@ -100,7 +101,14 @@ const KARAOKE = (() => {
       if (this.octave == null || Math.abs(delta - this.octave) > 10)
         this.octave = 12 * Math.round(delta / 12);
       const cents = Math.round(100 * (delta - this.octave));
-      const db = 20 * Math.log10(signal.rms / this.reference);
+      // Ajusta a referência nas primeiras vogais, já durante a música.
+      if (this.reference == null) {
+        this.levels.push(signal.rms / 10 ** (n.db / 20));
+        this.levels.sort((a, b) => a - b);
+        if (this.levels.length >= 24) this.reference = this.levels[12];
+      }
+      const baseline = this.reference ?? this.levels[Math.floor(this.levels.length / 2)];
+      const db = 20 * Math.log10(signal.rms / baseline);
       const tuned = Math.abs(cents) <= pitchTolerance;
       const strength = Math.abs(db - n.db) <= volumeTolerance;
       s.voiced += dt;

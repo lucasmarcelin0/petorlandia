@@ -211,14 +211,48 @@ def test_karaoke(page):
         throw new DOMException('Bloqueado', 'NotAllowedError');
       };
     }""")
+    assert page.locator('.pick').count() >= 25
+    page.fill('#search', 'secchin serasa')
+    assert page.locator('.pick').count() == 1
+    click('.heart')
+    click('.pick')
+    page.wait_for_selector('iframe')
+    assert ev("document.querySelector('iframe').src.includes('/embed/70-y9nXCVwU')")
+    assert 'Serasa%20do%20Amor' in page.get_attribute('#spotify', 'href')
+    click('#backSongs')
+    page.wait_for_selector('#library')
+    assert not page.locator('iframe').count()
+    page.fill('#search', '')
+    click('.filters button:last-child')
+    assert page.locator('.pick').count() == 1
+    click('.filters button:first-child')
+    click('.pick')
+    page.wait_for_selector('iframe')
+    assert ev("$('hitTitle').textContent === 'All of Me'")
+    assert ev("document.querySelector('iframe').src.includes('/embed/dnASBEzJugI')")
+    click('#original')
+    assert ev("document.querySelector('iframe').src.includes('/embed/450p7goxZqg')")
+    click('#trainTab')
     page.select_option('#song', label='Ode à alegria')
     page.select_option('#key', '-5')
     page.select_option('#speed', '.75')
+    # A guia usa o player nativo e precisa andar sem microfone ou AudioContext.
     click('#listen')
-    page.wait_for_function('session.zero > 0')
-    assert ev('requests === 0 && score.notes[0].m === 59')
-    ev('session.zero = session.sound.now() - score.notes[8].start')
+    page.wait_for_function('position > .1')
+    assert ev('requests === 0 && score.notes[0].m === 59 && !session.guide.silent')
+    ev('session.guide.audio.currentTime = session.guide.intro + score.notes[8].start + .1')
     page.wait_for_function('$("line").textContent.includes("Vamos")')
+    click('#stop')
+    # Simula play() pendente para sempre, como em navegadores internos.
+    ev("""() => {
+      window.nativePlay = HTMLMediaElement.prototype.play;
+      HTMLMediaElement.prototype.play = () => new Promise(() => {});
+    }""")
+    click('#listen')
+    page.wait_for_function('session.guide.silent && position > -1.5')
+    ev('() => { HTMLMediaElement.prototype.play = nativePlay; }')
+    click('#retrySound')
+    page.wait_for_function('!session.guide.silent && session.guide.audio.currentTime > 2')
     click('#stop')
     click('#sing')
     page.wait_for_function('$("status").textContent.includes("bloqueado")')
@@ -241,31 +275,43 @@ def test_karaoke(page):
       window.osc = ctx.createOscillator();
       window.level = ctx.createGain();
       window.output = ctx.createMediaStreamDestination();
-      level.gain.value = .1;
+      level.gain.value = .003;
       osc.frequency.value = MUSIC.frequency(59);
       osc.connect(level).connect(output);
       navigator.mediaDevices.getUserMedia = async () => output.stream;
     }""")
     click('#sing')
-    page.wait_for_function('$("line").textContent.includes("Sustente")')
+    # A música já começa no silêncio. O volume está abaixo do limite do piano.
+    page.wait_for_function('session.guide && position > .04')
     ev('osc.start()')
-    page.wait_for_function('session.judge && !$("count").hidden')
-    ev('session.zero = session.sound.now()')
     page.wait_for_function('$("pitch").textContent === "Afinou!"')
     assert ev('!$("meter").hidden && !$("meter").querySelector("b").hidden')
     page.wait_for_function('session.judge.stats[0].tuned > .42')
-    ev('osc.frequency.value = MUSIC.frequency(57); level.gain.value = .03')
+    ev('osc.frequency.value = MUSIC.frequency(57); level.gain.value = .0015')
     page.wait_for_function('$("pitch").textContent.includes("Suba") && $("force").textContent === "Mais força"')
-    ev('osc.frequency.value = MUSIC.frequency(66); level.gain.value = .4')
+    ev('osc.frequency.value = MUSIC.frequency(66); level.gain.value = .014')
     page.wait_for_function('$("pitch").textContent.includes("Desça") && $("force").textContent === "Suavize"')
-    ev('session.zero = session.sound.now() - score.duration')
+    ev('session.guide.audio.currentTime = session.guide.audio.duration - .05')
     page.wait_for_function('$("line").textContent.includes("pontos")')
     assert ev("!session && output.stream.getAudioTracks()[0].readyState === 'ended'")
     assert ev('!$("review").hidden && $("excerpt").textContent.includes("Vamos")')
     click('#listen')
-    page.wait_for_function('session.zero > 0')
+    page.wait_for_function('session.guide && session.guide.audio.currentTime > .05')
     assert ev('$("review").hidden && $("staff").clientWidth > 0')
     click('#stop')
+    ev("""() => {
+      window.live = ctx.createMediaStreamDestination();
+      osc.frequency.value = 440;
+      level.connect(live);
+      navigator.mediaDevices.getUserMedia = async () => live.stream;
+    }""")
+    click('#hitsTab')
+    click('.pick')
+    click('#tune')
+    page.wait_for_function('$("liveNote").textContent === "Lá4"')
+    click('#backSongs')
+    page.wait_for_selector('#library')
+    assert ev("!mic && live.stream.getAudioTracks()[0].readyState === 'ended'")
     ev('osc.stop(); ctx.close()')
     print('Karaokê, guia, permissão, afinação, força e liberação do microfone: OK')
 
