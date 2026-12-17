@@ -101,14 +101,14 @@ class Sound {
     this.active.clear();
     this.pedal = false;
   }
-  async mic(onNote, onSignal, onLost) {
+  async mic(onNote, onSignal, onLost, { echoCancellation = false } = {}) {
     await this.ready();
     if (!navigator.mediaDevices?.getUserMedia)
       throw Error('Microfone indisponível. Use HTTPS ou teste com as teclas.');
     this.closeMic();
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: {
-        echoCancellation: false,
+        echoCancellation,
         noiseSuppression: false,
         autoGainControl: false,
       },
@@ -129,7 +129,7 @@ class Sound {
       anal.getFloatTimeDomainData(data);
       const now = this.now() - data.length / (2 * ctx.sampleRate);
       const p = MUSIC.detect(data, ctx.sampleRate);
-      onSignal(p);
+      onSignal(p, now);
       const attack = this.listener.sample(p, now, this.offset);
       if (attack) onNote(attack.m, attack.time);
     }, 16);

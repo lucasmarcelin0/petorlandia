@@ -198,6 +198,78 @@ def test_flow(page):
         print('Edição portátil: OK')
 
 
+def test_karaoke(page):
+    ev, click = page.evaluate, page.click
+    page.goto(URL + 'karaoke.html')
+    for w, h in [(320, 600), (390, 844), (844, 390), (1280, 800)]:
+        page.set_viewport_size({'width': w, 'height': h})
+        assert ev('document.documentElement.scrollWidth <= innerWidth')
+    ev("""() => {
+      window.requests = 0;
+      navigator.mediaDevices.getUserMedia = async () => {
+        requests++;
+        throw new DOMException('Bloqueado', 'NotAllowedError');
+      };
+    }""")
+    page.select_option('#song', label='Ode à alegria')
+    page.select_option('#key', '-5')
+    page.select_option('#speed', '.75')
+    click('#listen')
+    page.wait_for_function('session.zero > 0')
+    assert ev('requests === 0 && score.notes[0].m === 59')
+    ev('session.zero = session.sound.now() - score.notes[8].start')
+    page.wait_for_function('$("line").textContent.includes("Vamos")')
+    click('#stop')
+    click('#sing')
+    page.wait_for_function('$("status").textContent.includes("bloqueado")')
+    assert ev('requests === 1 && !session')
+
+    # A permissão pode chegar depois de Parar.
+    ev("""() => {
+      window.ctx = new AudioContext();
+      window.late = ctx.createMediaStreamDestination();
+      navigator.mediaDevices.getUserMedia = () => new Promise(r => window.grant = r);
+    }""")
+    click('#sing')
+    page.wait_for_function('!!window.grant')
+    click('#stop')
+    ev('grant(late.stream)')
+    page.wait_for_function("late.stream.getAudioTracks()[0].readyState === 'ended'")
+    assert ev('!session')
+
+    ev("""() => {
+      window.osc = ctx.createOscillator();
+      window.level = ctx.createGain();
+      window.output = ctx.createMediaStreamDestination();
+      level.gain.value = .1;
+      osc.frequency.value = MUSIC.frequency(59);
+      osc.connect(level).connect(output);
+      navigator.mediaDevices.getUserMedia = async () => output.stream;
+    }""")
+    click('#sing')
+    page.wait_for_function('$("line").textContent.includes("Sustente")')
+    ev('osc.start()')
+    page.wait_for_function('session.judge && !$("count").hidden')
+    ev('session.zero = session.sound.now()')
+    page.wait_for_function('$("pitch").textContent === "Afinou!"')
+    assert ev('!$("meter").hidden && !$("meter").querySelector("b").hidden')
+    page.wait_for_function('session.judge.stats[0].tuned > .42')
+    ev('osc.frequency.value = MUSIC.frequency(57); level.gain.value = .03')
+    page.wait_for_function('$("pitch").textContent.includes("Suba") && $("force").textContent === "Mais força"')
+    ev('osc.frequency.value = MUSIC.frequency(66); level.gain.value = .4')
+    page.wait_for_function('$("pitch").textContent.includes("Desça") && $("force").textContent === "Suavize"')
+    ev('session.zero = session.sound.now() - score.duration')
+    page.wait_for_function('$("line").textContent.includes("pontos")')
+    assert ev("!session && output.stream.getAudioTracks()[0].readyState === 'ended'")
+    assert ev('!$("review").hidden && $("excerpt").textContent.includes("Vamos")')
+    click('#listen')
+    page.wait_for_function('session.zero > 0')
+    assert ev('$("review").hidden && $("staff").clientWidth > 0')
+    click('#stop')
+    ev('osc.stop(); ctx.close()')
+    print('Karaokê, guia, permissão, afinação, força e liberação do microfone: OK')
+
+
 if __name__=='__main__':
     with sync_playwright() as engine:
         browser=engine.chromium.launch(executable_path=os.getenv('CHROMIUM') or shutil.which('chromium'))
@@ -208,6 +280,7 @@ if __name__=='__main__':
         page.route('**/*',serve)
         try:
             test_flow(page)
+            test_karaoke(page)
             assert not errors, errors
         finally:
             if errors:
