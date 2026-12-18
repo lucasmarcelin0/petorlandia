@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="pt-BR"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex,nofollow"><title>O caminho da bile • PetOrlândia</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:light;--text:#103949;--dark:#092936;--muted:#466572;--line:#d5e4e3;--teal:#076c61;--light:#e1f6ee;--white:#fff}
+body{margin:0;background:#f3f8f7;color:var(--text);font:17px/1.48 system-ui,-apple-system,Arial,sans-serif}
+h1,h2,p{margin:0}h1,h2{line-height:1.16;letter-spacing:-.035em}
+h1{font-weight:680;font-size:clamp(30px,3.3vw,48px)}
+h2{font-size:23px}
+button,select{border:0;background:none;color:inherit;font:inherit;cursor:pointer}button{display:inline-flex;align-items:center;justify-content:center;gap:9px;border-radius:10px;padding:8px}
+button:hover{background:#e9f3f2}button:focus-visible,a:focus-visible,input:focus-visible,summary:focus-visible,select:focus-visible{outline:3px solid #e79625;outline-offset:2px}
+svg{width:23px;height:23px;fill:none;stroke:currentColor;stroke-width:1.85;stroke-linecap:round;stroke-linejoin:round;flex:none}
+header{background:white;border-bottom:1px solid var(--line)}
+.wrap{width:min(1320px,92vw);margin:auto}
+nav,.line,.left,.actions,.tools{display:flex;align-items:center}
+nav,.line,.actions{justify-content:space-between}
+nav{height:74px;font-size:16px;font-weight:600;color:var(--teal)}
+.brand{display:flex;align-items:center;gap:13px;font-size:20px;font-weight:680;color:var(--text);letter-spacing:-.04em}
+.logo{width:41px;height:41px;stroke:#afffe4;background:#04695f;border-radius:14px}
+main{padding:36px 0 56px}
+.intro{margin-bottom:27px}.intro p{margin-top:9px;font-size:18px;color:var(--muted)}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) 334px;gap:24px;align-items:start}
+.player{background:#061628;border-radius:21px;overflow:hidden;box-shadow:0 9px 24px #13354813;color:white}
+video{display:block;width:100%;aspect-ratio:16/9;max-height:100%;cursor:pointer;background:#061628}
+.player:fullscreen{display:flex;flex-flow:column;align-items:center;justify-content:center;border-radius:0}
+.player:fullscreen video{height:calc(100vh - 89px)}
+.player:fullscreen .controls{width:min(100%,156vh)}
+.controls{padding:0 20px 14px}
+.controls button{min-width:41px;min-height:42px}
+.controls button:hover{background:#204153}
+.controls select{height:42px;padding:4px 3px;border-radius:6px;font-size:16px;text-align:center;font-weight:600}
+option{background:#0e2c3f}
+.seek{position:relative;height:25px;display:flex;align-items:center}
+input[type=range]{appearance:none;cursor:pointer;width:100%;margin:0;border-radius:8px;background:linear-gradient(to right,#75e4c7 var(--pos,0%),#395264 var(--pos,0%));height:6px}
+input::-webkit-slider-thumb{appearance:none;width:16px;height:16px;border-radius:50%;background:#72eac9;box-shadow:0 1px 5px #0004}
+input::-moz-range-thumb{width:16px;height:16px;border:0;border-radius:50%;background:#72eac9}
+.left,.tools{gap:6px}
+#play{background:#82ebce;color:#062731;border-radius:50%;height:46px;width:46px;margin-right:4px}
+#play:hover{background:white}
+#timer{font-variant-numeric:tabular-nums;margin:0 6px;font-size:15px;color:#dbefef}
+.card{background:white;border:1px solid var(--line);border-radius:20px}
+aside{padding:22px 14px 15px}
+aside h2{padding:0 9px 14px;font-size:22px}
+.track{width:100%;text-align:left;justify-content:flex-start;gap:13px;padding:13px 11px;margin:2px 0;border-radius:13px}
+.track .number{border:1px solid var(--line);border-radius:50%;width:36px;height:36px;display:grid;place-items:center;font-size:14px;font-weight:bold;color:var(--muted);flex:none;font-variant-numeric:tabular-nums}
+.track b{font-weight:620;font-size:16px;display:block}
+.track small{font-size:14px;color:var(--muted);display:block;line-height:1.6}
+.track[aria-current]{background:var(--light);color:#08594f}
+.track[aria-current] .number{color:white;background:var(--teal);border-color:var(--teal)}
+.track[aria-current] small{color:var(--teal)}
+.track svg{width:18px}
+#reading{padding:21px 24px;margin-top:19px}
+#reading h2{font-size:16px;font-weight:680;letter-spacing:0;color:var(--teal)}
+#caption{font-size:21px;margin-top:7px}
+#reading.big #caption{font-size:28px}
+#size{font-size:15px;font-weight:600;color:var(--teal);padding:4px 7px}
+#size[aria-pressed=true]{background:var(--light)}
+.notes{display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-top:27px}
+.notes .card{padding:26px 29px}
+.notes h2{font-size:21px;display:flex;gap:12px;align-items:center;margin-bottom:16px}
+.notes svg{color:var(--teal)}
+.notes p,.notes li,dialog p{color:#335563;font-size:16px}
+.notes p+p,dialog p+p{margin-top:12px}
+ol{margin:0;padding-left:23px}li+li{margin-top:9px}li::marker{color:var(--teal);font-weight:700}
+details{margin-top:22px;border-top:1px solid var(--line);padding:18px 0}
+summary{font-size:17px;font-weight:650;cursor:pointer;color:var(--teal)}
+details button{display:flex;align-items:start;text-align:left;margin:10px 0;width:100%;justify-content:start;gap:15px;font-size:16px}
+time{color:var(--teal);font-weight:650}
+footer{font-size:14px;color:var(--muted)}
+dialog{margin:auto;padding:27px;max-width:min(92vw,590px);border-radius:23px;color:var(--text);border:none}
+dialog::backdrop{background:#00152299}
+dialog h2{font-size:26px}dialog h3{font-size:17px;margin:22px 0 6px}dialog .line{margin-bottom:14px}
+a{color:var(--teal);text-underline-offset:3px}
+@media(max-width:1080px){.layout{grid-template-columns:minmax(0,1fr) 280px;gap:15px}aside{padding:18px 9px 9px}.track{padding:10px 7px;gap:8px}.track b{font-size:15px}}
+@media(max-width:880px){.layout,.notes{display:block}.notes .card,aside{margin-top:17px}#chapters{display:grid;grid-template-columns:1fr 1fr}aside{padding:19px 13px 12px}main{padding:25px 0}.intro{margin-bottom:18px}}
+@media(max-width:570px){.wrap{width:93vw}nav{height:62px;font-size:14px}.brand{font-size:17px;gap:8px}.logo{width:35px;height:35px;border-radius:11px}.intro p{font-size:16px}.player{border-radius:14px}.controls{padding:0 10px 9px}.controls button,#play{min-width:34px;min-height:36px;width:36px;height:36px;padding:5px}.left,.tools{gap:2px}#timer{font-size:13px;margin:0 2px}.controls select{font-size:14px;width:51px;height:35px;padding:0}.controls svg{width:20px}#reading,.notes .card{padding:16px}#reading{margin-top:12px}#reading h2,#size{font-size:14px}#caption{font-size:18px}#reading.big #caption{font-size:23px}#chapters{display:block}.track{padding:9px 12px}.track b{font-size:17px}.track small{font-size:14px}nav button{gap:5px}h1{font-size:28px}}
+@media(max-width:395px){.opt{display:none}nav button{padding:5px}#timer{font-size:12px}.controls select{width:47px}.brand{font-size:16px}.tools,.left{gap:0}.controls button,#play{min-width:30px;width:32px}}
+</style></head>
+<body><header><nav class="wrap"><div class="brand"><svg viewBox="0 0 40 40" class="logo"><path d="M21 32V20Q21 14 13 11M21 24Q21 18 29 14M21 28Q11 27 10 20Q18 19 21 28M21 20Q22 8 31 8Q31 18 21 20M14 12L11 9" stroke-width="2.1"/></svg>Guia da família</div><button id="about" aria-haspopup="dialog"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v.6"/></svg>Sobre o guia</button></nav></header>
+<main class="wrap">
+<div class="intro"><h1>A retirada do cálculo biliar</h1><p>Entenda onde a pedra pode ficar e como a endoscopia pode ajudar.</p></div>
+<div class="layout">
+<div>
+<section class="player" aria-label="Animação em 3D" id="player">
+<video playsinline preload="metadata" poster="bile-capa.jpg" id="film" aria-label="O caminho da bile. Com narração e legendas em português."></video>
+<div class="controls">
+<div class="seek"><input type="range" min="0" max="196.5" step=".1" value="0" aria-label="Posição do vídeo" id="seek"></div>
+<div class="actions"><div class="left">
+<button id="play" aria-label="Reproduzir"></button>
+<button id="back" title="Voltar 10 segundos" aria-label="Voltar 10 segundos"><svg viewBox="0 0 24 24"><path d="M4 9a9 9 0 1 1-.5 6M4 3v6h6"/><text stroke="none" x="6.2" y="16" font-family="Arial" font-size="10" font-weight="700" fill="currentColor">10</text></svg></button>
+<button class="opt" id="next" aria-label="Próximo capítulo" title="Próximo capítulo"><svg viewBox="0 0 24 24"><path d="M5 5v14l11-7zM19 5v14"/></svg></button>
+<span id="timer">0:00 / 3:16</span></div>
+<div class="tools">
+<select id="speed" aria-label="Velocidade da narração" title="Velocidade"><option value=".75">0,75×</option><option value=".9">0,9×</option><option value="1" selected>1×</option><option value="1.25">1,25×</option><option value="1.5">1,5×</option></select>
+<button id="mute" aria-label="Silenciar"></button>
+<button id="full" title="Tela cheia" aria-label="Tela cheia"><svg viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5M9 20H4v-5"/></svg></button>
+</div></div></div></section>
+<p id="problem" hidden>Não foi possível carregar o vídeo. <a href="bile.mp4">Abrir o MP4 diretamente</a> ou consulte a transcrição abaixo.</p>
+<div class="card" id="reading"><div class="line"><h2>Texto da narração</h2><button id="size" aria-pressed="false">Ampliar texto</button></div><p id="caption"></p></div>
+</div>
+<aside class="card"><h2>Capítulos</h2><div id="chapters"></div></aside>
+</div>
+<div class="notes">
+<section class="card"><h2><svg viewBox="0 0 24 24"><path d="M6 2h9l5 5v15H4V2h2zm8 0v6h6M8 12h8m-8 5h6"/></svg>O que o vídeo mostra</h2>
+<p>A bile é um líquido produzido pelo fígado. Uma pedra no canal da bile pode dificultar sua passagem até o intestino.</p>
+<p>A posição da pedra é ilustrativa. A CPRE é uma das opções de tratamento. A necessidade de ampliar a saída do canal ou usar um balão depende da avaliação médica.</p></section>
+<section class="card"><h2><svg viewBox="0 0 24 24"><path d="M4 17H2V4h20v13H11l-6 5v-5Zm3-7h.1m4.9 0h.1m4.9 0h.1"/></svg>Perguntas para a consulta</h2><ol><li>Em que parte do canal está a pedra? Ela dificulta a passagem da bile?</li><li>Qual é o procedimento previsto e quais são os benefícios e riscos no meu caso?</li><li>Que cuidados vou precisar ter depois? Quais sinais exigem atendimento imediato?</li></ol></section>
+</div>
+<details><summary>Ler a narração completa</summary><div id="all"></div></details>
+<footer><p><a href="/surpresa">← Voltar à área de surpresas</a></p><br>Material educativo para a família. A equipe responsável pode explicar como o tratamento se aplica ao seu caso.</footer>
+</main>
+<dialog id="info" aria-labelledby="title"><div class="line"><h2 id="title">Sobre o guia</h2><button aria-label="Fechar" id="closeInfo"><svg viewBox="0 0 24 24"><path d="M5 5l14 14M19 5 5 19"/></svg></button></div>
+<p>Este modelo 3D mostra uma anatomia simplificada. Os canais aparecem ampliados e os órgãos são vistos em transparência ou em corte para facilitar a compreensão. Na vista de frente, o lado direito da pessoa aparece à esquerda da tela.</p>
+<h3>Como interpretar o exemplo</h3>
+<p>CPRE significa colangiopancreatografia retrógrada endoscópica. A simulação de raios X, a ampliação da saída da bile e o balão ilustram possibilidades. O plano individual depende do laudo e da avaliação médica.</p>
+<h3>Quando procurar ajuda</h3>
+<p>Se houver dor abdominal forte ou persistente, febre, calafrios ou pele e olhos amarelados, procure atendimento médico urgente.</p>
+<h3>Sobre a animação</h3>
+<p>A animação representa a anatomia humana de forma simplificada. A voz é sintética, em português brasileiro (Piper, voz Faber).</p>
+<h3>Leitura complementar em inglês</h3>
+<p><a href="https://www.niddk.nih.gov/health-information/diagnostic-tests/endoscopic-retrograde-cholangiopancreatography" rel="noopener noreferrer" target="_blank">NIDDK • Como funciona a CPRE</a></p>
+<p><a href="https://www.niddk.nih.gov/health-information/digestive-diseases/gallstones/symptoms-causes" rel="noopener noreferrer" target="_blank">NIDDK • Sinais e sintomas dos cálculos biliares</a></p></dialog>
+<script>
+const times=[0, 7.0, 15.0, 24.5, 34.0, 41.5, 50.0, 58.5, 67.5, 76.0, 85.0, 94.0, 106.0, 115.0, 121.0, 129.0, 140.0, 149.5, 160.0, 167.5, 175.5, 186.0, 196.5],chapters=[[0, "Introdução"], [3, "O sistema biliar"], [8, "A pedra no canal"], [11, "Como pode ser a CPRE"], [16, "A retirada da pedra"], [20, "Riscos e dúvidas"]],story=[["O caminho da bile", "Vamos ver onde fica o canal da bile e como a endoscopia pode ajudar a retirar uma pedra."], ["O que é um cálculo?", "Quando componentes da bile se juntam e endurecem, podem formar pequenas pedras. São os cálculos biliares."], ["Como acompanhar a animação", "Vamos ampliar os canais para ver por dentro. As cores ajudam a distinguir os órgãos. A posição da pedra é ilustrativa."], ["Onde a bile é produzida", "O fígado fica principalmente do lado direito do corpo. Ele produz a bile, um líquido que ajuda a digerir as gorduras."], ["Uma reserva de bile", "A vesícula fica debaixo do fígado. Ela guarda parte da bile e a libera durante a digestão."], ["Os canais da bile", "Veja os pontos amarelos. Eles mostram a bile passando pelos canais, chamados ductos biliares."], ["A chegada ao intestino", "O canal principal, chamado colédoco, leva a bile ao duodeno. É a primeira parte do intestino delgado."], ["O pâncreas", "Perto dali fica o pâncreas. Ele também produz um líquido que ajuda na digestão e chega ao duodeno por outro canal."], ["Uma pedra no canal", "Um cálculo é uma pedra que pode se formar na vesícula e sair dela. Aqui, a posição da pedra é só um exemplo."], ["Quando a bile encontra um obstáculo", "Se a pedra fica presa, a bile pode se acumular. Isso pode causar dor e deixar a pele e os olhos amarelados."], ["Por que retirar a pedra?", "O bloqueio também pode levar a uma infecção ou à inflamação do pâncreas. A retirada busca liberar a passagem da bile."], ["Uma possibilidade de tratamento", "Uma opção é a CPRE. Ela combina endoscopia e raios X. A equipe médica avalia se essa é a técnica mais adequada para cada pessoa."], ["Pela boca e pelo esôfago", "Com a pessoa sob sedação ou anestesia, o médico passa pela boca um tubo flexível com câmera. É o endoscópio."], ["Do estômago ao duodeno", "O aparelho desce pelo esôfago, atravessa o estômago e chega ao duodeno."], ["Onde o canal se abre", "A câmera ajuda a localizar a papila. É uma pequena abertura na parede do duodeno, por onde sai a bile."], ["Como a equipe enxerga a pedra", "Um tubo fino leva contraste ao canal. Nos raios X, o contraste desenha os ductos. A pedra pode aparecer como uma falha nesse desenho."], ["Quando é preciso ampliar a saída", "Se for necessário, o médico pode fazer uma pequena abertura no músculo da saída do canal. Isso se chama esfincterotomia."], ["Um exemplo com balão", "Neste exemplo, um pequeno balão se enche atrás da pedra. Outra opção é usar uma cesta. A escolha depende do caso."], ["A saída da pedra", "Ao voltar em direção ao intestino, o balão conduz a pedra para fora do canal, até o duodeno."], ["O objetivo do tratamento", "Com o canal livre, a bile pode voltar a passar para o intestino. Às vezes é preciso outro procedimento."], ["Benefícios e riscos", "A CPRE tem riscos, como inflamação do pâncreas, sangramento, infecção ou perfuração. A equipe avalia esses riscos em cada caso."], ["Para conversar com a equipe", "Pergunte onde está a pedra, qual tratamento está previsto e quais cuidados serão necessários depois. Vocês podem rever cada parte com calma."]];
+const el=id=>document.getElementById(id),v=el('film'),seek=el('seek'),play=el('play'),mute=el('mute'),player=el('player');
+const icon=p=>'<svg viewBox="0 0 24 24">'+p+'</svg>',go=icon('<path fill="currentColor" stroke="none" d="M6 3v18L21 12Z"/>'),pause=icon('<path stroke-width="4" d="M8 5v14m8-14v14"/>');
+const format=t=>Math.floor(t/60)+':'+String(Math.floor(t%60)).padStart(2,'0')
+const describe=(b,s)=>{b.title=s;b.setAttribute('aria-label',s)};
+const start=t=>{v.currentTime=t;v.play().catch(()=>{v.controls=true})};
+const toggle=()=>v.paused?start(v.ended?0:v.currentTime):v.pause();
+let prev=-1,current=0;
+const list=chapters.map(([index,name],j)=>{
+const b=document.createElement('button');b.className='track';b.innerHTML='<span class="number"></span><span><b>'+name+'</b><small>'+format(times[index])+'</small></span>';
+b.onclick=()=>start(times[index]);el('chapters').append(b);return b
+});
+story.forEach(([title,s],i)=>{const b=document.createElement('button');b.innerHTML='<time>'+format(times[i])+'</time><span><strong>'+title+'</strong><br>'+s+'</span>';b.onclick=()=>{player.scrollIntoView({block:'center'});start(times[i])};el('all').append(b)});
+function update(){
+ const t=v.currentTime||0;
+ seek.value=t;seek.style.setProperty('--pos',100*t/times.at(-1)+'%');seek.setAttribute('aria-valuetext',format(t));el('timer').textContent=format(t)+' / '+format(times.at(-1));
+ const i=Math.min(story.length-1,times.findLastIndex(a=>a<=t));
+ if(i!==prev){prev=i;el('caption').textContent=story[i][1];current=chapters.findLastIndex(([a])=>a<=i);list.forEach((b,j)=>{if(j===current)b.setAttribute('aria-current','step');else b.removeAttribute('aria-current');b.firstChild.innerHTML=j===current?go:String(j+1).padStart(2,'0')});
+ describe(el('next'),current===list.length-1?'Rever desde o início':'Próximo capítulo')}
+}
+function controls(){play.innerHTML=v.paused?go:pause;describe(play,v.ended?'Rever':v.paused?'Reproduzir':'Pausar');describe(mute,v.muted?'Ativar som':'Silenciar');mute.innerHTML=icon('<path d="M3 9h4l5-5v16l-5-5H3z"/>'+(v.muted?'<path d="M16 9l6 6m0-6-6 6"/>':'<path d="M16 8q3.5 4 0 8M19 5q6 7 0 14"/>'))}
+play.onclick=v.onclick=toggle;mute.onclick=()=>v.muted=!v.muted;el('back').onclick=()=>v.currentTime=Math.max(0,v.currentTime-10);el('next').onclick=()=>start(times[chapters[(current+1)%chapters.length][0]]);
+seek.oninput=()=>{v.currentTime=+seek.value;update()};el('speed').onchange=e=>v.playbackRate=+e.target.value;
+el('size').onclick=e=>{const large=el('reading').classList.toggle('big');e.target.setAttribute('aria-pressed',String(large));e.target.textContent=large?'Reduzir texto':'Ampliar texto'};
+el('about').onclick=()=>{v.pause();el('info').showModal()};el('closeInfo').onclick=()=>el('info').close()
+el('full').onclick=async()=>{try{if(document.fullscreenElement)await document.exitFullscreen();else if(player.requestFullscreen)await player.requestFullscreen();else if(v.webkitEnterFullscreen)v.webkitEnterFullscreen();else v.controls=true}catch{v.controls=true}};
+document.onfullscreenchange=()=>describe(el('full'),document.fullscreenElement?'Sair da tela cheia':'Tela cheia');
+document.addEventListener('keydown',e=>{if(e.target!==document.body||el('info').open)return;if(e.code==='Space'){e.preventDefault();toggle()}if(e.key==='ArrowRight'||e.key==='ArrowLeft')v.currentTime=Math.max(0,v.currentTime+(e.key==='ArrowRight'?10:-10))});
+for(const ev of ['pause','play','volumechange','ended'])v.addEventListener(ev,controls)
+v.ontimeupdate=v.onseeked=update;update();controls();
+v.addEventListener('error',()=>el('problem').hidden=false);
+v.src="bile.mp4";
+</script></body></html>

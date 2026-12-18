@@ -199,6 +199,15 @@
     }
     .card--ireverse:hover { border-color: rgba(59,130,246,.45); }
 
+    .card--bile {
+      --card-glow: radial-gradient(ellipse at 20% 0%, rgba(45,212,191,.16), transparent 65%);
+      --tag-bg: rgba(45,212,191,.15);
+      --tag-color: #99f6e4;
+      --btn-bg: linear-gradient(135deg,#0f766e,#115e59);
+      --btn-shadow: rgba(15,118,110,.35);
+    }
+    .card--bile:hover { border-color: rgba(45,212,191,.45); }
+
     .card-icon {
       font-size: 2.8rem; line-height: 1;
       filter: drop-shadow(0 4px 12px rgba(15,23,42,.5));
@@ -347,6 +356,21 @@
 
     <!-- Cards -->
     <div class="games-grid">
+
+      <a class="card card--bile" href="/surpresa/bile.html">
+        <span class="card-icon" aria-hidden="true">🩺</span>
+        <span class="card-tag">Saúde humana</span>
+        <div class="card-title">O caminho da bile</div>
+        <p class="card-desc">
+          Veja como a bile chega ao intestino e como a endoscopia pode
+          ajudar a retirar uma pedra do canal biliar.
+        </p>
+        <div class="card-meta">
+          <span class="card-chip">Animação 3D</span>
+          <span class="card-chip">Narração e legendas</span>
+        </div>
+        <span class="card-btn">Assistir ao vídeo →</span>
+      </a>
 
       <!-- Jogo 1: Desafio de Palitos (Nim) -->
       <a class="card card--nim" href="/surpresa/desafio.html">
