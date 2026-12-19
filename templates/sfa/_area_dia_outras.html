@@ -1,0 +1,21 @@
+<details class="mt-1">
+  <summary class="small text-secondary">Outra situação (sem WhatsApp, falar outro dia, não quer participar)</summary>
+  <div class="mt-2 d-grid gap-2">
+    {% call form_acao(item, 'sem_whatsapp') %}
+      <button class="btn btn-outline-secondary w-100" {% if demo %}disabled{% endif %}>O número não tem WhatsApp</button>
+    {% endcall %}
+    {% call form_acao(item, 'reagendar') %}
+      <div class="input-group">
+        <span class="input-group-text">Falar em</span>
+        <input type="date" name="proximo_contato" class="form-control" required min="{{ area.hoje.isoformat() }}">
+        <button class="btn btn-outline-secondary" {% if demo %}disabled{% endif %}>Combinar</button>
+      </div>
+    {% endcall %}
+    {% call form_acao(item, 'recusou') %}
+      <div class="input-group">
+        <input type="text" name="motivo" class="form-control" required maxlength="500" placeholder="O que a pessoa disse?">
+        <button class="btn btn-outline-danger" {% if demo %}disabled{% endif %}>Não quer participar</button>
+      </div>
+    {% endcall %}
+  </div>
+</details>

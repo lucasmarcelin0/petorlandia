@@ -1,0 +1,182 @@
+{% extends 'sfa/base.html' %}
+{% block title %}Contatos de hoje — SFA{% endblock %}
+{% block page_title %}Contatos de hoje{% endblock %}
+{% block head %}
+<style>
+  .dia-resumo .card { border: 0; border-radius: 14px; }
+  .dia-resumo .numero { font-size: 2rem; font-weight: 700; line-height: 1; }
+  .cartao-contato { border-radius: 14px; border-left: 6px solid #0d6efd; }
+  .cartao-contato.prazo-danger { border-left-color: #dc3545; }
+  .cartao-contato.prazo-warning { border-left-color: #fd7e14; }
+  .cartao-contato.prazo-success { border-left-color: #198754; }
+  .cartao-contato .tarefa { font-size: 1.05rem; font-weight: 600; }
+  .cartao-contato .btn-lg { font-size: 1.05rem; }
+  .mensagem-pronta { white-space: pre-wrap; font-size: .9rem; background: #f6f8fa; border-radius: 10px; padding: .75rem; }
+  .etapa-badge { font-size: .85rem; }
+  .passo-num { display:inline-flex; width:1.6rem; height:1.6rem; border-radius:50%; background:#0d6efd; color:#fff;
+               align-items:center; justify-content:center; font-weight:700; margin-right:.4rem; font-size:.85rem; }
+</style>
+{% endblock %}
+{% block content %}
+{% set acao_url = url_for('sfa_routes.area_do_dia_registrar', token=token or None) %}
+{% macro form_acao(item, acao) %}
+<form method="post" action="{{ acao_url }}" class="js-form-acao">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="id_estudo" value="{{ item.paciente.id_estudo }}">
+  <input type="hidden" name="etapa" value="{{ item.etapa }}">
+  <input type="hidden" name="acao" value="{{ acao }}">
+  <input type="hidden" name="responsavel" value="">
+  {{ caller() }}
+</form>
+{% endmacro %}
+
+{% if demo %}
+<div class="alert alert-warning"><strong>Modo de demonstração.</strong> Esta tela está mostrando também casos de teste e casos de antes de {{ area.inicio_pesquisa.strftime('%d/%m/%Y') }}, só para conhecer o funcionamento. Os botões estão desligados: não mande mensagem para essas pessoas.
+  <a href="{{ url_for('sfa_routes.area_do_dia', token=token or None) }}">Voltar à lista real</a></div>
+{% endif %}
+
+<div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+  <div>
+    <h1 class="h4 mb-0">Hoje, {{ area.hoje.strftime('%d/%m/%Y') }}</h1>
+    <div class="text-muted small">Pesquisa SFA · só casos a partir de {{ area.inicio_pesquisa.strftime('%d/%m/%Y') }}</div>
+  </div>
+  <label class="small">Seu nome (fica salvo neste aparelho)
+    <input id="nome-responsavel" class="form-control form-control-sm" style="min-width:200px" value="{{ nome_usuario }}" placeholder="Ex.: Laiane" autocomplete="name">
+  </label>
+</div>
+
+<div class="row g-2 dia-resumo mb-3">
+  <div class="col-4"><div class="card card-body text-center bg-primary-subtle"><div class="numero">{{ area.fazer|length }}</div><div class="small">para fazer hoje</div></div></div>
+  <div class="col-4"><div class="card card-body text-center bg-danger-subtle"><div class="numero">{{ area.atrasados }}</div><div class="small">atrasados</div></div></div>
+  <div class="col-4"><div class="card card-body text-center bg-success-subtle"><div class="numero">{{ area.enviados_hoje }}</div><div class="small">enviados hoje</div></div></div>
+</div>
+
+<details class="card card-body mb-3">
+  <summary class="fw-semibold">Como usar esta tela (1 minuto)</summary>
+  <ol class="mt-2 mb-0">
+    <li>Comece pelo primeiro cartão: os atrasados aparecem primeiro.</li>
+    <li>Toque em <strong>Abrir no WhatsApp</strong>. A mensagem já vai escrita, com o link certo. Confira e envie.</li>
+    <li>Volte aqui e toque em <strong>Já enviei</strong>. O cartão sai da lista e passa para "Aguardando resposta".</li>
+    <li>Se a pessoa não responder em {{ area.dias_lembrete }} dia{{ 's' if area.dias_lembrete != 1 }}, o cartão volta sozinho para você lembrar.</li>
+    <li>Quando a pessoa responde o formulário, o caso some daqui sozinho. Não precisa marcar nada.</li>
+    <li>Número sem WhatsApp, pessoa que quer falar outro dia ou que não quer participar: use <strong>Outra situação</strong>. O supervisor vê tudo.</li>
+  </ol>
+  <p class="small text-muted mb-0 mt-2">T0 é a entrevista inicial. T7 e T30 são os acompanhamentos de 7 e de 30 dias, contados pelo calendário do estudo.</p>
+</details>
+
+<h2 class="h5 mt-4"><span class="passo-num">1</span>Fazer hoje</h2>
+{% for item in area.fazer %}
+{% set p = item.paciente %}
+<div class="card cartao-contato prazo-{{ item.prazo_cor }} mb-3 shadow-sm" id="caso-{{ p.id_estudo }}">
+  <div class="card-body">
+    <div class="d-flex flex-wrap justify-content-between gap-2 mb-1">
+      <span class="badge text-bg-primary etapa-badge">{{ item.nome_etapa }}</span>
+      <span class="badge text-bg-{{ item.prazo_cor }} etapa-badge">{{ item.prazo_rotulo }}</span>
+    </div>
+    <div class="h5 mb-0 mt-2">{{ p.nome or 'Sem nome' }}</div>
+    <div class="text-muted small mb-2">{{ p.id_estudo }}{% if item.telefone_exibicao %} · Tel. {{ item.telefone_exibicao }}{% endif %}{% if p.bairro %} · {{ p.bairro }}{% endif %}</div>
+    <p class="tarefa mb-2">{{ item.tarefa }}</p>
+    {% if item.t7_perdido %}<p class="small text-danger mb-2">O T7 não foi respondido. Agora vale o T30.</p>{% endif %}
+    {% if item.link_whatsapp %}
+    <div class="d-grid gap-2 d-sm-flex mb-2">
+      <a class="btn btn-success btn-lg js-abrir-whatsapp {% if demo %}disabled{% endif %}" href="{{ item.link_whatsapp }}" target="_blank" rel="noopener" {% if demo %}aria-disabled="true" tabindex="-1"{% endif %}>
+        <i class="fab fa-whatsapp me-1"></i> Abrir no WhatsApp
+      </a>
+      {% call form_acao(item, 'enviado') %}
+        <button class="btn btn-outline-primary btn-lg w-100 js-ja-enviei" {% if demo %}disabled{% endif %}><i class="fas fa-check me-1"></i> Já enviei</button>
+      {% endcall %}
+    </div>
+    <details class="mb-2">
+      <summary class="small">Ver ou copiar a mensagem</summary>
+      <div class="mensagem-pronta mt-2" id="msg-{{ p.id_estudo }}">{{ item.mensagem }}</div>
+      <button type="button" class="btn btn-sm btn-outline-secondary mt-2 js-copiar" data-alvo="msg-{{ p.id_estudo }}">Copiar mensagem</button>
+    </details>
+    {% elif not item.telefone %}
+    <div class="alert alert-secondary py-2 mb-2">Este caso está sem telefone no cadastro. O supervisor já foi avisado na área dele.</div>
+    {% else %}
+    <div class="alert alert-secondary py-2 mb-2">Não foi possível montar a mensagem. Avise o supervisor.</div>
+    {% endif %}
+    {% include 'sfa/_area_dia_outras.html' %}
+  </div>
+</div>
+{% else %}
+<div class="card card-body mb-3 text-center text-success"><i class="fas fa-circle-check fa-2x mb-2"></i>Nada para fazer agora. Bom trabalho!</div>
+{% endfor %}
+
+<h2 class="h5 mt-4"><span class="passo-num">2</span>Aguardando resposta</h2>
+<p class="small text-muted">Mensagem já enviada. Não precisa fazer nada: se a pessoa não responder, o cartão volta para "Fazer hoje" na data indicada.</p>
+{% for item in area.aguardando %}
+{% set p = item.paciente %}
+<div class="card card-body mb-2">
+  <div class="d-flex flex-wrap justify-content-between gap-2">
+    <div><strong>{{ p.nome or 'Sem nome' }}</strong> <span class="text-muted small">{{ p.id_estudo }}</span><br>
+      <span class="small">{{ item.etapa }} · enviado em {{ item.ultimo_envio.strftime('%d/%m') }} · lembrar em {{ item.lembrar_em.strftime('%d/%m') }}</span></div>
+    {% if item.enviado_hoje %}
+    {% call form_acao(item, 'desfazer') %}
+      <button class="btn btn-sm btn-link text-secondary" {% if demo %}disabled{% endif %}>Marquei por engano</button>
+    {% endcall %}
+    {% endif %}
+  </div>
+</div>
+{% else %}
+<p class="text-muted">Ninguém aguardando resposta.</p>
+{% endfor %}
+
+<h2 class="h5 mt-4"><span class="passo-num">3</span>Próximos dias</h2>
+<p class="small text-muted">Só para você se organizar. Esses cartões entram em "Fazer hoje" no dia certo.</p>
+{% for item in area.proximos %}
+{% set p = item.paciente %}
+<div class="card card-body mb-2 bg-light">
+  <div><strong>{{ item.quando.strftime('%d/%m') }}</strong> · {{ item.etapa }} · {{ p.nome or 'Sem nome' }} <span class="text-muted small">{{ p.id_estudo }}</span></div>
+  <div class="small text-muted">{{ item.motivo_espera }}</div>
+</div>
+{% else %}
+<p class="text-muted">Nada previsto para os próximos {{ 3 }} dias.</p>
+{% endfor %}
+
+<p class="small text-muted mt-4">
+  {% if not demo %}{{ area.fora_da_pesquisa }} cadastro(s) de antes de {{ area.inicio_pesquisa.strftime('%d/%m/%Y') }} ou de teste ficam fora desta lista.
+  <a href="{{ url_for('sfa_routes.area_do_dia', token=token or None, ver='todos') }}">Ver a tela em modo de demonstração</a>.{% endif %}
+  <a href="{{ url_for('sfa_routes.supervisao', token=token or None) }}">Área de supervisão</a>
+</p>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  var campo = document.getElementById('nome-responsavel');
+  var chave = 'sfa-area-dia-responsavel';
+  try { if (!campo.value && localStorage.getItem(chave)) campo.value = localStorage.getItem(chave); } catch (e) {}
+  campo.addEventListener('change', function () { try { localStorage.setItem(chave, campo.value.trim()); } catch (e) {} });
+  document.querySelectorAll('.js-form-acao').forEach(function (form) {
+    form.addEventListener('submit', function (ev) {
+      var nome = campo.value.trim();
+      if (!nome) { ev.preventDefault(); campo.focus(); campo.classList.add('is-invalid'); alertaNome(); return; }
+      try { localStorage.setItem(chave, nome); } catch (e) {}
+      form.querySelector('input[name=responsavel]').value = nome;
+    });
+  });
+  function alertaNome() {
+    if (document.getElementById('aviso-nome')) return;
+    var aviso = document.createElement('div');
+    aviso.id = 'aviso-nome'; aviso.className = 'invalid-feedback d-block';
+    aviso.textContent = 'Escreva seu nome aqui antes de marcar.';
+    campo.parentNode.appendChild(aviso);
+  }
+  document.querySelectorAll('.js-abrir-whatsapp').forEach(function (link) {
+    link.addEventListener('click', function () {
+      var cartao = link.closest('.cartao-contato');
+      var botao = cartao && cartao.querySelector('.js-ja-enviei');
+      if (botao) { botao.classList.remove('btn-outline-primary'); botao.classList.add('btn-primary'); }
+    });
+  });
+  document.querySelectorAll('.js-copiar').forEach(function (botao) {
+    botao.addEventListener('click', function () {
+      var texto = document.getElementById(botao.dataset.alvo).innerText;
+      if (navigator.clipboard) {
+        navigator.clipboard.writeText(texto).then(function () { botao.textContent = 'Copiada!'; });
+      }
+    });
+  });
+})();
+</script>
+{% endblock %}
