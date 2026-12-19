@@ -133,12 +133,53 @@
     .t-def { font-size: 10px; font-weight: 600; fill: #0f172a; }
     .t-sea { font-size: 13px; font-weight: 600; fill: rgba(226,232,240,.9); }
     .legend { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: .75rem; color: var(--muted); padding: 6px 6px 0; }
+    .t-base, .t-scroll { font-size: 14px; }
+    .terr.base-minha .hex { stroke: #fff; stroke-width: 3; }
+
+    /* Jogo pelo mapa: placar no topo, pop-up do território e barra de ações. */
+    .hud { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 4px 8px; }
+    .chip { display: inline-flex; align-items: center; gap: 4px; padding: 5px 10px; border-radius: 999px;
+      background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--border); font-size: .78rem; font-weight: 500;
+      color: var(--text); line-height: 1.2; }
+    button.chip { cursor: pointer; }
+    .chip b { color: #fff; }
+    .chip-warn { box-shadow: inset 0 0 0 1px rgba(248,113,113,.7); color: #fecaca; }
+    .chip-gold { box-shadow: inset 0 0 0 1px rgba(212,162,76,.7); }
+    .map-stage { position: relative; }
+    .pop { position: absolute; left: 6px; right: 6px; max-width: 380px; margin: 0 auto; z-index: 5;
+      background: rgba(15,23,42,.97); border: 1px solid rgba(212,162,76,.5); border-radius: 16px;
+      padding: 9px 11px; box-shadow: 0 14px 34px rgba(0,0,0,.5); overflow-y: auto; font-size: .82rem; }
+    .pop--top { top: 6px; }
+    .pop--bottom { bottom: 6px; }
+    .pop-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+    .pop-head h2 { flex: 1 1 auto; margin: 0; font-size: .92rem; }
+    .pop-x { padding: 3px 10px; font-size: .8rem; }
+    .pop .alloc { margin-top: 6px; padding: 6px 8px; gap: 6px; flex-wrap: nowrap; }
+    .pop .alloc button.round { width: 38px; height: 38px; flex: 0 0 auto; }
+    .pop .alloc .num { min-width: 28px; font-size: 1.25rem; }
+    .pop #allocLabel { font-size: .78rem; white-space: nowrap; }
+    .pop #allocMax { padding: 6px 10px; white-space: nowrap; margin-left: auto; }
+    .pop-more { margin-top: 6px; color: #cbd5e1; font-size: .78rem; line-height: 1.45; }
+    .pop-hint { margin-top: 4px; font-size: .74rem; color: var(--muted); }
+    .actbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 4px 2px; }
+    .actbar .buy { display: flex; gap: 6px; align-items: center; }
+    .act-free { font-size: .82rem; }
+    .act-warn { flex: 1 1 100%; font-size: .78rem; color: #fde68a; }
+    .act-confirm { margin-left: auto; }
+    .spy-row { margin: 8px 4px 0; padding: 8px 10px; border-radius: 14px; background: rgba(212,162,76,.1);
+      box-shadow: inset 0 0 0 1px rgba(212,162,76,.4); font-size: .8rem; }
+    .cfg { gap: 6px; }
+    .cfg > .small { flex: 1 1 100%; }
+    .cfg .num { min-width: 30px; text-align: center; font-size: 1.2rem; font-weight: 700; }
+    .cfg button.round { width: 38px; height: 38px; padding: 0; font-size: 1.2rem; }
+    .em-jogo .invite { order: 1; }
+    .em-jogo .rules-panel { order: 2; }
 
     .info { font-size: .86rem; line-height: 1.5; }
     .info b { color: #fff; }
 
     /* Recursos */
-    .res { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 6px; }
+    .res { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 6px; }
     .res div { background: var(--surface-2); border-radius: 12px; padding: 6px 4px; text-align: center; font-size: .72rem; color: var(--muted); }
     .res b { display: block; font-size: 1.05rem; color: #fff; }
 
@@ -174,10 +215,12 @@
       .wrap { padding: 12px 10px 32px; }
       .panel { padding: 13px; border-radius: 18px; }
       .map-panel { padding: 4px; }
+      .pop { padding: 8px 10px; font-size: .78rem; }
+      .act-confirm { flex: 1 1 auto; }
     }
   </style>
   <script src="/surpresa/socket.io.min.js"></script>
-  <script defer src="/surpresa/ilha.js?v=20261207c"></script>
+  <script defer src="/surpresa/ilha.js?v=20261219a"></script>
 </head>
 <body>
   <div class="wrap">
@@ -208,6 +251,13 @@
           <div class="status" id="winnerText"></div>
           <table class="placar"><thead><tr><th>Reino</th><th>Pontos</th><th>Territórios</th><th>Medalhas</th></tr></thead><tbody id="placarRows"></tbody></table>
         </div>
+        <div class="row cfg" id="cfgRow" style="margin-top:10px">
+          <span class="small">⚔️ Guerreiros iniciais de cada reino</span>
+          <button type="button" class="round" id="cfgMinus" aria-label="Menos guerreiros iniciais">−</button>
+          <span class="num" id="cfgNum">3</span>
+          <button type="button" class="round" id="cfgPlus" aria-label="Mais guerreiros iniciais">+</button>
+          <span class="row" id="cfgPresets" style="gap:4px"></span>
+        </div>
         <div class="row" style="margin-top:10px">
           <button type="button" class="btn-primary" id="startBtn">Começar partida</button>
           <button type="button" class="btn-small" id="addBotBtn">+ Robô</button>
@@ -219,27 +269,50 @@
 
     <div class="layout">
       <div class="side">
-        <section class="panel map-panel">
-          <svg id="mapa" viewBox="-250 -232 500 464" role="img" aria-label="Mapa da ilha"></svg>
+        <section class="panel map-panel" id="mapPanel">
+          <div class="hud hidden" id="hud"></div>
+          <div class="map-stage" id="mapStage">
+            <svg id="mapa" viewBox="-250 -232 500 464" role="img" aria-label="Mapa da ilha"></svg>
+            <div class="pop hidden" id="infoBox" role="dialog" aria-labelledby="infoTitle">
+              <div class="pop-head">
+                <h2 id="infoTitle">Território</h2>
+                <button type="button" class="btn-small pop-x" id="infoClose" aria-label="Fechar">✕</button>
+              </div>
+              <div class="info" id="infoText"></div>
+              <div class="alloc hidden" id="allocRow">
+                <span id="allocLabel" style="font-weight:600">💂 Defendendo aqui</span>
+                <button type="button" class="round" id="allocMinus" aria-label="Menos um">−</button>
+                <span class="num" id="allocNum">0</span>
+                <button type="button" class="round" id="allocPlus" aria-label="Mais um">+</button>
+                <button type="button" class="btn-small" id="allocMax">+ todos que sobram</button>
+              </div>
+              <div class="pop-hint hidden" id="allocHint"></div>
+              <div class="pop-more" id="infoMore"></div>
+            </div>
+          </div>
+          <div class="actbar hidden" id="actBar">
+            <span class="act-free" id="actFree"></span>
+            <div class="buy" id="buyGrid"></div>
+            <span class="total" id="buyTotal" style="margin:0"></span>
+            <button type="button" class="btn-small" id="spreadBtn">Espalhar livres</button>
+            <button type="button" class="btn-primary act-confirm" id="confirmBtn">✅ Confirmar turno</button>
+            <div class="info hidden" id="lockedText"></div>
+            <div class="act-warn hidden" id="actWarn"></div>
+          </div>
+          <div class="spy-row hidden" id="spyBox">
+            <div id="spyIntro">📜 Você tem o pergaminho do espião (uso único): veja a ordem de um reino assim que ele confirmar, antes de confirmar a sua.</div>
+            <div class="row" id="spyButtons" style="margin-top:6px"></div>
+            <div class="spy-list" id="spyList"></div>
+          </div>
+          <div class="err" id="mapError" role="alert"></div>
           <div class="row sea-row" id="seaBtns"></div>
           <div class="legend">
-            <span>🪙 ouro</span><span>📜 saber</span><span>⚔️ guerreiros</span><span>🏅 medalha</span><span>👑 coroa (tudo + medalha)</span><span>⛵ mar</span><span>🪓 vikings</span><span>🛡 defesa neutra</span><span>💂 guerreiros guardando</span><span style="color:#fde047">tracejado = dá para atacar</span><span style="color:#fda4af">vermelho = ataque marcado</span>
+            <span>🪙 ouro</span><span>⚔️ guerreiros (rende o nº do turno)</span><span>🏰 base</span><span>📜 pergaminho do espião (só 1)</span><span>🏅 medalha</span><span>👑 coroa (ouro + guerreiros + medalha)</span><span>⛵ mar</span><span>🪓 vikings</span><span>🛡 defesa neutra</span><span>💂 guerreiros guardando</span><span style="color:#fde047">tracejado = dá para atacar</span><span style="color:#fda4af">vermelho = ataque marcado</span>
           </div>
         </section>
         <section class="panel hidden" id="vikingBox">
           <h2>🪓 Vikings neste turno</h2>
           <ul class="report" id="vikingList"></ul>
-        </section>
-        <section class="panel hidden" id="infoBox">
-          <h2 id="infoTitle">Território</h2>
-          <div class="info" id="infoText"></div>
-          <div class="alloc hidden" id="allocRow">
-            <span id="allocLabel" style="font-weight:600">💂 Defendendo aqui</span>
-            <button type="button" class="round" id="allocMinus" aria-label="Menos um">−</button>
-            <span class="num" id="allocNum">0</span>
-            <button type="button" class="round" id="allocPlus" aria-label="Mais um">+</button>
-            <button type="button" class="btn-small" id="allocMax">+ todos que sobram</button>
-          </div>
         </section>
       </div>
 
@@ -255,21 +328,6 @@
           <h2>📋 Mural do turno</h2>
           <div class="army" id="armyLine"></div>
           <ul class="mural" id="mural"></ul>
-          <button type="button" class="btn-small" id="spreadBtn" style="margin:4px 0 12px">Espalhar os livres pelos meus territórios</button>
-          <h2 style="margin-top:6px">🛒 Compras</h2>
-          <div class="buy" id="buyGrid"></div>
-          <div class="total" id="buyTotal"></div>
-          <div class="row" style="margin-top:12px">
-            <button type="button" class="btn-primary" id="confirmBtn">Confirmar ordem</button>
-          </div>
-          <div class="info hidden" id="lockedText" style="margin-top:10px"></div>
-        </section>
-
-        <section class="panel hidden" id="spyBox">
-          <h2>📜 Espionagem</h2>
-          <div class="info" style="color:var(--muted)">Gaste 1 de saber para ver a ordem de outro reino assim que ele confirmar, antes de confirmar a sua.</div>
-          <div class="row" id="spyButtons" style="margin-top:8px"></div>
-          <div class="spy-list" id="spyList"></div>
         </section>
 
         <section class="panel hidden" id="reportBox">
@@ -293,18 +351,20 @@
       </div>
     </div>
 
-    <section class="panel">
+    <section class="panel rules-panel">
       <h2>Como jogar</h2>
       <ol class="rules">
-        <li>Cada reino começa num território sorteado, com 3 🪙, 3 ⚔️ guerreiros e 1 📜. Todos os territórios são numerados: terra de 1 a 19, mares de 20 a 23 (os navios ⛵).</li>
-        <li>Todo turno, cada território seu produz o recurso dele e o reino recruta 1 guerreiro novo, mais os guerreiros que os territórios ⚔️ produzem.</li>
+        <li>Antes de começar, o anfitrião escolhe com quantos ⚔️ guerreiros cada reino começa. Cada reino começa num território sorteado, com 3 🪙 e esses guerreiros. Todos os territórios são numerados: terra de 1 a 19, mares de 20 a 23 (os navios ⛵).</li>
+        <li>🏰 O território sorteado é a sua base. Se ela cair (para outro reino ou para os vikings), você está fora da partida, mesmo tendo outros territórios. Defenda a sua!</li>
+        <li>Todo turno, cada território seu produz o recurso dele e o reino recruta 1 guerreiro novo. Cada território ⚔️ rende o número do turno: 1 no turno 1, 2 no turno 2, 3 no turno 3, e assim por diante.</li>
         <li>🏅 Medalhas: alguns territórios (e o Castelo da Coroa, no 1) guardam uma medalha. Com 2 medalhas, seus recrutas do turno dobram; com 3 ou mais, triplicam.</li>
-        <li>Todos dão as ordens ao mesmo tempo: em qual território cada guerreiro fica defendendo, quais territórios atacar (quantos quiser) e o que comprar. O 📋 mural mostra tudo o que você já marcou e quantos guerreiros ainda estão livres.</li>
+        <li>Joga-se pelo mapa: toque num território para ver quantos guerreiros tem e, ali mesmo, pôr defensores (nos seus) ou atacar (nos tracejados). Embaixo do mapa ficam os guerreiros livres, a compra e o botão de confirmar o turno. Todos dão as ordens ao mesmo tempo; o 📋 mural resume o que você marcou.</li>
         <li>Para tomar um território, ataque com mais guerreiros que a defesa dele. Empate fica com quem defende. Quem vence fica com a diferença (4 contra 3 deixa 1 guardando) e a defesa cai inteira. Quem perde o ataque cai numa emboscada e perde os guerreiros que mandou.</li>
         <li>Se dois reinos atacarem o mesmo alvo, só o maior ataque luta; os outros caem. Ataques iguais se anulam.</li>
         <li>⛵ Quem domina um mar pode atacar qualquer costa banhada por ele, mesmo do outro lado da ilha. Toque no navio do mar (ou nos botões embaixo do mapa) para defender ou atacar.</li>
         <li>🪓 A partir do 3º turno, vikings saem de um território sem dono e atacam um território de cada reino no fim do turno. O ataque e o número de vikings aparecem já no começo do turno: deixe esse número ou mais defendendo para segurar. Se eles vencerem, o território fica sem dono.</li>
-        <li>Ouro compra: ⚔️ guerreiro 2 e 📜 saber 3. 📜 Saber: gaste 1 para espiar um reino e ver a ordem dele antes de confirmar a sua.</li>
+        <li>Ouro compra ⚔️ guerreiros, a 2 cada.</li>
+        <li>📜 Há um só pergaminho do espião na ilha, escondido num território neutro marcado no mapa. Quem conquistar esse território fica com ele e pode usá-lo uma vez para ver a ordem de um reino antes de confirmar a sua. Usado, ele some.</li>
         <li>Quem fica sem territórios está fora. Vence o último reino de pé ou, no turno 20, quem tiver mais pontos (3 por território, 2 por medalha e 5 pela Coroa).</li>
       </ol>
     </section>
