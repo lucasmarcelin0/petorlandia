@@ -492,3 +492,21 @@ def test_robo_defende_a_base_contra_o_maior_exercito_que_alcanca():
     assert ordem["defesa"].get("9", 0) >= 5
     _o, erro = g.validar_ordem(sala, b, ordem)
     assert erro is None
+
+
+def test_robo_conta_os_guerreiros_que_o_inimigo_pode_comprar():
+    # Humano no 8 com 3 guerreiros e 6 de ouro (compra mais 3); robô na base 9 com 10.
+    sala, (a, b) = _sala_pronta()
+    sala["jogadores"][b]["bot"] = True
+    _colocar(sala, a, "8")
+    _colocar(sala, b, "9")
+    sala["vikings"] = []
+    sala["jogadores"][a]["recursos"].update(soldados=3, ouro=6)
+    sala["jogadores"][b]["recursos"]["soldados"] = 10
+    ordem = g.ordem_do_robo(sala, b)
+    assert ordem["defesa"].get("9", 0) >= 6
+    # O humano compra tudo e ataca a base com 6: o robô segura.
+    _ordem(sala, a, compras={"soldados": 3}, ataques=[{"alvo": "9", "soldados": 6}])
+    sala["ordens"][b] = ordem
+    g.resolver_turno(sala)
+    assert sala["jogadores"][b]["vivo"] and sala["dono"]["9"] == b

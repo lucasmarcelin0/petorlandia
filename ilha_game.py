@@ -477,14 +477,17 @@ def ordem_do_robo(sala: dict, token: str) -> dict:
     meus = _territorios_de(sala, token)
     defesa = {}
     # Primeiro, a base: perder a base tira o reino da partida. Guarda o
-    # bastante para o maior exército inimigo que alcança a base (empate fica
-    # com quem defende).
+    # bastante para o maior exército inimigo que alcança a base, contando os
+    # guerreiros que ele ainda pode comprar neste turno (empate fica com quem
+    # defende).
     base = base_de(sala, token)
     if base in meus:
         ameaca = 1
         for outro in _vivos(sala):
             if outro != token and base in alvos_possiveis(sala, outro):
-                ameaca = max(ameaca, sala["jogadores"][outro]["recursos"]["soldados"])
+                rec = sala["jogadores"][outro]["recursos"]
+                compraveis = min(MAXIMO_COMPRA, rec.get("ouro", 0) // PRECOS["soldados"])
+                ameaca = max(ameaca, rec["soldados"] + compraveis)
         n = min(livres, ameaca)
         if n:
             defesa[base] = n
