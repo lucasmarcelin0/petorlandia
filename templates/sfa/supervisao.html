@@ -1,0 +1,103 @@
+{% extends 'sfa/base.html' %}
+{% block title %}Supervisão — SFA{% endblock %}
+{% block page_title %}Supervisão{% endblock %}
+{% block head %}
+<style>
+  .sup-resumo .card { border: 0; border-radius: 14px; }
+  .sup-resumo .numero { font-size: 2rem; font-weight: 700; line-height: 1; }
+  .sup-bloco { border-radius: 14px; }
+</style>
+{% endblock %}
+{% block content %}
+{% set a = s.area %}
+{% if demo %}
+<div class="alert alert-warning"><strong>Modo de demonstração.</strong> Inclui casos de teste e de antes de {{ s.inicio_pesquisa.strftime('%d/%m/%Y') }}.
+  <a href="{{ url_for('sfa_routes.supervisao', token=token or None) }}">Voltar aos casos da pesquisa</a></div>
+{% endif %}
+
+<div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+  <div>
+    <h1 class="h4 mb-0">Supervisão · {{ s.hoje.strftime('%d/%m/%Y') }}</h1>
+    <div class="text-muted small">Casos da pesquisa a partir de {{ s.inicio_pesquisa.strftime('%d/%m/%Y') }}</div>
+  </div>
+  <a class="btn btn-outline-primary" href="{{ url_for('sfa_routes.area_do_dia', token=token or None, ver='todos' if demo else None) }}"><i class="fab fa-whatsapp me-1"></i> Ver a tela da estagiária</a>
+</div>
+
+<div class="row g-2 sup-resumo mb-3">
+  <div class="col-6 col-md-3"><div class="card card-body text-center {% if s.precisa %}bg-danger-subtle{% else %}bg-success-subtle{% endif %}"><div class="numero">{{ s.precisa|length }}</div><div class="small">precisam de você</div></div></div>
+  <div class="col-6 col-md-3"><div class="card card-body text-center bg-primary-subtle"><div class="numero">{{ a.fazer|length }}</div><div class="small">contatos ainda por fazer hoje{% if a.atrasados %} ({{ a.atrasados }} atrasados){% endif %}</div></div></div>
+  <div class="col-6 col-md-3"><div class="card card-body text-center bg-success-subtle"><div class="numero">{{ s.feitos_hoje }}</div><div class="small">registros da equipe hoje</div></div></div>
+  <div class="col-6 col-md-3"><div class="card card-body text-center bg-info-subtle"><div class="numero">{{ s.respostas|length }}</div><div class="small">formulários respondidos em 7 dias</div></div></div>
+</div>
+
+<div class="card card-body sup-bloco mb-3">
+  <h2 class="h5">Precisa de você</h2>
+  {% for item in s.precisa %}
+  {% set p = item.paciente %}
+  <div class="border-bottom py-2">
+    <div><span class="badge text-bg-secondary">{{ item.etapa }}</span> <strong>{{ p.nome or 'Sem nome' }}</strong> <span class="text-muted small">{{ p.id_estudo }}{% if p.telefone %} · Tel. {{ p.telefone }}{% endif %}</span></div>
+    <div class="small">{{ item.motivo }} <strong>{{ item.acao }}.</strong>
+      <a href="{{ url_for('sfa_routes.paciente_detail', id_estudo=p.id_estudo, token=token or None) }}">Abrir ficha</a> ·
+      <a href="{{ url_for('sfa_routes.trabalho', episodio=p.id_estudo, token=token or None) }}">Contatos e datas</a></div>
+  </div>
+  {% else %}
+  <p class="text-success mb-0"><i class="fas fa-circle-check me-1"></i>Nada depende de você agora.</p>
+  {% endfor %}
+</div>
+
+<div class="card card-body sup-bloco mb-3">
+  <h2 class="h5">Contatos de hoje da estagiária</h2>
+  {% if a.fazer %}
+  <ul class="mb-1">
+    {% for item in a.fazer %}
+    <li><span class="badge text-bg-{{ item.prazo_cor }}">{{ item.prazo_rotulo }}</span> {{ item.etapa }} · {{ item.paciente.nome or 'Sem nome' }} <span class="text-muted small">{{ item.paciente.id_estudo }}</span></li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="mb-1 text-success">Todos os contatos de hoje foram feitos.</p>
+  {% endif %}
+  <p class="small text-muted mb-0">{{ a.aguardando|length }} aguardando resposta · {{ a.proximos|length }} previstos para os próximos dias.</p>
+</div>
+
+<div class="card card-body sup-bloco mb-3">
+  <h2 class="h5">O que a equipe registrou (últimos 7 dias)</h2>
+  {% if s.feitos %}
+  <div class="table-responsive"><table class="table table-sm align-middle mb-0">
+    <thead><tr><th>Quando</th><th>Quem</th><th>Participante</th><th>Etapa</th><th>O que aconteceu</th></tr></thead>
+    <tbody>
+    {% for f in s.feitos %}
+    <tr><td class="text-nowrap">{{ f.dia.strftime('%d/%m') }}</td><td>{{ f.contato.responsavel }}</td>
+      <td>{{ f.paciente.nome or 'Sem nome' }} <span class="text-muted small">{{ f.paciente.id_estudo }}</span></td>
+      <td>{{ f.contato.etapa }}</td><td>{{ f.rotulo }}{% if f.contato.proximo_contato %} ({{ f.contato.proximo_contato.strftime('%d/%m') }}){% endif %}{% if f.contato.motivo %}<br><span class="small text-muted">{{ f.contato.motivo }}</span>{% endif %}</td></tr>
+    {% endfor %}
+    </tbody></table></div>
+  {% else %}
+  <p class="text-muted mb-0">Nenhum registro nos últimos 7 dias.</p>
+  {% endif %}
+</div>
+
+<div class="card card-body sup-bloco mb-3">
+  <h2 class="h5">Formulários respondidos (últimos 7 dias)</h2>
+  {% for r in s.respostas %}
+  <div class="small">{{ r.dia.strftime('%d/%m') }} · {{ r.etapa }} · {{ r.paciente.nome or 'Sem nome' }} <span class="text-muted">{{ r.paciente.id_estudo }}</span></div>
+  {% else %}
+  <p class="text-muted mb-0">Nenhuma resposta nos últimos 7 dias.</p>
+  {% endfor %}
+</div>
+
+{% set n = s.andamento %}
+<div class="card card-body sup-bloco mb-3">
+  <h2 class="h5">Andamento da pesquisa</h2>
+  <div class="row g-2 text-center">
+    <div class="col-4 col-md"><div class="fw-bold fs-4">{{ n.casos }}</div><div class="small">casos</div></div>
+    <div class="col-4 col-md"><div class="fw-bold fs-4">{{ n.t0 }}</div><div class="small">T0 feitos</div></div>
+    <div class="col-4 col-md"><div class="fw-bold fs-4">{{ n.t7 }}</div><div class="small">T7 feitos</div></div>
+    <div class="col-4 col-md"><div class="fw-bold fs-4">{{ n.t30 }}</div><div class="small">T30 feitos</div></div>
+    <div class="col-4 col-md"><div class="fw-bold fs-4">{{ n.recusas }}</div><div class="small">recusas</div></div>
+    <div class="col-4 col-md"><div class="fw-bold fs-4">{{ n.perdas }}</div><div class="small">perdas</div></div>
+  </div>
+  {% if n.t7_perdidos %}<p class="small text-danger mt-2 mb-0">{{ n.t7_perdidos }} caso(s) passaram do T7 sem resposta e seguem para o T30.</p>{% endif %}
+  {% if not demo %}<p class="small text-muted mt-2 mb-0">{{ a.fora_da_pesquisa }} cadastro(s) de antes de {{ s.inicio_pesquisa.strftime('%d/%m/%Y') }} ou de teste não entram aqui.
+    <a href="{{ url_for('sfa_routes.supervisao', token=token or None, ver='todos') }}">Modo de demonstração</a></p>{% endif %}
+</div>
+{% endblock %}

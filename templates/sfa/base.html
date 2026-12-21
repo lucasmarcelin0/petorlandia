@@ -120,6 +120,8 @@
   {% set sfa_completo = sfa_acesso_completo is not defined or sfa_acesso_completo() %}
   {% if sfa_completo %}
   <ul class="nav flex-column mt-2">
+    <li class="nav-item"><a class="nav-link {% if request.endpoint == 'sfa_routes.area_do_dia' %}active{% endif %}" href="{{ url_for('sfa_routes.area_do_dia') }}"><i class="fab fa-whatsapp"></i> Contatos de hoje</a></li>
+    <li class="nav-item"><a class="nav-link {% if request.endpoint == 'sfa_routes.supervisao' %}active{% endif %}" href="{{ url_for('sfa_routes.supervisao') }}"><i class="fas fa-user-check"></i> Supervisão</a></li>
     <li class="nav-item"><a class="nav-link" href="{{ url_for('sfa_routes.trabalho') }}"><i class="fas fa-list-check"></i> Organização do trabalho</a></li>
     <li class="nav-item"><a class="nav-link" href="{{ url_for('sfa_routes.vigilancia_semanal') }}"><i class="fas fa-calendar-week"></i> Pacientes e larvas</a></li>
     <li class="nav-item">

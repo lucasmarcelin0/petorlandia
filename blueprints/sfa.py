@@ -3019,6 +3019,9 @@ _register_pilot_routes(bp, require_sfa_internal_access, _review_schema_loader)
 from blueprints.sfa_passos import register as _register_passos_routes
 _register_passos_routes(bp, require_sfa_internal_access)
 
+from blueprints.sfa_area_dia_routes import register as _register_area_dia_routes
+_register_area_dia_routes(bp, require_sfa_internal_access)
+
 from blueprints.sfa_simulacao import register as _register_simulacao_routes
 _register_simulacao_routes(bp, require_sfa_internal_access)
 
