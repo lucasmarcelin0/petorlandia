@@ -33,6 +33,8 @@
     "medalText", "vikingBox", "vikingList", "seaBtns", "myRes", "orderBox", "armyLine", "buyGrid", "buyTotal", "mural", "spreadBtn",
     "confirmBtn", "lockedText", "spyBox", "spyButtons", "spyList", "reportBox", "reportTitle", "reportList",
     "players", "kickBtn", "leaveBtn", "replayBtn",
+    "mapPanel", "hud", "mapStage", "infoClose", "infoMore", "allocHint", "actBar", "actFree", "actWarn",
+    "mapError", "cfgRow", "cfgMinus", "cfgNum", "cfgPlus", "cfgPresets", "spyIntro",
   ].forEach((id) => { el[id] = $(id); });
 
   el.inviteLink.textContent = linkConvite;
@@ -41,12 +43,13 @@
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
   const ICONES = { ouro: "🪙", saber: "📜", soldados: "⚔️" };
-  const NOMES_REC = { ouro: "ouro", saber: "saber", soldados: "guerreiros" };
+  // "saber" é o pergaminho do espião: há um só na ilha.
+  const NOMES_REC = { ouro: "ouro", saber: "pergaminho", soldados: "guerreiros" };
   // Neutros em tom de pergaminho: a cor forte fica só para os reinos.
   const COR_NEUTRA = "#e7dcc0";
   const COR_COROA_NEUTRA = "#f5e3a3";
-  const PRECOS = { soldados: 2, saber: 3 };
-  const COMPRAS = [["soldados", "⚔️ Guerreiro"], ["saber", "📜 Saber"]];
+  const PRECOS = { soldados: 2 };
+  const COMPRAS = [["soldados", "⚔️"]];
   const MULT = (m) => (m >= 3 ? 3 : m >= 2 ? 2 : 1);
 
   if (typeof window.io !== "function") {
@@ -63,7 +66,9 @@
   let ultimoRelatorioAnimado = null;
   let animando = false;
 
-  const novoRascunho = () => ({ compras: { soldados: 0, saber: 0 }, defesa: {}, ataques: {} });
+  const novoRascunho = () => ({ compras: { soldados: 0 }, defesa: {}, ataques: {} });
+  // Mostra o erro em cima (lobby) e embaixo do mapa (durante a partida).
+  const setErro = (msg) => { el.error.textContent = msg || ""; el.mapError.textContent = msg || ""; };
 
   // ------------------------------------------------------------------ util
   const jogadorPorId = (id) => (estado ? estado.jogadores.find((j) => j.id === id) : null);
@@ -71,7 +76,15 @@
   const dinDe = (tid) => (estado && estado.mapa ? estado.mapa.find((m) => m.id === tid) || null : null);
   const terr = (tid) => (mapa ? mapa.find((m) => m.id === tid) : null);
   const meuTerritorio = (tid) => { const d = dinDe(tid); return !!(d && estado && d.dono === estado.meu_id); };
-  const producaoTexto = (p) => Object.entries(p).map(([k, v]) => `${ICONES[k]} +${v}`).join(" ") || "nada";
+  // Território de guerreiros rende o número do turno; no lobby ainda não há turno.
+  const producaoSoldados = () => (estado && estado.producao_soldados ? estado.producao_soldados : null);
+  const producaoTexto = (p) => Object.entries(p).map(([k, v]) => {
+    if (k !== "soldados") return `${ICONES[k]} +${v}`;
+    const n = producaoSoldados();
+    return n ? `${ICONES[k]} +${n}` : `${ICONES[k]} + nº do turno`;
+  }).join(" ") || "nada";
+  const baseDe = (id) => { const j = jogadorPorId(id); return j ? j.base : null; };
+  const minhaBase = () => (estado && estado.no_jogo ? baseDe(estado.meu_id) : null);
   const vikingsEm = (tid) => (estado && estado.vikings ? estado.vikings.find((v) => v.alvo === tid) : null);
   const custoCompras = () => Object.entries(rascunho.compras).reduce((s, [k, v]) => s + v * PRECOS[k], 0);
   const exercito = () => { const me = eu(); return me && me.recursos ? me.recursos.soldados + rascunho.compras.soldados : 0; };
@@ -136,6 +149,7 @@
       const dono = din && din.dono ? jogadorPorId(din.dono) : null;
       const meu = dono && dono.id === estado.meu_id;
       const classes = ["terr"];
+      if (din && din.base && din.base === estado.meu_id) classes.push("base-minha");
       if (alvos.has(t.id)) classes.push("alvo");
       if (selecionado === t.id) classes.push("selecionado");
       if (rascunhoAtivo && rascunho.ataques[t.id]) classes.push("atacado");
@@ -186,6 +200,8 @@
       } else if (guarda != null) {
         no("text", { class: "t-def t-guard", x: cx, y: cy + 18 }, g).textContent = `💂${guarda}`;
       }
+      if (din && din.base) no("text", { class: "t-base", x: cx + 25, y: cy + 13 }, g).textContent = "🏰";
+      if (din && din.pergaminho) no("text", { class: "t-scroll", x: cx - 25, y: cy + 13 }, g).textContent = "📜";
       if (ataque) {
         no("circle", { cx: cx + 26, cy: cy - 22, r: 13, class: "atk-badge" }, g);
         no("text", { class: "t-atk-n", x: cx + 26, y: cy - 22 }, g).textContent = `⚔${ataque}`;
@@ -202,15 +218,31 @@
     camadaAnimacao = no("g", { class: "anim" }, svg);
   };
 
+  // Tocar de novo no mesmo território fecha o pop-up.
   const selecionar = (tid) => {
-    selecionado = tid;
+    selecionado = selecionado === tid ? null : tid;
     renderInfo();
     renderMares();
     if (!animando) desenharMapa();
-    // No celular o painel fica embaixo do mapa: traz ele para a vista.
-    if (window.innerWidth < 820 && el.infoBox.scrollIntoView) {
-      el.infoBox.scrollIntoView({ behavior: "smooth", block: "nearest" });
-    }
+  };
+  const fecharPopup = () => { if (selecionado) selecionar(selecionado); };
+
+  // O pop-up fica na metade do mapa oposta ao território tocado, para não cobri-lo.
+  const posicionarPopup = () => {
+    if (!selecionado || el.infoBox.classList.contains("hidden")) return;
+    const palco = el.mapStage.getBoundingClientRect();
+    const tela = el.mapa.getBoundingClientRect();
+    if (!palco.height || !tela.height) return;
+    const escala = tela.height / 464;
+    const [, cy] = centroDe(selecionado);
+    const ty = tela.top - palco.top + (cy + 232) * escala;
+    const raio = ((terr(selecionado) || {}).tipo === "mar" ? 30 : 46) * escala + 4;
+    const acima = ty - raio;
+    const abaixo = palco.height - ty - raio;
+    const emCima = acima > abaixo;
+    el.infoBox.classList.toggle("pop--top", emCima);
+    el.infoBox.classList.toggle("pop--bottom", !emCima);
+    el.infoBox.style.maxHeight = `${Math.max(150, Math.floor(emCima ? acima : abaixo) - 8)}px`;
   };
 
   // ---------------------------------------------------- painel do território
@@ -221,48 +253,68 @@
     const t = terr(selecionado);
     const din = dinDe(t.id);
     const dono = din && din.dono ? jogadorPorId(din.dono) : null;
-    el.infoTitle.textContent = `${t.tipo === "mar" ? "🌊" : "🏰"} ${t.id} · ${t.nome}`;
-    let html = `Produz <b>${producaoTexto(t.producao)}</b> por turno.<br>`;
+    const meu = !!(dono && estado && dono.id === estado.meu_id);
+    el.infoTitle.textContent = `${t.tipo === "mar" ? "🌊 " : ""}${t.id} · ${t.nome}`;
+    // Linha principal: de quem é e quantos guerreiros tem agora.
+    let html = "";
     if (dono) {
-      html += `Dono: <b style="color:${dono.cor}">${esc(dono.nome)}</b> · guerreiros guardando agora: <b>💂 ${din.guarnicao}</b>.`;
+      const guarda = meu && emOrdens() && rascunho ? (rascunho.defesa[t.id] || 0) : din.guarnicao;
+      html += meu
+        ? `<b>Seu</b> · 💂 <b>${guarda}</b> defendendo${emOrdens() && guarda !== din.guarnicao ? ` (estava ${din.guarnicao})` : ""}`
+        : `<b style="color:${dono.cor}">${esc(dono.nome)}</b> · 💂 <b>${din.guarnicao}</b> guardando agora`;
     } else if (estado && estado.fase !== "lobby") {
-      html += `Neutro, defesa 🛡 <b>${din ? din.defesa : t.defesa}</b>.`;
+      html += `Neutro · 🛡 defesa <b>${din ? din.defesa : t.defesa}</b>`;
     } else {
-      html += `Defesa inicial 🛡 <b>${t.defesa}</b>.`;
+      html += `Defesa inicial 🛡 <b>${t.defesa}</b>`;
     }
-    if (t.medalha) html += `<br>🏅 Guarda uma medalha: com 2 medalhas seus recrutas dobram, com 3 ou mais triplicam.`;
+    html += ` · rende <b>${producaoTexto(t.producao)}</b>`;
+    const extras = [];
+    if (din && din.base) {
+      const donoBase = jogadorPorId(din.base);
+      if (din.base === (estado && estado.meu_id)) extras.push(`<b style="color:#fde68a">🏰 Sua base: se ela cair, você está fora da partida.</b>`);
+      else if (donoBase) extras.push(`🏰 Base de <b style="color:${donoBase.cor}">${esc(donoBase.nome)}</b>: tomando, ${esc(donoBase.nome)} está fora.`);
+    }
+    if (din && din.pergaminho) extras.push("📜 Aqui está o único pergaminho do espião: quem conquistar pode espiar um reino uma vez.");
+    if (t.medalha) extras.push("🏅 Medalha: com 2 seus recrutas dobram, com 3 ou mais triplicam.");
     if (t.tipo === "mar") {
       const costas = t.vizinhos.filter((v) => terr(v) && terr(v).tipo === "terra");
-      html += `<br>⛵ Quem domina este mar pode atacar qualquer costa dele: ${costas.join(", ")}.`;
+      extras.push(`⛵ Quem domina este mar ataca qualquer costa dele: ${costas.join(", ")}.`);
     }
     const vk = vikingsEm(t.id);
     if (vk) {
       const alvoDono = jogadorPorId(vk.dono);
-      html += `<br><b style="color:#fca5a5">🪓 ${vk.vikings} vikings vão atacar aqui no fim deste turno</b>, vindos do ${esc(rotulo(vk.origem))}. Para segurar, deixe ${vk.vikings} ou mais defendendo (empate fica com quem defende).${alvoDono && alvoDono.id !== estado.meu_id ? ` Alvo de ${esc(alvoDono.nome)}.` : ""}`;
+      html += `<br><b style="color:#fca5a5">🪓 ${vk.vikings} vikings atacam aqui no fim do turno</b> (vêm do ${esc(rotulo(vk.origem))}): deixe ${vk.vikings} ou mais defendendo.${alvoDono && alvoDono.id !== estado.meu_id ? ` Alvo de ${esc(alvoDono.nome)}.` : ""}`;
     }
 
     modoAloc = null;
     if (emOrdens()) {
       if (meuTerritorio(t.id)) modoAloc = "defesa";
       else if (estado.meus_alvos.includes(t.id)) modoAloc = "ataque";
-      else if (!dono || dono.id !== estado.meu_id) html += `<br><span style="color:var(--muted)">Não faz fronteira com nenhum território seu, então ainda não dá para atacar.</span>`;
+      else if (!meu) extras.unshift(`<span style="color:var(--muted)">Não faz fronteira com você: ainda não dá para atacar.</span>`);
     }
-    if (modoAloc === "ataque") {
-      const def = defesaDoAlvo(t.id);
-      html += `<br>Para tomar: mais de <b>${def}</b> (empate fica com quem defende). ${dono ? "A defesa pode mudar neste turno: o dono também está posicionando." : ""}`;
+    if (t.medalha === false && t.producao.soldados && estado && estado.fase === "ordens") {
+      extras.push(`⚔️ Território de guerreiros: rende o número do turno (${producaoSoldados()} agora, ${producaoSoldados() + 1} no próximo).`);
     }
+    if (modoAloc === "ataque" && dono) extras.unshift("O dono também está posicionando a defesa neste turno.");
     el.infoText.innerHTML = html;
+    el.infoMore.innerHTML = extras.join("<br>");
+    show(el.infoMore, extras.length > 0);
     show(el.allocRow, !!modoAloc);
+    show(el.allocHint, !!modoAloc);
     if (modoAloc) {
       const atual = modoAloc === "defesa" ? (rascunho.defesa[t.id] || 0) : (rascunho.ataques[t.id] || 0);
-      el.allocLabel.textContent = modoAloc === "defesa" ? "💂 Defendendo aqui" : "⚔️ Atacando com";
+      el.allocLabel.textContent = modoAloc === "defesa" ? "💂 Defender" : "⚔️ Atacar";
       el.allocNum.textContent = atual;
       el.allocMinus.disabled = atual <= 0;
       el.allocPlus.disabled = sobra() <= 0;
-      el.allocMax.textContent = modoAloc === "defesa" ? "+ todos que sobram" : `Atacar com ${defesaDoAlvo(t.id) + 1}`;
+      el.allocMax.textContent = modoAloc === "defesa" ? "+ livres" : `Com ${defesaDoAlvo(t.id) + 1}`;
       el.allocMax.disabled = sobra() <= 0;
+      el.allocHint.innerHTML = modoAloc === "ataque"
+        ? `Para tomar: <b>${defesaDoAlvo(t.id) + 1}</b> ou mais (empate fica com quem defende) · livres ${sobra()} de ${exercito()}`
+        : `Livres: ${sobra()} de ${exercito()} guerreiros.`;
     }
     show(el.infoBox, true);
+    posicionarPopup();
   };
 
   const mudarAloc = (delta) => {
@@ -272,7 +324,7 @@
     let novo = Math.max(0, atual + delta);
     if (delta > 0) novo = Math.min(novo, atual + sobra());
     if (novo) tabela[selecionado] = novo; else delete tabela[selecionado];
-    el.error.textContent = "";
+    setErro("");
     render();
   };
   el.allocMinus.addEventListener("click", () => mudarAloc(-1));
@@ -283,7 +335,7 @@
     const alvo = defesaDoAlvo(selecionado) + 1;
     const atual = rascunho.ataques[selecionado] || 0;
     const novo = Math.min(alvo, atual + sobra());
-    if (novo < alvo) el.error.textContent = `Faltam guerreiros: para vencer são ${alvo} e você só tem ${novo} livres aqui.`;
+    if (novo < alvo) setErro(`Faltam guerreiros: para vencer são ${alvo} e você só tem ${novo} livres aqui.`);
     rascunho.ataques[selecionado] = novo;
     render();
   });
@@ -294,7 +346,7 @@
     el.buyGrid.innerHTML = "";
     COMPRAS.forEach(([item, nomeItem]) => {
       const nome = document.createElement("span");
-      nome.innerHTML = `${nomeItem} <span class="price">${PRECOS[item]} 🪙</span>`;
+      nome.innerHTML = `🛒 ${nomeItem} <span class="price">${PRECOS[item]}🪙</span>`;
       const menos = document.createElement("button");
       menos.type = "button"; menos.className = "btn-small"; menos.textContent = "−";
       const qtd = document.createElement("span");
@@ -310,7 +362,7 @@
       el.buyGrid.append(nome, menos, qtd, mais);
     });
     const ouro = me && me.recursos ? me.recursos.ouro : 0;
-    el.buyTotal.innerHTML = `Gasto: <b>${custoCompras()} 🪙</b> de ${ouro} · sobra ${ouro - custoCompras()}`;
+    el.buyTotal.innerHTML = `🪙 sobra <b>${ouro - custoCompras()}</b> de ${ouro}`;
   };
 
   const linhaMural = (icone, texto, tipo, tid) =>
@@ -336,6 +388,10 @@
         ? `<li><span>🪓 ${v.vikings} vikings no <b>${esc(rotulo(v.alvo))}</b>: ${def} defendendo, segura ✅</span></li>`
         : `<li class="mural-free"><span>🪓 ${v.vikings} vikings vêm no <b>${esc(rotulo(v.alvo))}</b> e só ${def} defendem: ponha ${v.vikings} ou mais.</span></li>`);
     });
+    const base = minhaBase();
+    if (base && meuTerritorio(base) && !(rascunho.defesa[base] > 0)) {
+      linhas.push(`<li class="mural-free"><span>🏰 Sua base, o <b>${esc(rotulo(base))}</b>, está sem ninguém: se cair, você está fora.</span></li>`);
+    }
     const s = sobra();
     if (s > 0) linhas.push(`<li class="mural-free"><span>⚠️ <b>${s}</b> guerreiro${s > 1 ? "s" : ""} sem lugar: não defende${s > 1 ? "m" : ""} nada. Toque num território seu para posicionar.</span></li>`);
     if (!linhas.length) linhas.push(`<li class="mural-free"><span>Nada marcado ainda.</span></li>`);
@@ -349,20 +405,37 @@
     el.spreadBtn.disabled = s <= 0;
   };
 
+  // Aviso mais importante do turno, na barra embaixo do mapa.
+  const avisoDoTurno = () => {
+    const base = minhaBase();
+    if (base && meuTerritorio(base) && !(rascunho.defesa[base] > 0)) return `🏰 Sua base (${base}) está sem defesa: se cair, você está fora.`;
+    const vk = (estado.vikings || []).find((v) => v.dono === estado.meu_id && (rascunho.defesa[v.alvo] || 0) < v.vikings);
+    if (vk) return `🪓 ${vk.vikings} vikings vêm no ${vk.alvo} e só ${rascunho.defesa[vk.alvo] || 0} defendem.`;
+    const s = sobra();
+    if (s > 0) return `⚠️ ${s} guerreiro${s > 1 ? "s" : ""} sem lugar: toque num território seu para posicionar.`;
+    return "";
+  };
+
   const renderOrdens = () => {
     const ativo = estado && estado.fase === "ordens" && estado.no_jogo;
     show(el.orderBox, ativo);
+    show(el.actBar, ativo);
     if (!ativo) return;
     const travada = !!estado.minha_ordem;
-    [el.buyGrid, el.buyTotal, el.confirmBtn, el.spreadBtn, el.armyLine].forEach((n) => show(n, !travada));
+    [el.buyGrid, el.buyTotal, el.confirmBtn, el.spreadBtn, el.armyLine, el.actFree].forEach((n) => show(n, !travada));
     show(el.lockedText, travada);
     if (travada) {
       el.mural.innerHTML = descreverOrdem(estado.minha_ordem, true);
       el.lockedText.innerHTML = `✅ Ordem confirmada. Esperando os outros reinos…`;
+      show(el.actWarn, false);
       return;
     }
     renderCompras();
     renderMural();
+    el.actFree.innerHTML = `⚔️ livres <b>${sobra()}</b>/${exercito()}`;
+    const aviso = avisoDoTurno();
+    el.actWarn.textContent = aviso;
+    show(el.actWarn, !!aviso);
   };
 
   const descreverOrdem = (ordem, comoLista) => {
@@ -373,6 +446,38 @@
     Object.entries(ordem.compras || {}).forEach(([k, v]) => itens.push(`🛒 ${v} ${NOMES_REC[k] || k}`));
     if (!itens.length) itens.push("não fez nada");
     return comoLista ? itens.map((i) => `<li>${i}</li>`).join("") : itens.join(" · ");
+  };
+
+  // ------------------------------------------------------------------ placar
+  const renderHud = () => {
+    const ativo = estado && estado.fase === "ordens";
+    show(el.hud, !!ativo);
+    if (!ativo) return;
+    const me = eu();
+    const chips = [`<span class="chip">Turno <b>${estado.turno}</b>/${estado.turnos_maximos}</span>`];
+    if (estado.no_jogo && me && me.recursos) {
+      const travada = !!estado.minha_ordem;
+      const ouro = me.recursos.ouro - (travada ? 0 : custoCompras());
+      chips.push(`<span class="chip">🪙 <b>${ouro}</b></span>`);
+      chips.push(`<span class="chip">⚔️ <b>${travada ? me.recursos.soldados : exercito()}</b>${travada ? "" : ` · livres <b>${sobra()}</b>`}</span>`);
+      const m = me.medalhas || 0;
+      chips.push(`<span class="chip">🏅 <b>${m}</b>${MULT(m) > 1 ? ` ×${MULT(m)}` : ""}</span>`);
+      const base = minhaBase();
+      if (base) {
+        const def = travada || !rascunho ? (dinDe(base) || {}).guarnicao || 0 : (rascunho.defesa[base] || 0);
+        chips.push(`<button type="button" class="chip${def ? "" : " chip-warn"}" data-sel="${base}">🏰 base ${base} · 💂${def}</button>`);
+      }
+      (estado.vikings || []).filter((v) => v.dono === estado.meu_id).forEach((v) => {
+        chips.push(`<button type="button" class="chip chip-warn" data-sel="${v.alvo}">🪓 ${v.vikings} no ${v.alvo}</button>`);
+      });
+    }
+    const dono = estado.jogadores.find((j) => j.na_partida && j.vivo && j.recursos && j.recursos.saber > 0);
+    if (estado.pergaminho) chips.push(`<button type="button" class="chip chip-gold" data-sel="${estado.pergaminho}">📜 no ${estado.pergaminho}</button>`);
+    else if (dono) chips.push(`<span class="chip chip-gold">📜 ${dono.id === estado.meu_id ? "é seu!" : `com ${esc(dono.nome)}`}</span>`);
+    el.hud.innerHTML = chips.join("");
+    el.hud.querySelectorAll("[data-sel]").forEach((b) => b.addEventListener("click", () => {
+      if (selecionado !== b.dataset.sel) selecionar(b.dataset.sel);
+    }));
   };
 
   // ---------------------------------------------------------------- render
@@ -411,7 +516,40 @@
     const podeMexer = estado.sou_anfitriao && fase !== "ordens";
     show(el.startBtn, podeMexer); show(el.addBotBtn, podeMexer); show(el.delBotBtn, podeMexer);
     el.delBotBtn.disabled = !estado.jogadores.some((j) => j.bot);
+    renderConfig(podeMexer);
+    document.body.classList.toggle("em-jogo", fase === "ordens");
   };
+
+  // Guerreiros iniciais: o anfitrião escolhe; os outros só veem.
+  let cfgPendente = null;
+  const cfgAtual = () => (cfgPendente != null ? cfgPendente : ((estado && estado.config && estado.config.soldados_iniciais) || 3));
+  const cfgLimites = () => [(estado && estado.soldados_iniciais_min) || 1, (estado && estado.soldados_iniciais_max) || 30];
+  const renderConfig = (podeMexer) => {
+    if (estado && estado.config && cfgPendente === estado.config.soldados_iniciais) cfgPendente = null;
+    const n = cfgAtual();
+    const [min, max] = cfgLimites();
+    el.cfgNum.textContent = n;
+    show(el.cfgMinus, podeMexer); show(el.cfgPlus, podeMexer); show(el.cfgPresets, podeMexer);
+    el.cfgMinus.disabled = n <= min;
+    el.cfgPlus.disabled = n >= max;
+    el.cfgPresets.querySelectorAll("button").forEach((b) => b.classList.toggle("sea-btn--on", Number(b.dataset.n) === n));
+  };
+  const mudarConfig = (n) => {
+    const [min, max] = cfgLimites();
+    const novo = Math.max(min, Math.min(max, n));
+    cfgPendente = novo;
+    el.cfgNum.textContent = novo;
+    socket.emit("config", { soldados_iniciais: novo });
+    renderConfig(true);
+  };
+  [3, 5, 10, 20].forEach((n) => {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "btn-small"; b.textContent = n; b.dataset.n = n;
+    b.addEventListener("click", () => mudarConfig(n));
+    el.cfgPresets.appendChild(b);
+  });
+  el.cfgMinus.addEventListener("click", () => mudarConfig(cfgAtual() - 1));
+  el.cfgPlus.addEventListener("click", () => mudarConfig(cfgAtual() + 1));
 
   const renderEu = () => {
     const me = eu();
@@ -431,16 +569,21 @@
 
   const renderEspionagem = () => {
     const me = eu();
-    const ativo = estado.fase === "ordens" && estado.no_jogo;
+    const temPergaminho = !!(me && me.recursos && me.recursos.saber > 0);
+    // Só aparece para quem tem o pergaminho (ou já espiou neste turno).
+    const ativo = estado.fase === "ordens" && estado.no_jogo
+      && ((temPergaminho && !estado.minha_ordem) || estado.espionados.length > 0);
     show(el.spyBox, ativo);
     if (!ativo) return;
+    show(el.spyIntro, temPergaminho);
     el.spyButtons.innerHTML = "";
     const espiados = new Set(estado.espionados.map((e) => e.id));
     estado.jogadores.filter((j) => j.na_partida && j.vivo && j.id !== estado.meu_id).forEach((j) => {
       const b = document.createElement("button");
       b.type = "button"; b.className = "btn-small";
-      b.textContent = espiados.has(j.id) ? `👁 ${j.nome}` : `Espiar ${j.nome} (1 📜)`;
-      b.disabled = espiados.has(j.id) || !!estado.minha_ordem || !me || me.recursos.saber < 1;
+      b.textContent = espiados.has(j.id) ? `👁 ${j.nome}` : `👁 Espiar ${j.nome}`;
+      b.disabled = espiados.has(j.id) || !!estado.minha_ordem || !temPergaminho;
+      show(b, temPergaminho || espiados.has(j.id));
       b.addEventListener("click", () => socket.emit("espiar", { alvo: j.id }));
       el.spyButtons.appendChild(b);
     });
@@ -504,7 +647,7 @@
       let linha = "";
       if (j.na_partida && j.recursos) {
         linha = j.vivo
-          ? `${medalhasTexto(j)} · 🗺 ${j.territorios} · ⚔️ ${j.recursos.soldados} · 🪙 ${j.recursos.ouro} · 📜 ${j.recursos.saber}`
+          ? `${medalhasTexto(j)} · 🗺 ${j.territorios} · ⚔️ ${j.recursos.soldados} · 🪙 ${j.recursos.ouro}${j.base ? ` · 🏰 ${j.base}` : ""}${j.recursos.saber ? " · 📜 pergaminho" : ""}`
           : "☠️ fora do jogo";
       }
       li.innerHTML = `<div class="top"><span class="swatch" style="background:${j.cor || "#64748b"}"></span>`
@@ -539,7 +682,7 @@
     Object.keys(rascunho.ataques).forEach((tid) => {
       if (!(estado.meus_alvos || []).includes(tid)) { perdidos.push(tid); delete rascunho.ataques[tid]; }
     });
-    if (perdidos.length && emOrdens()) el.error.textContent = `Ataque desmarcado: ${perdidos.map(rotulo).join(", ")} não faz mais fronteira com você.`;
+    if (perdidos.length && emOrdens()) setErro(`Ataque desmarcado: ${perdidos.map(rotulo).join(", ")} não faz mais fronteira com você.`);
   };
 
   const render = () => {
@@ -548,6 +691,7 @@
     renderStatus();
     renderEu();
     renderOrdens();
+    renderHud();
     renderEspionagem();
     renderRelatorio();
     renderVikings();
@@ -652,7 +796,10 @@
     }
     setTimeout(() => { el.copyBtn.textContent = "Copiar convite"; }, 1800);
   });
-  el.startBtn.addEventListener("click", () => socket.emit("iniciar"));
+  el.startBtn.addEventListener("click", () => socket.emit("iniciar", { soldados_iniciais: cfgAtual() }));
+  el.infoClose.addEventListener("click", fecharPopup);
+  document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") fecharPopup(); });
+  window.addEventListener("resize", posicionarPopup);
   el.addBotBtn.addEventListener("click", () => socket.emit("robo", { acao: "por" }));
   el.delBotBtn.addEventListener("click", () => socket.emit("robo", { acao: "tirar" }));
   el.kickBtn.addEventListener("click", () => socket.emit("remover_ausentes"));
@@ -684,7 +831,7 @@
     const compras = {};
     Object.entries(rascunho.compras).forEach(([k, v]) => { if (v) compras[k] = v; });
     const ataques = Object.entries(rascunho.ataques).map(([alvo, soldados]) => ({ alvo, soldados }));
-    el.error.textContent = "";
+    setErro("");
     socket.emit("ordem", { compras, defesa: rascunho.defesa, ataques });
   });
 
@@ -692,8 +839,12 @@
   socket.on("estado", (novo) => {
     const anterior = estado;
     estado = novo;
-    el.error.textContent = "";
+    setErro("");
     render();
+    // Começou a partida: traz o mapa para a tela, que é onde se joga.
+    if (anterior && anterior.fase !== "ordens" && estado.fase === "ordens" && el.mapPanel.scrollIntoView) {
+      el.mapPanel.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
     const r = estado.relatorio;
     const chave = r ? `${estado.sala}-${r.turno}-${estado.fase}` : null;
     if (r && anterior && chave !== ultimoRelatorioAnimado && (!anterior.relatorio || anterior.relatorio.turno !== r.turno)) {
@@ -701,7 +852,7 @@
       animarBatalhas(r);
     }
   });
-  socket.on("erro", (dados) => { el.error.textContent = (dados && dados.mensagem) || "Algo deu errado."; });
+  socket.on("erro", (dados) => { cfgPendente = null; setErro((dados && dados.mensagem) || "Algo deu errado."); if (estado) render(); });
   socket.on("connect_error", () => { el.status.textContent = "Sem conexão com o servidor. Tentando de novo…"; });
   socket.on("disconnect", () => { el.status.textContent = "Conexão perdida. Reconectando…"; });
 })();

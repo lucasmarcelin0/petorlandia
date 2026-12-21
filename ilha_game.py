@@ -4,9 +4,14 @@ Regras da primeira versão, a partir dos esboços:
 
 - o tabuleiro é uma ilha de territórios hexagonais cercada por poucas zonas
   de mar; cada jogador começa num território sorteado;
+- o anfitrião escolhe, antes de começar, com quantos guerreiros cada reino
+  começa;
 - cada território produz um recurso por turno: ouro (o dinheiro, que compra
-  os outros), saber (inteligência) ou soldados; o Castelo da Coroa, no
-  centro, é o melhor recurso e produz um pouco de tudo;
+  guerreiros) ou guerreiros. Território de guerreiros rende o número do
+  turno: 1 no 1º, 2 no 2º, 3 no 3º... O Castelo da Coroa, no centro, é o
+  melhor território: rende ouro e guerreiros e guarda uma medalha;
+- o território sorteado de cada reino é a base dele. Quem perde a base está
+  fora da partida, então cada um tem que defender a sua;
 - alguns territórios guardam uma medalha. Quem domina 2 medalhas recruta o
   dobro de guerreiros por turno, e quem domina 3 ou mais, o triplo;
 - a partir do 3º turno, vikings saem de territórios sem dono e atacam um
@@ -24,8 +29,11 @@ Regras da primeira versão, a partir dos esboços:
 - todo ataque marcado acontece e aparece no relatório com o motivo do
   resultado (venceu, defesa maior, empate, alvo disputado...);
 - todos decidem ao mesmo tempo, sem ver a decisão dos outros. A exceção é o
-  saber: gastando 1, você espia um jogador e vê a ordem dele assim que ele a
-  confirmar, antes de confirmar a sua.
+  pergaminho do espião: há um só na ilha, num território neutro sorteado.
+  Quem conquista esse território ganha o pergaminho e pode usá-lo uma vez
+  para ver a ordem de um jogador assim que ele a confirmar, antes de
+  confirmar a sua. Usado, ele some do jogo. (No estado, o pergaminho na mão
+  de um reino continua contado em ``recursos["saber"]``.)
 
 Namespace próprio (``/ilha``), separado do Nim, do palitinho e da Sala a
 Dois, para que um jogo nunca interfira no outro. As ordens ficam só no
@@ -54,7 +62,11 @@ FASE_ORDENS = "ordens"
 FASE_FIM = "fim"
 
 RECURSOS = ("ouro", "saber", "soldados")
-RECURSOS_INICIAIS = {"ouro": 3, "saber": 1, "soldados": 3}
+# "saber" é o pergaminho do espião na mão do reino: ninguém começa com ele.
+RECURSOS_INICIAIS = {"ouro": 3, "saber": 0, "soldados": 3}
+# Guerreiros iniciais que o anfitrião pode escolher no lobby.
+SOLDADOS_INICIAIS_MIN = 1
+SOLDADOS_INICIAIS_MAX = 30
 TURNOS_MAXIMOS = 20
 # Medalhas dominadas -> multiplicador dos recrutas do turno.
 def multiplicador_de_medalhas(medalhas: int) -> int:
@@ -71,8 +83,8 @@ VIKINGS_CRESCEM_A_CADA = 3  # +1 viking a cada 3 turnos
 RECRUTAMENTO_POR_TURNO = 1
 MAXIMO_ATAQUES = 30
 CUSTO_ESPIAR = 1
-# Preço em ouro de cada compra.
-PRECOS = {"soldados": 2, "saber": 3}
+# Preço em ouro de cada compra. O pergaminho não se compra: há um só na ilha.
+PRECOS = {"soldados": 2}
 MAXIMO_COMPRA = 50
 CORES = ("#ef4444", "#3b82f6", "#22c55e", "#eab308", "#a855f7", "#f97316")
 
@@ -86,8 +98,9 @@ _NOMES_TERRA = (
     "Baía Funda", "Colinas", "Pântano", "Abadia", "Charneca", "Penhasco",
 )
 # "medalha" marca os territórios que guardam uma medalha (não produzem recurso).
-_ANEL_1 = ("ouro", "soldados", "medalha", "ouro", "saber", "soldados")
-_ANEL_2 = ("ouro", "medalha", "soldados", "saber")
+# Os antigos territórios de saber viraram ouro: o pergaminho agora é único.
+_ANEL_1 = ("ouro", "soldados", "medalha", "ouro", "ouro", "soldados")
+_ANEL_2 = ("ouro", "medalha", "soldados", "ouro")
 # Os mares também são numerados (20 a 23), seguindo os 19 de terra.
 MARES = (
     ("20", "Mar do Norte"),
@@ -124,7 +137,7 @@ def _gerar_mapa() -> dict:
         tid = str(numero)
         anel = _anel(q, r)
         if anel == 0:
-            producao = {"ouro": 2, "saber": 1, "soldados": 1}
+            producao = {"ouro": 3, "soldados": 1}
             medalha = True
             defesa = 6
         elif anel == 1:
@@ -193,6 +206,18 @@ def _gerar_mapa() -> dict:
 MAPA = _gerar_mapa()
 COROA = "1"
 
+
+def producao_de_soldados(tid: str, turno: int) -> int:
+    """Guerreiros que um território rende no fim do turno.
+
+    Território de guerreiros rende o número do turno (1, 2, 3...); os outros
+    não rendem guerreiros. O valor em ``MAPA[tid]["producao"]["soldados"]``
+    só marca que o território é de guerreiros.
+    """
+    if not MAPA[tid]["producao"].get("soldados"):
+        return 0
+    return max(1, int(turno or 1))
+
 # ---------------------------------------------------------------- estado
 
 _trava = threading.RLock()
@@ -223,6 +248,12 @@ def _nova_sala(codigo: str) -> dict:
         "aviso": None,
         "rng": random.Random(),
         "atualizado_em": time.time(),
+        # regras que o anfitrião escolhe no lobby
+        "config": {"soldados_iniciais": RECURSOS_INICIAIS["soldados"]},
+        # território-base de cada reino: perdeu, está fora
+        "bases": {},
+        # território neutro onde está o único pergaminho do espião (ou None)
+        "pergaminho": None,
     }
 
 
@@ -301,6 +332,10 @@ def reserva_de(sala: dict, token: str) -> int:
     return total - sum(sala["guarnicao"].get(tid, 0) for tid in _territorios_de(sala, token))
 
 
+def base_de(sala: dict, token: str) -> str | None:
+    return sala.get("bases", {}).get(token)
+
+
 def medalhas_de(sala: dict, token: str) -> int:
     return sum(1 for tid in _territorios_de(sala, token) if MAPA[tid]["medalha"])
 
@@ -346,6 +381,19 @@ def _sortear_inicios(sala: dict, quantidade: int) -> list[str]:
         if encostados == 0:
             break
     return melhor[1]
+
+
+def _sortear_pergaminho(sala: dict, inicios: list[str]) -> str | None:
+    """Esconde o único pergaminho num território de terra neutro, longe das bases."""
+    ocupados = set(inicios)
+    perto = {v for tid in inicios for v in MAPA[tid]["vizinhos"]}
+    candidatos = sorted(
+        (tid for tid, t in MAPA.items() if t["tipo"] == "terra" and tid != COROA and tid not in ocupados),
+        key=int,
+    )
+    longe = [tid for tid in candidatos if tid not in perto]
+    opcoes = longe or candidatos
+    return sala["rng"].choice(opcoes) if opcoes else None
 
 
 # ---------------------------------------------------------------- ordens
@@ -428,12 +476,29 @@ def ordem_do_robo(sala: dict, token: str) -> dict:
     livres = jogador["recursos"]["soldados"] + compras.get("soldados", 0)
     meus = _territorios_de(sala, token)
     defesa = {}
-    # Primeiro, segura os vikings anunciados (empate fica com quem defende).
+    # Primeiro, a base: perder a base tira o reino da partida. Guarda o
+    # bastante para o maior exército inimigo que alcança a base, contando os
+    # guerreiros que ele ainda pode comprar neste turno (empate fica com quem
+    # defende).
+    base = base_de(sala, token)
+    if base in meus:
+        ameaca = 1
+        for outro in _vivos(sala):
+            if outro != token and base in alvos_possiveis(sala, outro):
+                rec = sala["jogadores"][outro]["recursos"]
+                compraveis = min(MAXIMO_COMPRA, rec.get("ouro", 0) // PRECOS["soldados"])
+                ameaca = max(ameaca, rec["soldados"] + compraveis)
+        n = min(livres, ameaca)
+        if n:
+            defesa[base] = n
+            livres -= n
+    # Depois, segura os vikings anunciados.
     for raid in sala["vikings"]:
         if raid["token"] == token and raid["alvo"] in meus:
-            n = min(livres, raid["vikings"])
-            defesa[raid["alvo"]] = defesa.get(raid["alvo"], 0) + n
-            livres -= n
+            n = min(livres, max(0, raid["vikings"] - defesa.get(raid["alvo"], 0)))
+            if n:
+                defesa[raid["alvo"]] = defesa.get(raid["alvo"], 0) + n
+                livres -= n
     # Depois, um guerreiro em cada território que faz fronteira com inimigo.
     for tid in meus:
         ameacado = any(sala["dono"].get(v) not in (None, token) for v in MAPA[tid]["vizinhos"])
@@ -443,7 +508,8 @@ def ordem_do_robo(sala: dict, token: str) -> dict:
     opcoes = []
     for alvo in alvos_possiveis(sala, token):
         defesa_alvo = _defesa_de(sala, alvo)
-        valor = sum(MAPA[alvo]["producao"].values())
+        valor = sum(q for r, q in MAPA[alvo]["producao"].items() if r != "soldados")
+        valor += producao_de_soldados(alvo, sala["turno"]) + (2 if alvo == sala.get("pergaminho") else 0)
         opcoes.append((defesa_alvo - valor, alvo, defesa_alvo))
     opcoes.sort()
     ataques = []
@@ -581,6 +647,14 @@ def resolver_turno(sala: dict) -> None:
             sala["dono"][alvo] = maior["token"]
             # Os sobreviventes ficam guardando o território conquistado.
             sala["guarnicao"][alvo] = maior["n"] - defesa
+            if sala.get("pergaminho") == alvo:
+                # O único pergaminho do espião passa para a mão de quem conquistou.
+                sala["pergaminho"] = None
+                jogadores[maior["token"]]["recursos"]["saber"] = jogadores[maior["token"]]["recursos"].get("saber", 0) + 1
+                eventos.append(
+                    f"📜 {jogadores[maior['token']]['nome']} achou o pergaminho do espião no {_rotulo(alvo)}: "
+                    "pode espiar um reino uma vez."
+                )
 
     # 4. Vikings anunciados: atacam depois das batalhas entre reinos, contra a
     #    defesa que ficou no território (de quem for o dono agora).
@@ -612,6 +686,13 @@ def resolver_turno(sala: dict) -> None:
                          "origem": raid["origem"], "enviados": n, "defesa": defesa, "resultado": resultado,
                          "motivo": motivo, "perdidos": 0})
 
+    # Quem perdeu a base está fora, mesmo que ainda tenha outros territórios.
+    for t in vivos:
+        base = base_de(sala, t)
+        if base and sala["dono"].get(base) != t:
+            quem = sala["dono"].get(base)
+            por = f"para {jogadores[quem]['nome']}" if quem else "para os vikings"
+            _eliminar(sala, t, f"perdeu a base, o {_rotulo(base)}, {por}", eventos)
     for t in vivos:
         if not _territorios_de(sala, t):
             _eliminar(sala, t, "perdeu todos os territórios", eventos)
@@ -619,7 +700,8 @@ def resolver_turno(sala: dict) -> None:
     for t in vivos:
         jogadores[t]["recursos"]["soldados"] = max(0, jogadores[t]["recursos"]["soldados"])
 
-    # 5. Produção e recrutamento: medalhas multiplicam os recrutas.
+    # 5. Produção e recrutamento: território de guerreiros rende o número do
+    #    turno, e as medalhas multiplicam os recrutas.
     for tid, dono in sala["dono"].items():
         if dono and jogadores[dono]["vivo"]:
             for rec, qtd in MAPA[tid]["producao"].items():
@@ -627,7 +709,7 @@ def resolver_turno(sala: dict) -> None:
                     jogadores[dono]["recursos"][rec] += qtd
     for t in _vivos(sala):
         base = RECRUTAMENTO_POR_TURNO + sum(
-            MAPA[tid]["producao"].get("soldados", 0) for tid in _territorios_de(sala, t)
+            producao_de_soldados(tid, turno) for tid in _territorios_de(sala, t)
         )
         mult = multiplicador_de_medalhas(medalhas_de(sala, t))
         jogadores[t]["recursos"]["soldados"] += base * mult
@@ -674,22 +756,37 @@ def _resolver_se_pronto(sala: dict) -> None:
         resolver_turno(sala)
 
 
-def iniciar_partida(sala: dict, participantes: list[str]) -> None:
+def soldados_iniciais_validos(valor) -> int | None:
+    n = _inteiro(valor)
+    if n is None or not SOLDADOS_INICIAIS_MIN <= n <= SOLDADOS_INICIAIS_MAX:
+        return None
+    return n
+
+
+def iniciar_partida(sala: dict, participantes: list[str], soldados_iniciais: int | None = None) -> None:
     jogadores = sala["jogadores"]
+    config = sala.setdefault("config", {"soldados_iniciais": RECURSOS_INICIAIS["soldados"]})
+    if soldados_iniciais is None:
+        soldados_iniciais = config.get("soldados_iniciais", RECURSOS_INICIAIS["soldados"])
+    soldados_iniciais = soldados_iniciais_validos(soldados_iniciais) or RECURSOS_INICIAIS["soldados"]
     sala["na_partida"] = list(participantes)
     sala["dono"] = {tid: None for tid in MAPA}
     sala["defesa_neutra"] = {tid: t["defesa"] for tid, t in MAPA.items()}
     sala["guarnicao"] = {}
+    sala["bases"] = {}
     for i, t in enumerate(participantes):
         j = jogadores[t]
-        j["recursos"] = dict(RECURSOS_INICIAIS)
+        j["recursos"] = dict(RECURSOS_INICIAIS, soldados=soldados_iniciais)
         j["vivo"] = True
         j["cor"] = CORES[i % len(CORES)]
-    for t, tid in zip(participantes, _sortear_inicios(sala, len(participantes))):
+    inicios = _sortear_inicios(sala, len(participantes))
+    for t, tid in zip(participantes, inicios):
         sala["dono"][tid] = t
-        # O exército inicial começa guardando o território sorteado.
+        # O exército inicial começa guardando o território sorteado, que é a base.
         sala["guarnicao"][tid] = jogadores[t]["recursos"]["soldados"]
         jogadores[t]["inicio"] = tid
+        sala["bases"][t] = tid
+    sala["pergaminho"] = _sortear_pergaminho(sala, inicios)
     sala["fase"] = FASE_ORDENS
     sala["turno"] = 1
     sala["ordens"] = {}
@@ -739,6 +836,11 @@ def _estado_para(sala: dict, token: str) -> dict:
     anfitriao = _anfitriao(sala)
     ids = {t: j["id"] for t, j in jogadores.items()}
     em_jogo = sala["fase"] != FASE_LOBBY
+    # Base só conta enquanto o dono está vivo.
+    bases_vivas = {
+        tid: ids[t] for t, tid in sala.get("bases", {}).items()
+        if t in jogadores and jogadores[t].get("vivo") and t in sala["na_partida"]
+    } if em_jogo else {}
     lista = []
     for t, j in jogadores.items():
         na_partida = t in sala["na_partida"] and em_jogo
@@ -755,6 +857,7 @@ def _estado_para(sala: dict, token: str) -> dict:
             "multiplicador": multiplicador_de_medalhas(medalhas_de(sala, t)) if na_partida else 1,
             "recursos": j.get("recursos") if na_partida else None,
             "territorios": len(_territorios_de(sala, t)) if na_partida else 0,
+            "base": base_de(sala, t) if na_partida else None,
             "pronto": t in sala["ordens"],
         })
     mapa = []
@@ -766,6 +869,8 @@ def _estado_para(sala: dict, token: str) -> dict:
                 "dono": ids.get(dono) if dono else None,
                 "defesa": sala["defesa_neutra"].get(tid, t["defesa"]) if dono is None else None,
                 "guarnicao": sala["guarnicao"].get(tid, 0) if dono else None,
+                "base": bases_vivas.get(tid),
+                "pergaminho": tid == sala.get("pergaminho"),
             })
     espionados = []
     for alvo in sorted(sala["espioes"].get(token, ()), key=lambda x: ids.get(x, 0)):
@@ -800,6 +905,13 @@ def _estado_para(sala: dict, token: str) -> dict:
         "placar": sala["placar"],
         "aviso": sala["aviso"],
         "maximo_jogadores": MAXIMO_JOGADORES,
+        "config": dict(sala.get("config") or {"soldados_iniciais": RECURSOS_INICIAIS["soldados"]}),
+        "soldados_iniciais_min": SOLDADOS_INICIAIS_MIN,
+        "soldados_iniciais_max": SOLDADOS_INICIAIS_MAX,
+        "pergaminho": sala.get("pergaminho") if em_jogo else None,
+        # guerreiros que cada território de guerreiros rende no fim deste turno
+        "producao_soldados": max(1, sala["turno"]) if em_jogo else None,
+        "precos": dict(PRECOS),
     }
 
 
@@ -936,7 +1048,25 @@ def ilha_robo(data=None):
         _transmitir(sala["codigo"])
 
 
-def ilha_iniciar(_data=None):
+def ilha_config(data):
+    """O anfitrião ajusta as regras da próxima partida (guerreiros iniciais)."""
+    with _trava:
+        atual = _sessao_atual()
+        if not atual or not isinstance(data, dict):
+            return
+        sala, token, _jogador = atual
+        if token != _anfitriao(sala):
+            return _erro("Só o anfitrião muda as regras da partida.")
+        if sala["fase"] == FASE_ORDENS:
+            return _erro("Espere a partida acabar para mudar as regras.")
+        n = soldados_iniciais_validos(data.get("soldados_iniciais"))
+        if n is None:
+            return _erro(f"Escolha de {SOLDADOS_INICIAIS_MIN} a {SOLDADOS_INICIAIS_MAX} guerreiros iniciais.")
+        sala.setdefault("config", {})["soldados_iniciais"] = n
+        _transmitir(sala["codigo"])
+
+
+def ilha_iniciar(data=None):
     with _trava:
         atual = _sessao_atual()
         if not atual:
@@ -946,6 +1076,11 @@ def ilha_iniciar(_data=None):
             return _erro("Já há uma partida em andamento.")
         if token != _anfitriao(sala):
             return _erro("Só o anfitrião começa a partida.")
+        if isinstance(data, dict) and "soldados_iniciais" in data:
+            n = soldados_iniciais_validos(data.get("soldados_iniciais"))
+            if n is None:
+                return _erro(f"Escolha de {SOLDADOS_INICIAIS_MIN} a {SOLDADOS_INICIAIS_MAX} guerreiros iniciais.")
+            sala.setdefault("config", {})["soldados_iniciais"] = n
         for t, j in list(sala["jogadores"].items()):
             if not _online(j):
                 sala["jogadores"].pop(t, None)
@@ -991,8 +1126,8 @@ def ilha_espiar(data):
         espiados = sala["espioes"].setdefault(token, set())
         if alvo in espiados:
             return _erro("Você já está espiando esse reino.")
-        if jogador["recursos"]["saber"] < CUSTO_ESPIAR:
-            return _erro("Você precisa de saber (inteligência) para espiar.")
+        if jogador["recursos"].get("saber", 0) < CUSTO_ESPIAR:
+            return _erro("Você precisa do pergaminho do espião para espiar. Há um só na ilha: conquiste o território 📜.")
         jogador["recursos"]["saber"] -= CUSTO_ESPIAR
         espiados.add(alvo)
         _transmitir(sala["codigo"])
@@ -1030,6 +1165,7 @@ def registrar_handlers_ilha(socketio) -> None:
     socketio.on("disconnect", namespace=ns)(ilha_disconnect)
     socketio.on("nome", namespace=ns)(ilha_nome)
     socketio.on("robo", namespace=ns)(ilha_robo)
+    socketio.on("config", namespace=ns)(ilha_config)
     socketio.on("iniciar", namespace=ns)(ilha_iniciar)
     socketio.on("ordem", namespace=ns)(ilha_ordem)
     socketio.on("espiar", namespace=ns)(ilha_espiar)
