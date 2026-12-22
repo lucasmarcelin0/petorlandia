@@ -33,7 +33,7 @@ def register(bp, require_access, require_area_dia_access, acesso_completo, admin
         from extensions import db
         from services.sfa_area_dia import registrar_acao_dia
         try:
-            aviso = registrar_acao_dia(request.form, _ator())
+            aviso = registrar_acao_dia(request.form, _ator(), somente_pesquisa=not acesso_completo())
         except ValueError as exc:
             db.session.rollback()
             flash(str(exc), "danger")

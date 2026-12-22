@@ -249,6 +249,17 @@ def test_admin_procura_e_libera_estagiaria_que_ve_so_contatos_de_hoje(app, clien
     resposta = client.post('/sfa/hoje/registrar', data={'id_estudo': p.id_estudo, 'etapa': 'T0', 'acao': 'enviado'})
     assert resposta.status_code == 302
     assert SfaContato.query.one().responsavel == 'Laiane Teste'
+    antigo = SfaPaciente.query.filter_by(id_estudo='SFA-097').one()
+    resposta = client.post('/sfa/hoje/registrar', data={'id_estudo': antigo.id_estudo, 'etapa': 'T0',
+                                                        'acao': 'recusou', 'motivo': 'x'})
+    assert resposta.status_code == 302 and antigo.retorno_contato != 'RECUSOU'
+    assert SfaContato.query.count() == 1
+    from services.workspaces import current_experience
+    g.pop('user_experience', None)
+    with app.test_request_context('/'):
+        from flask_login import login_user
+        login_user(laiane)
+        assert 'sfa_estagiaria' in [a.key for a in current_experience().workspaces]
     for caminho in ('/sfa/supervisao', '/sfa/', f'/sfa/paciente/{p.id_estudo}', '/sfa/pacientes'):
         assert client.get(caminho).status_code in NEGADO, caminho
     assert client.post('/sfa/supervisao/estagiarias', data={'user_id': str(laiane.id)}).status_code in NEGADO
