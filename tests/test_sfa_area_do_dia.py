@@ -185,3 +185,103 @@ def test_rotas_exigem_acesso_interno(app, client, monkeypatch, method, path):
     monkeypatch.setitem(app.config, 'TESTING', False)
     resposta = getattr(client, method)(path)
     assert resposta.status_code == 302 and '/login' in resposta.headers['Location']
+
+
+# --- Papel "Estagiária SFA" -------------------------------------------------
+
+from flask import g  # noqa: E402
+
+from models import User  # noqa: E402
+from models.sfa import SfaEstagiariaAcesso  # noqa: E402
+
+
+def conta(email, role='tutor', name='Laiane Teste'):
+    user = User(name=name, email=email, password_hash='x', role=role)
+    db.session.add(user)
+    db.session.commit()
+    return user
+
+
+def entrar(client, user):
+    with client.session_transaction() as session:
+        session.clear()
+        session['_user_id'] = str(user.id)
+        session['_fresh'] = True
+    for chave in ('_login_user', '_sfa_estagiaria', '_entomologia_membro', 'user_experience'):
+        g.pop(chave, None)
+
+
+# Uma negação 403 pode sair como 404 para clientes que pedem JSON.
+NEGADO = (403, 404)
+
+
+@pytest.fixture
+def fechado(app, monkeypatch):
+    monkeypatch.setenv('SFA_ALLOW_OPEN_ACCESS', '0')
+    monkeypatch.delenv('SFA_ADMIN_TOKEN', raising=False)
+    monkeypatch.setitem(app.config, 'TESTING', False)
+
+
+def test_admin_procura_e_libera_estagiaria_que_ve_so_contatos_de_hoje(app, client, hoje, fechado):
+    p = novo('SFA-120')
+    novo('SFA-097', cadastro=date(2026, 11, 2))
+    admin = conta('admin@exemplo.org', role='admin', name='Marcelino')
+    laiane = conta('laiane@exemplo.org')
+    conta('yasmin@exemplo.org', name='Yasmin Teste')
+
+    entrar(client, laiane)
+    assert client.get('/sfa/hoje').status_code in NEGADO
+
+    entrar(client, admin)
+    html = client.get('/sfa/supervisao?busca=laia').get_data(as_text=True)
+    assert 'Laiane Teste' in html and 'laiane@exemplo.org' in html and 'Yasmin Teste' not in html
+    resposta = client.post('/sfa/supervisao/estagiarias', data={'user_id': str(laiane.id)})
+    assert resposta.status_code == 302 and resposta.headers['Location'].endswith('#estagiarias')
+    assert SfaEstagiariaAcesso.query.filter_by(user_id=laiane.id, revogado_em=None).count() == 1
+    assert SfaAuditoria.query.filter_by(categoria='ACESSO_ESTAGIARIA').count() == 1
+    assert 'Tirar acesso' in client.get('/sfa/supervisao').get_data(as_text=True)
+
+    entrar(client, laiane)
+    html = client.get('/sfa/hoje').get_data(as_text=True)
+    assert 'SFA-120' in html and 'Abrir no WhatsApp' in html
+    assert 'Supervisão' not in html and 'Modo de demonstração' not in html
+    assert 'SFA-097' not in client.get('/sfa/hoje?ver=todos').get_data(as_text=True)
+    resposta = client.post('/sfa/hoje/registrar', data={'id_estudo': p.id_estudo, 'etapa': 'T0', 'acao': 'enviado'})
+    assert resposta.status_code == 302
+    assert SfaContato.query.one().responsavel == 'Laiane Teste'
+    for caminho in ('/sfa/supervisao', '/sfa/', f'/sfa/paciente/{p.id_estudo}', '/sfa/pacientes'):
+        assert client.get(caminho).status_code in NEGADO, caminho
+    assert client.post('/sfa/supervisao/estagiarias', data={'user_id': str(laiane.id)}).status_code in NEGADO
+
+    entrar(client, admin)
+    client.post(f'/sfa/supervisao/estagiarias/{laiane.id}/revogar')
+    entrar(client, laiane)
+    assert client.get('/sfa/hoje').status_code in NEGADO
+
+
+def test_so_admin_logado_libera_acesso(app, client, hoje, monkeypatch):
+    laiane = conta('laiane@exemplo.org')
+    # Em teste o acesso interno vem liberado, mas sem admin logado não há liberação.
+    assert client.post('/sfa/supervisao/estagiarias', data={'user_id': str(laiane.id)}).status_code in NEGADO
+    assert 'Quem usa a tela Contatos de hoje' not in client.get('/sfa/supervisao').get_data(as_text=True)
+    assert SfaEstagiariaAcesso.query.count() == 0
+
+
+def test_migracao_cria_tabela_de_acesso():
+    import importlib.util
+    import sqlalchemy as sa
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    spec = importlib.util.spec_from_file_location(
+        'migracao', 'migrations/versions/c7e4a2d9f1b3_sfa_estagiaria_acesso.py')
+    migracao = importlib.util.module_from_spec(spec)
+    engine = sa.create_engine('sqlite://')
+    with engine.begin() as connection:
+        connection.execute(sa.text('CREATE TABLE user (id INTEGER PRIMARY KEY)'))
+        operations = Operations(MigrationContext.configure(connection))
+        spec.loader.exec_module(migracao)
+        migracao.op = operations
+        migracao.upgrade()
+        assert 'sfa_estagiaria_acesso' in sa.inspect(connection).get_table_names()
+        migracao.downgrade()
+        assert 'sfa_estagiaria_acesso' not in sa.inspect(connection).get_table_names()
