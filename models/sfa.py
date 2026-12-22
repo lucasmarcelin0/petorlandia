@@ -22,6 +22,21 @@ class SfaPilotParticipant(db.Model):
     responses = db.relationship('SfaPilotResponse', backref='participant', order_by='SfaPilotResponse.created_at')
 
 
+class SfaEstagiariaAcesso(db.Model):
+    """Papel adicional "Estagiária SFA": abre só a tela Contatos de hoje.
+
+    Não altera ``User.role``. Acesso ativo = ``revogado_em`` vazio.
+    """
+    __tablename__ = 'sfa_estagiaria_acesso'
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False, index=True)
+    concedido_por = db.Column(db.String(160), nullable=False)
+    concedido_em = db.Column(db.DateTime(timezone=True), default=utcnow, nullable=False)
+    revogado_em = db.Column(db.DateTime(timezone=True))
+    revogado_por = db.Column(db.String(160))
+
+
 class SfaPassoPesquisa(db.Model):
     """Passo do roteiro da pesquisa exibido no painel (projeto, TCLE, questionário...)."""
     __tablename__ = 'sfa_passo_pesquisa'

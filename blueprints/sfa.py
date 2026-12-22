@@ -152,6 +152,26 @@ def require_entomologia_access(view):
     return wrapper
 
 
+def _acesso_area_dia_liberado() -> bool:
+    from services.sfa_estagiaria_acesso import eh_estagiaria
+    return _acesso_interno_sfa_liberado() or eh_estagiaria(current_user)
+
+
+def require_sfa_area_dia_access(view):
+    """Contatos de hoje: acesso interno do SFA ou papel "Estagiária SFA".
+
+    O papel abre somente essa tela; fichas, exportações e supervisão continuam
+    restritas a ``require_sfa_internal_access``.
+    """
+    @wraps(view)
+    def wrapper(*args, **kwargs):
+        if _acesso_area_dia_liberado():
+            return view(*args, **kwargs)
+        return _bloquear_acesso_interno()
+
+    return wrapper
+
+
 def require_cadastro_admin(view):
     """Cadastro pessoal: somente uma sessão autenticada com papel admin."""
     @wraps(view)
@@ -180,7 +200,8 @@ def _inject_sfa_acesso_completo():
     # A barra lateral mostra só as áreas da conta: a equipe de combate à dengue vê o território;
     # quem responde por uma unidade de saúde vê a notificação SINAN (blueprints.sfa_notificacao_routes).
     return {"sfa_acesso_completo": _acesso_interno_sfa_liberado,
-            "sfa_acesso_territorio": _acesso_territorio_liberado}
+            "sfa_acesso_territorio": _acesso_territorio_liberado,
+            "sfa_acesso_area_dia": _acesso_area_dia_liberado}
 
 
 # ---------------------------------------------------------------------------
@@ -3020,7 +3041,8 @@ from blueprints.sfa_passos import register as _register_passos_routes
 _register_passos_routes(bp, require_sfa_internal_access)
 
 from blueprints.sfa_area_dia_routes import register as _register_area_dia_routes
-_register_area_dia_routes(bp, require_sfa_internal_access)
+_register_area_dia_routes(bp, require_sfa_internal_access, require_sfa_area_dia_access,
+                          _acesso_interno_sfa_liberado, _usuario_admin_autenticado)
 
 from blueprints.sfa_simulacao import register as _register_simulacao_routes
 _register_simulacao_routes(bp, require_sfa_internal_access)

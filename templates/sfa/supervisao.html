@@ -85,6 +85,53 @@
   {% endfor %}
 </div>
 
+{% if equipe is not none %}
+<div class="card card-body sup-bloco mb-3" id="estagiarias">
+  <h2 class="h5">Quem usa a tela Contatos de hoje</h2>
+  <p class="small text-muted">Este acesso abre só a lista do dia, com nome e telefone de quem precisa de contato. Fichas, exportações e esta supervisão continuam só com você.</p>
+  {% for item in equipe.ativas %}
+  <div class="d-flex flex-wrap justify-content-between align-items-center border-bottom py-2 gap-2">
+    <div><strong>{{ item.conta.name if item.conta else 'Conta #' ~ item.vinculo.user_id }}</strong>
+      <span class="text-muted small">{{ item.conta.email if item.conta else '' }} · desde {{ item.vinculo.concedido_em.strftime('%d/%m/%Y') }}</span></div>
+    <form method="post" action="{{ url_for('sfa_routes.supervisao_estagiaria_revogar', user_id=item.vinculo.user_id, token=token or None) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button class="btn btn-sm btn-outline-danger">Tirar acesso</button>
+    </form>
+  </div>
+  {% else %}
+  <p class="mb-2">Ninguém tem esse acesso ainda.</p>
+  {% endfor %}
+  <form method="get" action="{{ url_for('sfa_routes.supervisao') }}#estagiarias" class="mt-3">
+    {% if token %}<input type="hidden" name="token" value="{{ token }}">{% endif %}
+    <label class="form-label" for="busca-conta">Procurar a conta pelo nome ou e-mail</label>
+    <div class="input-group">
+      <input id="busca-conta" name="busca" class="form-control" value="{{ equipe.busca }}" minlength="3" placeholder="Ex.: Laiane" required>
+      <button class="btn btn-primary">Procurar</button>
+    </div>
+  </form>
+  {% if equipe.busca %}
+  <div class="mt-2">
+    {% for conta in equipe.resultados %}
+    <div class="d-flex flex-wrap justify-content-between align-items-center border-bottom py-2 gap-2">
+      <div><strong>{{ conta.name }}</strong> <span class="text-muted small">{{ conta.email }}</span></div>
+      {% if conta.id in equipe.ids_ativos %}
+      <span class="badge text-bg-success">Já tem acesso</span>
+      {% else %}
+      <form method="post" action="{{ url_for('sfa_routes.supervisao_estagiaria_conceder', token=token or None) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="user_id" value="{{ conta.id }}">
+        <button class="btn btn-sm btn-success">Liberar Contatos de hoje</button>
+      </form>
+      {% endif %}
+    </div>
+    {% else %}
+    <p class="small mb-0">Nenhuma conta com "{{ equipe.busca }}". Tente outra grafia ou parte do e-mail. Se ela ainda não tem conta, peça para criar no site e procure de novo.</p>
+    {% endfor %}
+  </div>
+  {% endif %}
+</div>
+{% endif %}
+
 {% set n = s.andamento %}
 <div class="card card-body sup-bloco mb-3">
   <h2 class="h5">Andamento da pesquisa</h2>

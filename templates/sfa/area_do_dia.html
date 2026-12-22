@@ -134,11 +134,13 @@
 <p class="text-muted">Nada previsto para os próximos {{ 3 }} dias.</p>
 {% endfor %}
 
+{% if acesso_completo %}
 <p class="small text-muted mt-4">
   {% if not demo %}{{ area.fora_da_pesquisa }} cadastro(s) de antes de {{ area.inicio_pesquisa.strftime('%d/%m/%Y') }} ou de teste ficam fora desta lista.
   <a href="{{ url_for('sfa_routes.area_do_dia', token=token or None, ver='todos') }}">Ver a tela em modo de demonstração</a>.{% endif %}
   <a href="{{ url_for('sfa_routes.supervisao', token=token or None) }}">Área de supervisão</a>
 </p>
+{% endif %}
 {% endblock %}
 {% block scripts %}
 <script>
