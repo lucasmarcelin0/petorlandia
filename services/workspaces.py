@@ -36,7 +36,7 @@ class Experience:
 
 def resolve_experience(user, *, active_vet=False, accounting=False, store=None, clinic_access=False, dengue=False,
                        sinan=False, loja_operada=None, limpeza=frozenset(), limpeza_aberta=False,
-                       academy=False):
+                       academy=False, sfa_estagiaria=False):
     from helpers import active_internship_staff, can_start_consulta, user_has_role, user_has_worker
 
     if not getattr(user, 'is_authenticated', False):
@@ -125,6 +125,10 @@ def resolve_experience(user, *, active_vet=False, accounting=False, store=None, 
         if admin:
             acoes.append(action('Unidades e responsáveis', 'sfa_routes.notificacao_unidades', 'fa-hospital-user'))
         area('sinan', 'Notificação SINAN', 'fa-file-medical', *acoes)
+    if sfa_estagiaria:
+        # Papel adicional "Estagiária SFA" (services.sfa_estagiaria_acesso): só a lista do dia.
+        area('sfa_estagiaria', 'Pesquisa SFA', 'fa-comments',
+             action('Contatos de hoje', 'sfa_routes.area_do_dia', 'fa-comments'))
     if limpeza or limpeza_aberta:
         area('limpeza', 'Prefeitura integrada', 'fa-building-columns',
              action('Acessar Prefeitura integrada', 'limpeza_urbana.inicio', 'fa-building-columns'))
@@ -165,6 +169,7 @@ def current_experience():
         from services.academy import tem_acesso as academy_tem_acesso
         from services.limpeza_urbana import comunicacao_aberta, papeis_de
         from services.sfa_notificacao import pode_acessar as pode_acessar_sinan
+        from services.sfa_estagiaria_acesso import eh_estagiaria
 
         g.user_experience = resolve_experience(
             current_user,
@@ -178,6 +183,7 @@ def current_experience():
             limpeza=papeis_de(current_user),
             limpeza_aberta=_limpeza_aberta(comunicacao_aberta),
             academy=academy_tem_acesso(current_user),
+            sfa_estagiaria=eh_estagiaria(current_user),
         )
     return g.user_experience
 

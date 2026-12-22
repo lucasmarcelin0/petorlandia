@@ -378,8 +378,12 @@ def montar_supervisao(pacientes, hoje, incluir_fora_da_pesquisa=False):
     }
 
 
-def registrar_acao_dia(form, ator):
-    """Registra o que a estagiária fez num caso. Erros viram ``ValueError``."""
+def registrar_acao_dia(form, ator, somente_pesquisa=False):
+    """Registra o que a estagiária fez num caso. Erros viram ``ValueError``.
+
+    ``somente_pesquisa`` (conta sem acesso completo ao SFA): só aceita casos que
+    aparecem na lista dela, isto é, da pesquisa e fora os de teste.
+    """
     from extensions import db
     from models.sfa import SfaAuditoria, SfaContato, SfaPaciente
     from services.sfa_service import formatar_data
@@ -395,6 +399,11 @@ def registrar_acao_dia(form, ator):
     paciente = SfaPaciente.query.filter_by(id_estudo=id_estudo).first() if id_estudo else None
     if not paciente:
         raise ValueError("Participante não encontrado.")
+    if somente_pesquisa:
+        from services.sfa_service import anexar_dados_sinan_pacientes
+        anexar_dados_sinan_pacientes([paciente])
+        if not caso_da_pesquisa(paciente):
+            raise ValueError("Participante não encontrado.")
 
     if acao in ("reagendar", "recusou"):
         dados = {"operacao": "contato", "id_estudo": id_estudo, "etapa": etapa, "canal": "WHATSAPP",
