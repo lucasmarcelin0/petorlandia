@@ -58,9 +58,10 @@ class Clip {
     const elapsed = this.state === 1 ? Math.min(2, (performance.now() - this.at) / 1000) : 0;
     return this.base + elapsed * this.rate;
   }
-  play() {
+  // Depois do fim, o vídeo recomeça, a não ser que você diga de onde.
+  play(from = this.state === 0 ? 0 : null) {
     this.starting = !this.known;
-    if (this.state === 0) this.seek(0);
+    if (from != null) this.seek(from);
     this.command('playVideo');
   }
   pause() {
@@ -431,8 +432,7 @@ class Duet {
       const [first] = this.marks;
       clip.speed(first.rate);
       clip.volume(this.music);
-      clip.seek(first.clip);
-      clip.play();
+      clip.play(first.clip);
     }
     const time = clip.time();
     const at = clip.state === 1 && time != null ? this.find(time) : null;

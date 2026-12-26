@@ -487,8 +487,7 @@ $('repeat').onclick = () => {
   const time = show?.clip.time();
   if (loop || !time) return setLoop(null);
   setLoop([Math.max(0, time - 15), time]);
-  show.clip.seek(loop[0]);
-  show.clip.play();
+  show.clip.play(loop[0]);
 };
 $('rewind').onclick = () => {
   const time = show?.clip.time();
