@@ -20,7 +20,7 @@ def test_karaoke_no_arcade(client):
     assert page.headers["Permissions-Policy"] == (
         "camera=(), microphone=(self), midi=(), geolocation=()"
     )
-    for name in ("ritmo-core.js", "ritmo-sound.js", "karaoke-core.js", "karaoke-audio.js", "karaoke-pitch.js", "karaoke-hits.js", "karaoke.js", "karaoke.css"):
+    for name in ("ritmo-core.js", "ritmo-sound.js", "karaoke-core.js", "karaoke-audio.js", "karaoke-pitch.js", "karaoke-hits.js", "karaoke-show.js", "karaoke.js", "karaoke.css"):
         assert name in page.get_data(as_text=True)
         asset = client.get("/surpresa/" + name)
         assert asset.status_code == 200
@@ -77,6 +77,65 @@ assert.deepEqual([guide.low, guide.high], [48, 72]);
 guide.select('scale', 84);
 assert.equal(guide.complete, false);
 assert.equal(guide.target, 77);
+""")
+
+
+def test_pontuacao_no_video():
+    if not shutil.which("node"):
+        pytest.skip("A pontuação requer Node")
+    code = "\n".join((ARCADE / name).read_text(encoding="utf-8")
+                     for name in ("ritmo-core.js", "karaoke-show.js"))
+    subprocess.run(["node"], check=True, text=True, input=code + r"""
+const assert = require('node:assert/strict');
+const melody = [68, 70, 72, 73, 75, 73, 72, 70, 68, 65, 63, 68]; // Lá♭ maior
+function sing(round, notes, { shift = 0, from = 0, video = true, late = 0 } = {}) {
+  let t = from;
+  for (const m of notes) {
+    for (let i = 0; i < 40; i++, t += .016) {
+      const quiet = i < 3 + late || i > 37;
+      round.sample(quiet ? null : m + shift, t * 1000, video ? t : null);
+    }
+    for (let i = 0; i < 12; i++, t += .016) round.sample(null, t * 1000, video ? t : null);
+  }
+  round.closeNote();
+  return round;
+}
+const good = sing(new SongRound(8), melody);
+assert.equal(good.key, 8);
+assert.ok(good.result().enough && good.result().total >= 90, JSON.stringify(good.result()));
+assert.equal(good.streak, melody.length);
+// Sem o tempo do vídeo ainda há nota, mas não há guia para salvar.
+const offline = sing(new SongRound(8), melody, { video: false });
+assert.ok(offline.result().total >= 90);
+assert.deepEqual(offline.melody(), []);
+// Karaokê transposto: a voz corrige o tom inicial.
+assert.equal(sing(new SongRound(8), [...melody, ...melody, ...melody], { shift: 1 }).key, 9);
+assert.equal(sing(new SongRound(), [...melody, 67, ...melody]).key, 8);
+// Entre as notas, notas ao acaso e uma nota só não ganham pontos de afinação.
+const pitch = r => r.result().parts[0][1];
+assert.equal(pitch(sing(new SongRound(8), melody, { shift: .5 })), 0);
+assert.ok(pitch(sing(new SongRound(8), [60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71])) < 50);
+assert.ok(pitch(sing(new SongRound(8), Array(12).fill(68))) <= 25);
+assert.equal(new SongRound(8).result().enough, false);
+
+// O canto vira guia, e outra pessoa é avaliada nota por nota, em qualquer oitava.
+const guide = good.melody();
+assert.deepEqual(guide.map(n => n.m), melody);
+const low = sing(new SongRound(8, guide), melody, { shift: -12 }).result();
+assert.ok(low.guided && low.total >= 90, JSON.stringify(low));
+const wrong = sing(new SongRound(8, guide), melody.map(m => m + 2)).result();
+assert.ok(wrong.parts[0][1] <= 10 && wrong.total < 30, JSON.stringify(wrong));
+const silent = new SongRound(8, guide);
+for (let t = 0; t < 9; t += .016) silent.sample(null, t * 1000, t);
+assert.equal(silent.result().total, 0);
+const late = sing(new SongRound(8, guide), melody, { late: 25 }).result();
+assert.ok(late.parts[1][1] === 0);
+
+// Repetir um trecho fica com a última tentativa. A guia só muda ali.
+sing(good, [70, 70], { from: 0 });
+assert.deepEqual(good.melody().slice(0, 3).map(n => n.m), [70, 70, 72]);
+const merged = Guides.merge(guide, [{ start: guide[2].start, end: guide[3].end, m: 60 }]);
+assert.deepEqual(merged.map(n => n.m), [68, 70, 60, 75, 73, 72, 70, 68, 65, 63, 68]);
 """)
 
 

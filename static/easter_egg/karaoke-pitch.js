@@ -21,7 +21,7 @@ class PitchGuide {
   }
 
   get target() {
-    if (this.mode === 'free') return this.note;
+    if (this.mode === 'free') return this.aim ?? this.note;
     return this.root + (this.mode === 'scale' ? PitchGuide.scale[this.step] : 0);
   }
 
@@ -32,7 +32,7 @@ class PitchGuide {
 
   clearSignal() {
     this.recent = [];
-    this.note = this.pitch = this.hold = null;
+    this.note = this.pitch = this.hold = this.aim = this.hit = null;
     this.candidate = null;
   }
 
@@ -93,13 +93,27 @@ class PitchChart {
       canvas.height = Math.round(h * ratio);
       ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     }
-    const { history, note, target, mode, root, step } = guide;
-    const end = history.at(-1)?.time ?? 0;
+    const { note, target, mode, root, step } = guide;
+    // No canto com vídeo, o tempo corre também nas pausas da voz.
+    const song = mode === 'free' ? this.song : null;
+    const end = song ? performance.now() : guide.history.at(-1)?.time ?? 0;
+    const history = song ? guide.history.filter(p => end - p.time < 6000) : guide.history;
+    const unit = MUSIC.clamp(h / 230, 1, 2.4), gutter = 47 * unit;
+    const bars = [];
+    const clipTime = song?.clip.time();
+    if (clipTime != null) for (const n of song.notes) {
+      const from = (n.start - clipTime) / song.clip.rate, to = (n.end - clipTime) / song.clip.rate;
+      if (to > -3 && from < 6) bars.push({ from, to, m: n.m + (song.round?.octave ?? 0) });
+    }
     let min = mode === 'scale' ? root : target ?? history.at(-1)?.pitch ?? root;
     let max = mode === 'scale' ? root + 7 : min;
     for (const point of history) {
       min = Math.min(min, point.pitch);
       max = Math.max(max, point.pitch);
+    }
+    for (const bar of bars) {
+      min = Math.min(min, bar.m);
+      max = Math.max(max, bar.m);
     }
     // A janela acompanha a região cantada sem saltar a cada vibrato.
     const bottom = Math.round(min), top = Math.round(max);
@@ -107,62 +121,85 @@ class PitchChart {
     this.top = MUSIC.clamp(Math.floor((bottom + top + span) / 2), 36 + span, 86);
     this.row = (h - 28) / span;
     const y = m => 14 + (this.top - m) * this.row;
-    const head = Math.round(w * (mode === 'scale' ? .48 : .78));
-    const x = t => head - (end - t) / 6000 * (head - 50);
+    const head = Math.round(w * (mode === 'scale' ? .48 : song?.notes.length ? .33 : .78));
+    const pace = song?.notes.length ? (w - gutter) / 7000 : (head - gutter - 3) / 6000;
+    const x = t => head - (end - t) * pace;
     ctx.clearRect(0, 0, w, h);
-    ctx.font = '600 12px system-ui';
+    ctx.font = '600 ' + 12 * unit + 'px system-ui';
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'right';
     for (let i = 0; i <= span; i++) {
       const m = this.top - i;
       const active = m === target;
-      ctx.fillStyle = active ? '#65f3d12b' : MUSIC.black(m) ? '#100e2470' : '#ffffff04';
+      const key = song?.round?.key;
+      ctx.fillStyle = active ? '#65f3d12b' : key != null && SongRound.inKey(key, m) ? '#65f3d10f' : MUSIC.black(m) ? '#100e2470' : '#ffffff04';
       ctx.fillRect(0, y(m) - this.row / 2, w, this.row);
       ctx.fillStyle = active ? '#65f3d1' : '#ffffff18';
-      ctx.fillRect(47, y(m), w - 47, 1);
+      ctx.fillRect(gutter, y(m), w - gutter, 1);
       // Dá prioridade ao nome do alvo se o trecho abrange muitas oitavas.
-      if (!active && (i % Math.ceil(15 / this.row) ||
-          (target != null && Math.abs(y(m) - y(target)) < 15))) continue;
+      if (!active && (i % Math.ceil(15 * unit / this.row) ||
+          (target != null && Math.abs(y(m) - y(target)) < 15 * unit))) continue;
       ctx.fillStyle = active ? '#65f3d1' : m === note ? '#ffde81' : '#bcb8d9';
-      ctx.fillText(MUSIC.name(m), 42, y(m));
+      ctx.fillText(MUSIC.name(m), gutter - 5, y(m));
+    }
+    for (const bar of bars) {
+      const left = Math.max(gutter, head + bar.from * 1000 * pace + 1);
+      const right = Math.min(w, head + bar.to * 1000 * pace - 1);
+      if (right <= left) continue;
+      const tall = MUSIC.clamp(this.row * .8, 8, 34);
+      const active = bar.from <= 0 && bar.to > 0;
+      ctx.fillStyle = active ? (guide.hit ? '#65f3d1' : '#e3d5ff') : bar.to <= 0 ? '#6d6296' : '#a78bf5';
+      ctx.beginPath();
+      ctx.roundRect(left, y(bar.m) - tall / 2, right - left, tall, Math.min(tall, right - left) / 2);
+      ctx.fill();
     }
     ctx.fillStyle = '#ffffff12';
     for (let i = 1; i <= 6; i++) ctx.fillRect(x(end - i * 1000), 0, 1, h);
     ctx.fillStyle = '#ffde8160';
     ctx.fillRect(head, 0, 1, h);
-    if (target != null) {
+    // Com barras de melodia, a linha do alvo esconderia as próximas notas.
+    if (target != null && !song?.notes.length) {
       ctx.fillStyle = '#65f3d1';
       ctx.fillRect(head, y(target) - 3, mode === 'scale' ? 22 : w - head, 6);
     }
-    ctx.font = '600 11px system-ui';
+    ctx.font = '600 ' + 11 * unit + 'px system-ui';
     ctx.fillStyle = '#bcb8d9';
     if (y(max) > 21) ctx.fillText('Agudo ↑', w - 9, 11);
     if (y(min) < h - 21) ctx.fillText('Grave ↓', w - 9, h - 11);
     if (mode === 'scale') {
       if (guide.hold != null) {
         ctx.fillStyle = '#65f3d15c';
-        ctx.fillRect(47, y(target) - this.row / 2, (head - 47) * (end - guide.hold) / 500, this.row);
+        ctx.fillRect(gutter, y(target) - this.row / 2, (head - gutter) * (end - guide.hold) / 500, this.row);
       }
       const next = PitchGuide.scale.slice(step + 1);
       const width = (w - head - 28) / 8;
       ctx.fillStyle = '#bda4fb';
       next.forEach((offset, i) => ctx.fillRect(head + 25 + i * width, y(root + offset) - 3, width - 3, 6));
     }
-    ctx.strokeStyle = '#ffde81';
-    ctx.lineWidth = 3;
+    ctx.lineWidth = 3 * unit;
     ctx.lineCap = 'round';
+    let prev, color;
     ctx.beginPath();
-    let prev;
     for (const p of history) {
-      if (!prev || p.time - prev.time > 120) ctx.moveTo(x(p.time), y(p.pitch));
-      else ctx.lineTo(x(p.time), y(p.pitch));
+      if (x(p.time) < gutter) continue;
+      // Verde: na nota. Rosa: fora. Amarelo: sem avaliação.
+      const next = p.hit == null ? '#ffde81' : p.hit ? '#65f3d1' : '#ff8fae';
+      const joined = prev && p.time - prev.time <= 120;
+      if (next !== color) {
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.strokeStyle = color = next;
+        if (joined) ctx.moveTo(x(prev.time), y(prev.pitch));
+      }
+      if (joined) ctx.lineTo(x(p.time), y(p.pitch));
+      else ctx.moveTo(x(p.time), y(p.pitch));
       prev = p;
     }
     ctx.stroke();
     if (note != null) {
       ctx.fillStyle = '#ffde81';
       ctx.beginPath();
-      ctx.arc(head, y(guide.pitch), 6, 0, 2 * Math.PI);
+      ctx.arc(head, y(guide.pitch), 6 * unit, 0, 2 * Math.PI);
       ctx.fill();
     }
   }
