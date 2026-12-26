@@ -103,8 +103,10 @@ filters.forEach((button, index) => {
 $('search').oninput = listTracks;
 
 let mic, preview, catalogScroll = 0, muteUntil = 0;
-// Música aberta: { title, id, clip, notes, round }.
+// Música aberta: { title, artist, id, clip, notes, tune, official, round, take }.
 let show = null, loop = null, showFrame, lastTrack;
+// Aula em andamento: o jogo ouvindo os cantores originais.
+let lesson = null, loadVideo = null;
 const chart = new PitchChart($('pitchChart'));
 const liveTip = 'Toque em Cantar com nota para começar o vídeo e receber a pontuação.';
 for (let m = 36; m <= 84; m++) $('rootNote').add(new Option(MUSIC.name(m), m));
@@ -122,6 +124,9 @@ function refreshGuide() {
   if (g.pitch == null) {
     cue('liveHint', g.complete ? 'Escala completa!' : mic ? 'Ouvindo…' : 'Guia de notas');
     cue('frequency', scale ? 'Sustente cada alvo por ½ segundo.' : 'Use fones para isolar a sua voz.');
+  } else if (g.mode === 'free' && show?.round && show.notes.length && g.aim == null) {
+    cue('liveHint', 'Aguarde a próxima nota');
+    cue('frequency', Math.round(MUSIC.frequency(g.pitch)) + ' Hz');
   } else {
     const cents = Math.round(100 * (g.pitch - target));
     const tuned = g.mode === 'free' && g.hit != null ? g.hit : Math.abs(cents) <= (scale ? 25 : 15);
@@ -145,10 +150,12 @@ function tuneLabel() {
 function syncRound() {
   if (!show || !mic?.ready) return tuneLabel();
   if (chart.guide.mode !== 'free') {
-    show.round = null;
+    show.round = show.take = null;
     $('scoreBox').hidden = true;
   } else if (!show.round) {
     show.round = new SongRound(keys[show.title] ?? null, show.notes);
+    show.take ??= new Take(mic.sound.stream);
+    for (const audio of document.querySelectorAll('audio')) audio.pause();
     show.clip.play();
   }
   tuneLabel();
@@ -203,7 +210,7 @@ $('hearNote').onclick = async () => {
 function closeTuner(message = liveTip) {
   mic?.close();
   mic = null;
-  if (show) show.round = null;
+  if (show) show.round = show.take = null;
   $('scoreBox').hidden = true;
   stopPreview();
   $('liveStatus').textContent = message;
@@ -223,11 +230,16 @@ function showVoice(signal, lag, peak) {
   $('power').value = MUSIC.clamp((20 * Math.log10(peak || 1e-8) + 54) / 54, 0, 1);
   const g = chart.guide;
   const completed = g.complete;
-  g.sample(signal?.midi, now);
   const { clip, round } = show ?? {};
-  const time = clip?.time();
-  const reading = round && clip.playing
-    ? round.sample(signal ? g.pitch : null, now, time == null ? null : time - lag * clip.rate) : null;
+  const singing = round && clip.playing;
+  const clipTime = clip?.time();
+  const time = clipTime == null ? null : clipTime - lag * clip.rate;
+  // O microfone também ouve a caixa de som: descarte o que for só a música.
+  if (singing && !round.gate.hears(peak, round.expects(time))) signal = null;
+  // Gravações antigas nem sempre usam o Lá de 440 Hz.
+  const tune = g.mode === 'free' ? show?.tune ?? 0 : 0;
+  g.sample(signal ? signal.midi - tune : null, now);
+  const reading = singing ? round.sample(signal ? g.pitch : null, now, time) : null;
   if (signal) {
     g.aim = reading?.target ?? null;
     g.hit = reading ? reading.tuned : null;
@@ -244,14 +256,64 @@ function finishRound(message = 'Microfone desligado. Toque em Cantar com nota pa
   round.closeNote();
   show.clip.pause();
   const { low, high } = chart.guide;
+  const { title, take } = show;
+  const recording = take?.stop();
   closeTuner(message);
   showResult(round, low, high);
+  const { enough, total } = round.result();
+  recording?.then(blob => {
+    if (blob && round.voiced > 1) addTake(blob, title, enough ? total : null);
+  });
+}
+
+// As gravações vivem só nesta página. Guarda as dez últimas.
+const takes = [];
+function addTake(blob, title, total) {
+  const url = URL.createObjectURL(blob);
+  const name = 'karaoke' + songHash(title).replace('#', '-') + (total == null ? '' : '-nota-' + total) +
+    (blob.type.includes('mp4') ? '.m4a' : '.webm');
+  const player = () => {
+    const box = document.createElement('div');
+    box.className = 'take';
+    const audio = document.createElement('audio');
+    audio.controls = true;
+    // Alguns navegadores só descobrem a duração ao procurar o fim.
+    audio.onloadedmetadata = () => {
+      if (Number.isFinite(audio.duration)) return;
+      audio.ontimeupdate = () => {
+        audio.ontimeupdate = null;
+        audio.currentTime = 0;
+      };
+      audio.currentTime = 1e7;
+    };
+    audio.src = url;
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = name;
+    link.textContent = 'Baixar';
+    box.append(audio, link);
+    return box;
+  };
+  const row = document.createElement('li');
+  const label = document.createElement('b');
+  label.textContent = title + (total == null ? '' : ' · nota ' + total);
+  row.append(label, player());
+  $('takeList').prepend(row);
+  takes.unshift({ url, row });
+  if (takes.length > 10) {
+    const old = takes.pop();
+    old.row.remove();
+    URL.revokeObjectURL(old.url);
+  }
+  $('takes').hidden = false;
+  if ($('result').open) $('resultTake').replaceChildren(player());
 }
 
 function showResult(round, low, high) {
   const result = round.result();
   const notes = round.melody();
   const { id } = show;
+  $('resultTake').replaceChildren();
   $('resultSong').textContent = show.title;
   $('resultTotal').textContent = result.enough ? result.total : '—';
   $('resultPhrase').textContent = !result.enough
@@ -267,10 +329,10 @@ function showResult(round, low, high) {
     return row;
   }));
   $('resultHow').textContent = !result.enough ? ''
-    : (result.guided ? 'Comparada nota por nota com a guia salva.'
+    : (result.guided ? 'Comparada nota por nota com ' + (show.official ? 'o canto de ' + show.artist + '.' : 'a guia salva.')
       : 'Afinação calculada pelo tom da música' + (round.key == null ? '.' : ' (' + SongRound.keyName(round.key) + ').')) +
       (low == null ? '' : ' Você foi de ' + MUSIC.name(low) + ' a ' + MUSIC.name(high) + '.');
-  $('saveGuide').hidden = !result.enough || notes.length < 5;
+  $('saveGuide').hidden = show.official || !result.enough || notes.length < 5;
   $('saveGuide').disabled = false;
   $('saveGuide').textContent = show.notes.length ? 'Atualizar a guia com este canto' : 'Usar este canto como guia';
   $('saveGuide').onclick = () => {
@@ -286,6 +348,9 @@ function showResult(round, low, high) {
   $('result').showModal();
 }
 $('closeResult').onclick = () => $('result').close();
+$('result').onclose = () => {
+  for (const audio of $('resultTake').querySelectorAll('audio')) audio.pause();
+};
 $('singAgain').onclick = () => {
   $('result').close();
   show?.clip.seek(loop ? loop[0] : 0);
@@ -327,8 +392,9 @@ $('rate').onchange = () => show?.clip.speed(Number($('rate').value));
 $('forgetGuide').onclick = () => {
   if (!show || !confirm('Apagar a guia salva desta música?')) return;
   Guides.remove(show.id);
-  show.notes = [];
+  Object.assign(show, { notes: [], tune: 0, official: false });
   $('forgetGuide').hidden = true;
+  offerLesson();
 };
 
 // O modo amplia o palco inteiro, com pista e nota. A tela cheia do YouTube
@@ -346,6 +412,7 @@ document.addEventListener('fullscreenchange', () => {
 
 $('tune').onclick = async () => {
   if (mic) return show?.round ? finishRound() : closeTuner();
+  stopLesson();
   const { mode, root } = chart.guide;
   chart.guide = new PitchGuide();
   selectGuide(mode, root);
@@ -371,6 +438,116 @@ $('tune').onclick = async () => {
   }
 };
 
+// O jogo ouve o cantor original uma vez e guarda só as notas. Depois ouve o
+// karaokê para levar a melodia ao tempo e ao tom dele.
+const learnedAll = ([title, artist, br, video, karaoke]) =>
+  !video || (Guides.heard(video) && (!karaoke || Guides.heard(karaoke)));
+
+function offerLesson(text = '') {
+  const track = tracks.find(([title]) => title === show?.title);
+  const pending = !!track && !learnedAll(track);
+  $('lesson').hidden = !lesson && !pending && !text;
+  $('learn').hidden = !lesson && !pending;
+  $('learn').textContent = lesson ? 'Parar' : 'Aprender com ' + track?.[1];
+  $('lessonBar').hidden = !lesson;
+  if (!lesson) cue('lessonText', text || 'O jogo ouve o cantor original uma vez e mostra a melodia dele nas barras. Leva uns minutos e fica guardado neste aparelho.');
+  const left = tracks.filter(t => !learnedAll(t)).length;
+  $('learnAll').hidden = !left;
+  $('learnAll').textContent = 'Preparar todas as músicas (' + left + ')';
+}
+
+function stopLesson(text = '') {
+  if (!lesson) return;
+  const { listening, cancel } = lesson;
+  lesson = null;
+  listening?.close();
+  cancel?.();
+  show?.clip.pause();
+  show?.clip.speed(Number($('rate').value));
+  offerLesson(text);
+}
+
+// Toca um vídeo inteiro e devolve o que foi ouvido, ou null se não tocar.
+function attend(current, id, rate, label) {
+  return new Promise(resolve => {
+    loadVideo(id);
+    const { clip } = show;
+    clip.speed(rate);
+    clip.play();
+    current.listening.hear(clip);
+    let started = false, waited = 0;
+    const watch = setInterval(() => {
+      const time = clip.time() ?? 0;
+      if (clip.state === 1) {
+        started = true;
+        waited = 0;
+      } else if (!document.hidden && ++waited % 8 === 0 && !started) clip.play();
+      // Vídeo indisponível ou travado não prende as outras músicas.
+      if (waited > (started ? 120 : 80)) return done(null);
+      if (clip.duration) $('lessonBar').value = time / clip.duration;
+      cue('lessonText', label + (current.listening.direct ? '' : ' Deixe o som alto e o ambiente em silêncio.'));
+    }, 250);
+    function done(ear) {
+      clearInterval(watch);
+      current.ended = current.cancel = null;
+      current.listening.rest();
+      resolve(ear);
+    }
+    current.ended = () => done(current.listening.ear);
+    current.cancel = () => done(null);
+  });
+}
+
+async function startLesson(list) {
+  if (lesson) return stopLesson();
+  closeTuner();
+  const current = lesson = {};
+  offerLesson();
+  cue('lessonText', 'Permita o som desta guia, ou o microfone, para o jogo ouvir o cantor.');
+  let learned = 0;
+  try {
+    const listening = await Listening.open();
+    if (lesson !== current) return listening.close();
+    current.listening = listening;
+    listening.lost = () => stopLesson('O som foi interrompido. Toque para continuar de onde parou.');
+    await listening.ctx.resume();
+  } catch {
+    if (lesson === current) stopLesson('Sem acesso ao som, não consigo aprender a melodia. Você ainda pode cantar: a nota usa o tom da música.');
+    return;
+  }
+  for (const [i, track] of list.entries()) {
+    const [title, artist, , video, karaoke] = track;
+    const place = list.length > 1 ? (i + 1) + ' de ' + list.length + ' · ' : '';
+    current.moving = true;
+    history.replaceState(null, '', songHash(title));
+    if (show?.title !== title) openTrack(track, false);
+    current.moving = false;
+    offerLesson();
+    const original = await attend(current, video, 1.5, place + 'Ouvindo ' + artist + ' em ' + title + '…');
+    if (lesson !== current) return;
+    const melody = original?.melody();
+    // Poucas notas: o vídeo não tocou, o som estava mudo ou só havia ruído.
+    if (!melody || melody.notes.length < MelodyEar.enough) continue;
+    if (!Guides.learn(video, melody)) return stopLesson('Este navegador não deixou guardar a melodia.');
+    learned++;
+    if (!karaoke) continue;
+    const version = await attend(current, karaoke, 2, place + 'Ajustando ao karaokê de ' + title + '…');
+    if (lesson !== current) return;
+    const moved = version && MelodyEar.transfer(melody.notes, original.frames, version.frames);
+    if (moved && moved.confidence >= 1.35 && moved.notes.length >= .6 * melody.notes.length)
+      Guides.learn(karaoke, { tune: version.tuning(), notes: moved.notes });
+    else if (version) Guides.unfit(karaoke);
+  }
+  const [, , , video, karaoke] = tracks.find(([title]) => title === show.title);
+  const ready = karaoke && Guides.learned(karaoke) ? karaoke : Guides.learned(video) ? video : karaoke || video;
+  stopLesson(!learned ? 'Não consegui ouvir a melodia. Confira se o som do vídeo está ligado e tente de novo.'
+    : ready === karaoke || !karaoke ? 'Pronto! As barras seguem o canto original. Toque em Cantar com nota.'
+    : 'Pronto! Este karaokê tem outro arranjo, então as barras funcionam na versão Com voz.');
+  loadVideo(ready);
+}
+$('learn').onclick = () => startLesson(tracks.filter(([title]) => title === show?.title));
+$('learnAll').onclick = () => startLesson(tracks.filter(track => !learnedAll(track)));
+
 function closeShow() {
   cancelAnimationFrame(showFrame);
   show?.clip.close();
@@ -379,6 +556,7 @@ function closeShow() {
 }
 
 function page(name) {
+  if (!lesson?.moving) stopLesson();
   closeTuner();
   closeShow();
   if ($('result').open) $('result').close();
@@ -418,11 +596,13 @@ function openTrack([title, artist, br, video, karaoke], training) {
     $('player').replaceChildren(player);
     const clip = new Clip(player, () => {
       if (show?.clip !== clip) return;
-      if (show.round) finishRound();
+      if (lesson) lesson.ended?.();
+      else if (show.round) finishRound();
       else $('liveStatus').textContent = 'O vídeo terminou. Para receber uma nota, toque em Cantar com nota.';
     });
     clip.speed(Number($('rate').value));
-    show = chart.song = { title, id, clip, notes: Guides.load(id), round: null };
+    const learned = Guides.learned(id);
+    show = chart.song = { title, artist, id, clip, notes: Guides.load(id), tune: 0, round: null, ...learned, official: !!learned };
     $('forgetGuide').hidden = !show.notes.length;
     songFrame();
     $('youtube').href = 'https://www.youtube.com/watch?v=' + id;
@@ -431,7 +611,9 @@ function openTrack([title, artist, br, video, karaoke], training) {
   }
   $('original').onclick = () => load(video);
   $('instrumental').onclick = () => load(karaoke);
+  loadVideo = load;
   load(karaoke || video);
+  offerLesson();
   $('backSongs').focus({ preventScroll: true });
 }
 function routeKaraoke() {
@@ -463,7 +645,10 @@ window.addEventListener('hashchange', routeKaraoke);
 window.addEventListener('pagehide', () => closeTuner());
 document.addEventListener('visibilitychange', () => {
   if (document.hidden && mic) finishRound('Microfone desligado ao sair da tela.');
+  // Fora da tela o navegador quase para o relógio: a aula espera a volta.
+  if (lesson?.listening) document.hidden ? show?.clip.pause() : show?.clip.play();
 });
 document.querySelector('.headline').append(document.querySelector('.singer').cloneNode(true));
 listTracks();
+offerLesson();
 routeKaraoke();

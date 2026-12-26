@@ -20,7 +20,7 @@ def test_karaoke_no_arcade(client):
     assert page.headers["Permissions-Policy"] == (
         "camera=(), microphone=(self), midi=(), geolocation=()"
     )
-    for name in ("ritmo-core.js", "ritmo-sound.js", "karaoke-core.js", "karaoke-audio.js", "karaoke-pitch.js", "karaoke-hits.js", "karaoke-show.js", "karaoke.js", "karaoke.css"):
+    for name in ("ritmo-core.js", "ritmo-sound.js", "karaoke-core.js", "karaoke-audio.js", "karaoke-pitch.js", "karaoke-hits.js", "karaoke-show.js", "karaoke-ear.js", "karaoke.js", "karaoke.css"):
         assert name in page.get_data(as_text=True)
         asset = client.get("/surpresa/" + name)
         assert asset.status_code == 200
@@ -136,6 +136,140 @@ sing(good, [70, 70], { from: 0 });
 assert.deepEqual(good.melody().slice(0, 3).map(n => n.m), [70, 70, 72]);
 const merged = Guides.merge(guide, [{ start: guide[2].start, end: guide[3].end, m: 60 }]);
 assert.deepEqual(merged.map(n => n.m), [68, 70, 60, 75, 73, 72, 70, 68, 65, 63, 68]);
+""")
+
+
+def test_voz_separada_da_musica():
+    if not shutil.which("node"):
+        pytest.skip("O filtro de voz requer Node")
+    code = "\n".join((ARCADE / name).read_text(encoding="utf-8")
+                     for name in ("ritmo-core.js", "karaoke-show.js"))
+    subprocess.run(["node"], check=True, text=True, input=code + r"""
+const assert = require('node:assert/strict');
+// Introdução de 4 s, depois uma nota a cada segundo com pausa de 300 ms.
+const tune = [68, 70, 72, 73, 75, 73, 72, 70, 68, 65, 63, 68];
+const guide = tune.map((m, i) => ({ start: 4 + i, end: 4.7 + i, m }));
+let seed = 7;
+const noise = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+// O microfone ouve a caixa tocando a própria melodia, com volume variável.
+function play(voice, leak) {
+  const round = new SongRound(8, guide);
+  for (let t = 0; t < 17; t += .016) {
+    const n = guide.find(n => t >= n.start && t < n.end);
+    const music = leak * (.75 + .5 * noise());
+    const sung = n && voice ? voice.level : 0;
+    const midi = sung > music ? n.m + (voice.shift ?? 0) : n ? n.m : 60 + Math.floor(12 * noise());
+    const heard = round.gate.hears(Math.max(music, sung), round.expects(t));
+    round.sample(heard ? midi : null, t * 1000, t);
+  }
+  round.closeNote();
+  return round.result();
+}
+const nobody = play(null, .1);
+assert.equal(nobody.enough, false, JSON.stringify(nobody));
+assert.ok(nobody.total < 10);
+const singer = play({ level: .4 }, .1);
+assert.ok(singer.enough && singer.total >= 90, JSON.stringify(singer));
+assert.ok(play({ level: .4, shift: -12 }, .1).total >= 90);
+assert.ok(play({ level: .4, shift: 3 }, .1).parts[0][1] < 15);
+// Metade da introdução com gente rindo alto: a voz ainda é ouvida depois.
+{
+  const noisy = new VoiceGate();
+  for (let i = 0; i < 300; i++) noisy.hears(i % 60 < 30 ? .4 : .04, false);
+  assert.ok(noisy.hears(.2, true));
+  assert.ok(!noisy.hears(.06, true));
+}
+// Sem guia: canto firme e contínuo vale inteiro. Com pausas, a música que
+// vaza da caixa nas respirações fica de fora.
+{
+  const steady = new VoiceGate();
+  for (let i = 0; i < 900; i++) assert.ok(steady.hears(.2, null));
+  const leaky = new VoiceGate();
+  for (let i = 0; i < 1800; i++) {
+    const singing = i % 180 < 120, heard = leaky.hears(singing ? .3 : .05, null);
+    if (i >= 300) assert.equal(heard, singing);
+  }
+}
+// Notas que o jogo ouviu a mais na introdução não tiram ponto de quem canta,
+// mas cantar só um pedacinho da música não vale nota cheia.
+{
+  const line = Array.from({ length: 30 }, (_, i) => ({ start: i, end: i + .8, m: 60 + i % 5 }));
+  const part = (from, to) => {
+    const round = new SongRound(null, line);
+    for (let t = 0; t < 30; t += .016) {
+      const n = line[Math.floor(t)];
+      round.sample(t >= from && t < to && t < n.end ? n.m : null, t * 1000, t);
+    }
+    return round.result();
+  };
+  assert.ok(part(6, 30).total >= 95, JSON.stringify(part(6, 30)));
+  assert.ok(part(0, 6).total <= 45, JSON.stringify(part(0, 6)));
+}
+// Com fones não há vazamento, e uma voz baixa continua valendo.
+assert.ok(play({ level: .03 }, .002).total >= 90);
+// Cantar fora da guia, na introdução ou em solos, não soma nem tira.
+const extra = new SongRound(8, guide);
+for (let t = 0; t < 3; t += .016) assert.equal(extra.sample(61, t * 1000, t), null);
+assert.equal(extra.voiced, 0);
+""")
+
+
+def test_aprende_a_melodia_do_cantor():
+    if not shutil.which("node"):
+        pytest.skip("O ouvido do jogo requer Node")
+    code = "\n".join((ARCADE / name).read_text(encoding="utf-8")
+                     for name in ("ritmo-core.js", "karaoke-ear.js"))
+    subprocess.run(["node"], check=True, text=True, input=code + r"""
+const assert = require('node:assert/strict');
+const rate = 24000, n = MelodyEar.size, beat = .5;
+const chords = [[53, 56, 60], [49, 53, 56], [44, 48, 51], [51, 55, 58], [53, 56, 60], [46, 49, 53], [44, 48, 51], [51, 55, 58]];
+const tune = [68, 70, 72, 68, 73, 72, 70, 65, 68, 67, 63, 65, 70, 68, 67, 75, 72, 70, 68, 77, 73, 70, 72, 68, 65, 67, 68, 72, 70, 67, 63, 68];
+const wave = (m, t, partials, vibrato = 0) => {
+  const f = MUSIC.frequency(m), p = 2 * Math.PI * f * t + vibrato * Math.sin(2 * Math.PI * 5.5 * t);
+  let v = 0;
+  for (let h = 1; h <= partials; h++) v += Math.sin(h * p) / h;
+  return v;
+};
+// Voz no centro com vibrato, acordes nos lados, compasso de introdução.
+function perform({ shift = 0, intro = 2, pace = 1, voice = true }) {
+  const ear = new MelodyEar(rate), length = (intro + tune.length * beat + 1) * pace;
+  const left = new Float32Array(length * rate), right = new Float32Array(length * rate);
+  for (let i = 0; i < left.length; i++) {
+    const t = i / rate, at = t / pace - intro, k = Math.floor(at / beat), inside = at / beat - k;
+    const chord = chords[Math.floor(Math.max(0, at) / (4 * beat)) % 8];
+    chord.forEach((m, c) => {
+      const v = .05 * wave(m + shift, t, 4);
+      left[i] += v * (c === 0 ? 1 : .25);
+      right[i] += v * (c === 0 ? .25 : 1);
+    });
+    if (voice && tune[k] && inside < .85) {
+      const v = .16 * wave(tune[k] + shift, t, 8, .25) * Math.min(1, inside * 12, (.85 - inside) * 12);
+      left[i] += v;
+      right[i] += v;
+    }
+  }
+  for (let s = 0; s + n < left.length; s += 600)
+    ear.listen(left.subarray(s, s + n), right.subarray(s, s + n), (s + n / 2) / rate);
+  return ear;
+}
+const singer = perform({});
+const { notes, tune: detune } = singer.melody();
+assert.ok(Math.abs(detune) < .1);
+const found = (list, shift, place, slack = .12) => tune.filter((m, i) => list.some(note =>
+  note.m === m + shift && Math.abs(note.start - place(i * beat)) < slack)).length;
+assert.ok(found(notes, 0, t => 2 + t) >= 29, JSON.stringify(notes));
+assert.ok(notes.length <= 36);
+
+// Karaokê sem voz, em outro tom, outro andamento e com outra introdução.
+for (const [shift, intro, pace] of [[-3, 5, 1.06], [2, 1, .95]]) {
+  const other = perform({ shift, intro, pace, voice: false });
+  const moved = MelodyEar.transfer(notes, singer.frames, other.frames);
+  assert.equal(moved.shift, shift);
+  assert.ok(moved.confidence >= 1.35, String(moved.confidence));
+  // A folga é a mesma que o jogo dá para trocar de nota.
+  const right = found(moved.notes, shift, t => (intro + t) * pace, .18);
+  assert.ok(right >= 29, right + ' ' + JSON.stringify(moved.notes));
+}
 """)
 
 
