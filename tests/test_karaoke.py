@@ -223,10 +223,10 @@ def test_microfone_religa_sem_parar_a_musica():
 const assert = require('node:assert/strict');
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const until = async test => { for (let i = 0; i < 120 && !test(); i++) await wait(50); assert.ok(test()); };
-const opened = [];
+const opened = [], contexts = [];
 let refuse = false;
 window.AudioContext = class {
-  constructor(options) { this.options = options; this.state = 'running'; this.start = performance.now(); }
+  constructor(options) { this.options = options; this.state = 'running'; this.start = performance.now(); contexts.push(this); }
   get currentTime() { return this.frozen ?? (performance.now() - this.start) / 1000; }
   async resume() {}
   async close() { this.state = 'closed'; }
@@ -280,6 +280,8 @@ window.Sound = class {
   const calls = opened.length;
   await wait(700);
   assert.equal(opened.length, calls);
+  // As tentativas recusadas não deixam áudio aberto no aparelho.
+  assert.ok(contexts.length > 4 && contexts.every(c => c.state === 'closed'));
   process.exit(0);
 })().catch(error => { console.error(error); process.exit(1); });
 """)

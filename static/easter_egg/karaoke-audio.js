@@ -215,6 +215,7 @@ class Microphone {
       if (!this.closed) this.back();
     } catch (error) {
       if (this.closed) return;
+      this.drop(this.sound);
       this.sound = null;
       if (error.name === 'NotAllowedError') return this.lost(micError(error));
       this.watch = setTimeout(() => this.restart(error.name + ' ' + error.message), 300);

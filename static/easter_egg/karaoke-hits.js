@@ -159,7 +159,7 @@ function syncRound() {
   } else if (!show.round) {
     show.round = new SongRound(keys[show.title] ?? null, show.notes);
     show.parts = [];
-    show.take = new Take(mic.sound.stream);
+    show.take = new Take(mic.sound?.stream);
     for (const audio of document.querySelectorAll('audio')) audio.pause();
     show.clip.play();
   }
@@ -443,7 +443,9 @@ $('tune').onclick = async () => {
     falling() {
       if (mic !== input) return;
       $('liveStatus').textContent = 'Religando o microfone… continue cantando.';
-      if (show?.take) show.parts.push(show.take.stop());
+      if (!show?.take) return;
+      show.parts.push(show.take.stop());
+      show.take = null;
     },
     back() {
       if (mic !== input) return;

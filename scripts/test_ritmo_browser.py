@@ -474,9 +474,12 @@ def test_unstable_mic(page):
     assert ev('asked[0] === true && asked.length === 1')
     page.wait_for_timeout(1700)
     ev('() => { window.round = show.round; window.old = mic.sound; }')
-    ev('freeze()')
+    # A primeira tentativa de religar ainda é recusada pelo aparelho.
+    ev('() => { window.refuse = true; freeze(); }')
+    page.wait_for_function('asked.length === 3')
+    ev('() => { window.refuse = false; }')
     page.wait_for_function('mic?.sound?.stream && mic.sound !== old && $("liveStatus").textContent.includes("ligado de novo")')
-    assert ev('show.round === round && show.clip.playing && !$("result").open && asked.length === 2')
+    assert ev('show.round === round && show.clip.playing && !$("result").open && asked.length === 4')
     # A captura encerrada pelo sistema também volta.
     page.wait_for_timeout(1700)
     ev('() => { window.old = mic.sound; old.stream.getTracks().forEach(t => t.stop()); }')
