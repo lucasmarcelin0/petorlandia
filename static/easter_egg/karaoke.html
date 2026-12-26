@@ -4,14 +4,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Karaokê · PetOrlândia</title>
-  <link rel="stylesheet" href="karaoke.css?v=3">
+  <link rel="stylesheet" href="karaoke.css?v=4">
   <script defer src="ritmo-core.js?v=2"></script>
   <script defer src="ritmo-sound.js?v=3"></script>
   <script defer src="karaoke-core.js?v=2"></script>
   <script defer src="karaoke-audio.js?v=1"></script>
-  <script defer src="karaoke.js?v=2"></script>
-  <script defer src="karaoke-pitch.js?v=1"></script>
-  <script defer src="karaoke-hits.js?v=2"></script>
+  <script defer src="karaoke.js?v=3"></script>
+  <script defer src="karaoke-pitch.js?v=2"></script>
+  <script defer src="karaoke-show.js?v=1"></script>
+  <script defer src="karaoke-hits.js?v=3"></script>
 </head>
 <body>
   <main>
@@ -33,7 +34,7 @@
     <section id="library" aria-label="Sucessos">
       <div class="headline">
         <h2>Qual vai ser a sua música?</h2>
-        <p>Cante com o vídeo e veja sua voz na guia de notas.</p>
+        <p>Cante com o vídeo, veja se está na nota e receba sua pontuação.</p>
       </div>
       <input id="search" type="search" placeholder="Buscar música ou artista" aria-label="Buscar música ou artista">
       <div class="filters">
@@ -60,8 +61,20 @@
         </div>
         <div class="tuner">
           <div class="voiceControls">
-            <button id="tune" class="primary">Ativar microfone</button>
+            <button id="tune" class="primary">Cantar com nota</button>
+            <button id="bigScreen">⛶ Tela cheia</button>
             <label>Força da voz <meter id="power" min="0" max="1" value="0"></meter></label>
+          </div>
+          <div id="trainBar" hidden>
+            <label>Velocidade <select id="rate">
+              <option value=".5">50%</option><option value=".75">75%</option><option value="1" selected>100%</option>
+            </select></label>
+            <button id="rewind">↺ 10 s</button>
+            <button id="repeat" aria-pressed="false">Repetir últimos 15 s</button>
+          </div>
+          <div id="scoreBox" hidden>
+            <div><strong id="points">…</strong><span>nota até agora</span></div>
+            <div><strong id="streak">0</strong><span>acertos seguidos</span></div>
           </div>
           <div class="tuning">
             <strong id="liveNote">—</strong>
@@ -77,7 +90,7 @@
           </div>
           <div class="practice">
             <select id="practiceMode" aria-label="Modo da guia de notas">
-              <option value="free">Livre</option>
+              <option value="free">Música</option>
               <option value="fixed">Nota fixa</option>
               <option value="scale">Escala</option>
             </select>
@@ -89,7 +102,7 @@
           <p id="liveStatus" role="status"></p>
         </div>
       </div>
-      <p class="fine">A guia mostra a sua voz. Para seguir a melodia nota por nota, <a href="#treino">abra o treino guiado</a>.</p>
+      <p class="fine"><a id="modeLink" href="#treino">Treinar esta música</a> <button id="forgetGuide" hidden>Apagar guia salva</button></p>
     </section>
     <section id="training" hidden aria-label="Treino guiado">
     <fieldset id="settings" aria-label="Escolha sua música">
@@ -195,12 +208,24 @@
     </section>
     <noscript>Ative o JavaScript para jogar.</noscript>
   </main>
+  <dialog id="result" aria-labelledby="resultSong">
+    <h2 id="resultSong"></h2>
+    <strong id="resultTotal"></strong>
+    <p id="resultPhrase"></p>
+    <div id="resultParts"></div>
+    <p id="resultHow"></p>
+    <button id="singAgain" class="primary">Cantar de novo</button>
+    <button id="saveGuide">Usar este canto como guia</button>
+    <button id="closeResult">Fechar</button>
+  </dialog>
   <dialog id="instructions" aria-labelledby="how">
     <h2 id="how">Como jogar</h2>
-    <p><b>Sucessos</b> · Escolha a música e toque no vídeo do YouTube. O Spotify abre em outra tela. Com fones, ative o afinador para ver a nota mais próxima e a intensidade da sua voz. A disponibilidade e a letra dependem do vídeo.</p>
-    <p><b>Guia de notas</b> · O traço amarelo acompanha sua voz. As notas mais agudas ficam em cima. Em Livre, a faixa verde acompanha a nota mais próxima. Cante uma nota por um instante para registrar os extremos.</p>
+    <p><b>Sucessos</b> · Escolha a música e toque no vídeo do YouTube. O Spotify abre em outra tela. Toque em Cantar com nota para ligar o microfone e começar. A pontuação aparece quando o vídeo termina ou quando você toca em Terminar. A disponibilidade e a letra dependem do vídeo.</p>
+    <p><b>Tela cheia</b> · Use o botão Tela cheia do jogo para ver vídeo, notas e pontuação juntos na televisão.</p>
+    <p><b>Pontuação</b> · O traço fica verde na nota e rosa fora dela. Na primeira vez, a afinação é conferida pelo tom da música. Depois de um bom canto, toque em Usar este canto como guia: as barras da melodia passam na tela e as próximas pessoas são avaliadas nota por nota.</p>
+    <p><b>Guia de notas</b> · As notas mais agudas ficam em cima. Cante uma nota por um instante para registrar os extremos.</p>
     <p>Toque numa linha para fixar a nota. Use Ouvir para escutar o alvo. Em Escala, escolha a nota inicial e sustente cada alvo por meio segundo para avançar. A escala é um exercício independente do vídeo.</p>
-    <p><b>Treino guiado</b> · Ouça a guia, escolha um tom confortável e ajuste a velocidade. Toque em Cantar e espere quatro batidas. A força se ajusta enquanto você canta.</p>
+    <p><b>Treino guiado</b> · Nas músicas do repertório, cante com o vídeo mais lento e repita trechos. Nos exercícios, ouça a guia, escolha um tom confortável e ajuste a velocidade. Toque em Cantar e espere quatro batidas. A força se ajusta enquanto você canta.</p>
     <p>Use fones. O microfone funciona só neste aparelho, sem gravar ou enviar sua voz.</p>
     <p><b>Afinação</b> · Acompanhe as barras verdes com o traço amarelo da sua voz. Se ele estiver abaixo, cante mais agudo. Se estiver acima, cante mais grave. Vale cantar em outra oitava.</p>
     <p><b>Ritmo</b> · Comece cada sílaba ao cruzar a linha e sustente até a barra terminar.</p>

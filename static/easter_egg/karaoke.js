@@ -175,7 +175,7 @@ function render() {
 function reset() {
   $('review').hidden = true;
   document.body.classList.remove('finished');
-  score = arrange(songs[$('song').selectedIndex], Number($('key').value), Number($('speed').value));
+  score = arrange(songs[$('song').value], Number($('key').value), Number($('speed').value));
   position = 0;
   lineIndex = null;
   $('meter').hidden = false;
@@ -217,7 +217,7 @@ function finish() {
   const { pitch, rhythm, force } = result;
   const total = Math.round((pitch + rhythm + force) / 3);
   const focus = Object.keys(result).sort((a, b) => result[a] - result[b])[0];
-  const lines = songs[$('song').selectedIndex].lines;
+  const lines = songs[$('song').value].lines;
   const worst = lines.map((_, i) => judge.result(i)[focus]);
   const line = worst.indexOf(Math.min(...worst));
   document.body.classList.add('finished');
@@ -242,7 +242,10 @@ function finish() {
   status('Microfone desligado. Toque em Cantar para repetir a música.');
 }
 
-songs.forEach(song => $('song').add(new Option(song.title)));
+const exercises = document.createElement('optgroup');
+exercises.label = 'Exercícios com letra';
+songs.forEach((song, i) => exercises.append(new Option(song.title, i)));
+$('song').append(exercises);
 $('settings').addEventListener('change', reset);
 $('sing').onclick = () => start(true);
 $('listen').onclick = () => start(false);

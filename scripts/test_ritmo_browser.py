@@ -16,7 +16,28 @@ ROOT = Path(__file__).resolve().parents[1] / 'static' / 'easter_egg'
 URL = 'https://ritmo.test/surpresa/'
 
 
+# Player mínimo com o mesmo protocolo de mensagens do YouTube incorporado.
+PLAYER = """<body style="background:#345"><script>
+let state = -1, time = 0, rate = 1, heard = false;
+const send = info => parent.postMessage(JSON.stringify({event: 'infoDelivery', info}), '*');
+const all = () => heard && send({currentTime: time, playerState: state, playbackRate: rate});
+addEventListener('message', e => {
+  const d = JSON.parse(e.data);
+  if (d.event === 'listening') heard = true;
+  if (d.func === 'playVideo') state = 1;
+  if (d.func === 'pauseVideo') state = 2;
+  if (d.func === 'seekTo') time = d.args[0];
+  if (d.func === 'setPlaybackRate') rate = d.args[0];
+  if (d.func === 'end') state = 0;
+  all();
+});
+setInterval(() => { if (state === 1) time += .1 * rate; all(); }, 100);
+</script>"""
+
+
 def serve(route):
+    if route.request.url.startswith('https://www.youtube-nocookie.com/embed/'):
+        return route.fulfill(content_type='text/html', body=PLAYER)
     path = route.request.url.split('?')[0].split('/surpresa/')[-1]
     if path == 'partituras-list':
         route.fulfill(json=[{'file': f.name, 'label': f.stem} for f in
@@ -232,7 +253,31 @@ def test_karaoke(page):
     assert ev("document.querySelector('iframe').src.includes('/embed/dnASBEzJugI')")
     click('#original')
     assert ev("document.querySelector('iframe').src.includes('/embed/450p7goxZqg')")
+    # O treino usa a música aberta, mais lenta e com repetição de trecho.
     click('#trainTab')
+    page.wait_for_function('location.hash === "#treino-all-of-me" && show?.clip.known && show.clip.rate === .75')
+    assert ev('!$("trainBar").hidden && $("hitTitle").textContent === "All of Me"')
+    page.set_viewport_size({'width': 844, 'height': 390})
+    click('#bigScreen')
+    page.wait_for_timeout(120)
+    assert ev('''$("pitchChart").clientHeight > 110 && $("trainBar").getBoundingClientRect().bottom <=
+      $("pitchChart").getBoundingClientRect().top + 1''')
+    click('#bigScreen')
+    ev('show.clip.seek(40)')
+    page.wait_for_function('show.clip.time() >= 40')
+    click('#repeat')
+    page.wait_for_function('show.clip.playing && show.clip.time() < 30')
+    ev('show.clip.seek(loop[1] - .1)')
+    page.wait_for_function('show.clip.time() < 30')
+    click('#repeat')
+    assert ev('loop === null')
+    click('#modeLink')
+    page.wait_for_selector('#training')
+    page.select_option('#song', label='Perfect · Ed Sheeran')
+    page.wait_for_function('$("hitTitle").textContent === "Perfect" && !$("trainBar").hidden')
+    click('#modeLink')
+    page.wait_for_selector('#training')
+    assert ev('$("song").selectedOptions[0].textContent.startsWith("Brilha")')
     page.select_option('#song', label='Ode à alegria')
     page.select_option('#key', '-5')
     page.select_option('#speed', '.75')
@@ -330,6 +375,39 @@ def test_karaoke(page):
     ev('osc.frequency.value = MUSIC.frequency(60)')
     page.wait_for_function('chart.guide.step === 1')
     assert ev('$("targetLabel").textContent.includes("Ré4") && $("lowest").textContent === "Dó4"')
+    # Rodada completa: palco inteiro, nota no fim do vídeo e canto salvo como guia.
+    page.select_option('#practiceMode', 'free')
+    click('#tune')
+    page.wait_for_function('$("result").open')
+    click('#closeResult')
+    ev('() => { live = ctx.createMediaStreamDestination(); level.connect(live); }')
+    click('#bigScreen')
+    for w, h in [(1920, 1080), (1280, 720), (844, 390), (390, 844)]:
+        page.set_viewport_size({'width': w, 'height': h})
+        page.wait_for_timeout(120)
+        assert ev("""() => ['player', 'pitchChart', 'tune', 'bigScreen'].every(id => {
+          const r = $(id).getBoundingClientRect();
+          return r.width > 60 && r.height > 30 && r.top >= 0 && r.left >= 0 &&
+            r.bottom <= innerHeight + 1 && r.right <= innerWidth + 1;
+        }) && $('pitchChart').clientHeight > 110 &&
+          $('player').getBoundingClientRect().bottom <= $('pitchChart').getBoundingClientRect().top + 1""")
+    click('#tune')
+    page.wait_for_function('show.round && show.clip.playing')
+    for m in [68, 70, 72, 73, 75, 73, 72, 70, 68, 65]:
+        ev(f'osc.frequency.value = MUSIC.frequency({m})')
+        page.wait_for_timeout(700)
+    assert ev('!$("scoreBox").hidden && +$("points").textContent > 60 && +$("streak").textContent >= 5')
+    ev('show.clip.command("end")')
+    page.wait_for_function('$("result").open')
+    assert ev("+$('resultTotal').textContent > 60 && !mic && live.stream.getAudioTracks()[0].readyState === 'ended'")
+    click('#saveGuide')
+    assert ev('Guides.load(show.id).length >= 8 && !$("forgetGuide").hidden')
+    click('#closeResult')
+    click('#bigScreen')
+    assert ev('!document.body.classList.contains("theater")')
+    page.on('dialog', lambda d: d.accept())
+    click('#forgetGuide')
+    assert ev('!Guides.load(show.id).length && !show.notes.length')
     click('#backSongs')
     page.wait_for_selector('#library')
     assert ev("!mic && !preview && live.stream.getAudioTracks()[0].readyState === 'ended'")
