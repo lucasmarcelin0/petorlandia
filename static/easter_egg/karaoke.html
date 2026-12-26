@@ -4,15 +4,16 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Karaokê · PetOrlândia</title>
-  <link rel="stylesheet" href="karaoke.css?v=4">
+  <link rel="stylesheet" href="karaoke.css?v=5">
   <script defer src="ritmo-core.js?v=2"></script>
   <script defer src="ritmo-sound.js?v=3"></script>
   <script defer src="karaoke-core.js?v=2"></script>
-  <script defer src="karaoke-audio.js?v=1"></script>
+  <script defer src="karaoke-audio.js?v=2"></script>
   <script defer src="karaoke.js?v=3"></script>
   <script defer src="karaoke-pitch.js?v=2"></script>
-  <script defer src="karaoke-show.js?v=1"></script>
-  <script defer src="karaoke-hits.js?v=4"></script>
+  <script defer src="karaoke-show.js?v=2"></script>
+  <script defer src="karaoke-ear.js?v=1"></script>
+  <script defer src="karaoke-hits.js?v=5"></script>
 </head>
 <body>
   <main>
@@ -41,6 +42,7 @@
         <button aria-pressed="true">Todas</button><button aria-pressed="false">Brasil</button>
         <button aria-pressed="false">Internacionais</button><button aria-pressed="false">Favoritas</button>
       </div>
+      <button id="learnAll" hidden></button>
       <div id="tracks"></div>
       <p id="noTracks" hidden>Nenhuma música encontrada. Tente outro filtro.</p>
     </section>
@@ -50,6 +52,11 @@
       <p id="artist"></p>
       <div id="versions">
         <button id="instrumental">Karaokê</button><button id="original">Com voz</button>
+      </div>
+      <div id="lesson" hidden>
+        <p id="lessonText" role="status"></p>
+        <progress id="lessonBar" max="1" value="0" hidden aria-label="Andamento"></progress>
+        <button id="learn"></button>
       </div>
       <div class="studio">
         <div class="clip">
@@ -206,6 +213,11 @@
     </div>
     <p id="status" role="status"></p>
     </section>
+    <section id="takes" hidden aria-label="Suas gravações">
+      <h2>Suas gravações</h2>
+      <p>Ficam só nesta tela. Ao recarregar ou fechar, somem para sempre.</p>
+      <ul id="takeList"></ul>
+    </section>
     <noscript>Ative o JavaScript para jogar.</noscript>
   </main>
   <dialog id="result" aria-labelledby="resultSong">
@@ -214,6 +226,7 @@
     <p id="resultPhrase"></p>
     <div id="resultParts"></div>
     <p id="resultHow"></p>
+    <div id="resultTake"></div>
     <button id="singAgain" class="primary">Cantar de novo</button>
     <button id="saveGuide">Usar este canto como guia</button>
     <button id="closeResult">Fechar</button>
@@ -222,11 +235,12 @@
     <h2 id="how">Como jogar</h2>
     <p><b>Sucessos</b> · Escolha a música e toque no vídeo do YouTube. O Spotify abre em outra tela. Toque em Cantar com nota para ligar o microfone e começar. A pontuação aparece quando o vídeo termina ou quando você toca em Terminar. A disponibilidade e a letra dependem do vídeo.</p>
     <p><b>Tela cheia</b> · Use o botão Tela cheia do jogo para ver vídeo, notas e pontuação juntos na televisão.</p>
-    <p><b>Pontuação</b> · O traço fica verde na nota e rosa fora dela. Na primeira vez, a afinação é conferida pelo tom da música. Depois de um bom canto, toque em Usar este canto como guia: as barras da melodia passam na tela e as próximas pessoas são avaliadas nota por nota.</p>
+    <p><b>Pontuação</b> · O traço fica verde na nota e rosa fora dela. Toque em Aprender com o cantor para o jogo ouvir a versão original uma vez. No computador, escolha compartilhar esta guia com o áudio. No celular, ele ouve pelo microfone. Depois, as barras que passam na tela são a melodia dele: cante cada uma quando ela cruzar a linha, na oitava que preferir. A melodia é tirada de ouvido e pode ter algumas notas a mais. Sem ela, a afinação é conferida pelo tom da música.</p>
+    <p><b>Gravação</b> · No fim, ouça ou baixe o seu canto. Ele fica só na memória desta tela e some ao recarregar.</p>
     <p><b>Guia de notas</b> · As notas mais agudas ficam em cima. Cante uma nota por um instante para registrar os extremos.</p>
     <p>Toque numa linha para fixar a nota. Use Ouvir para escutar o alvo. Em Escala, escolha a nota inicial e sustente cada alvo por meio segundo para avançar. A escala é um exercício independente do vídeo.</p>
     <p><b>Treino guiado</b> · Nas músicas do repertório, cante com o vídeo mais lento e repita trechos. Nos exercícios, ouça a guia, escolha um tom confortável e ajuste a velocidade. Toque em Cantar e espere quatro batidas. A força se ajusta enquanto você canta.</p>
-    <p>Use fones. O microfone funciona só neste aparelho, sem gravar ou enviar sua voz.</p>
+    <p>Com fones, o microfone ouve só você. Com caixa de som, cante perto do microfone: o jogo mede o volume da música nas pausas e descarta o que não é a sua voz. Nada é enviado pela internet.</p>
     <p><b>Afinação</b> · Acompanhe as barras verdes com o traço amarelo da sua voz. Se ele estiver abaixo, cante mais agudo. Se estiver acima, cante mais grave. Vale cantar em outra oitava.</p>
     <p><b>Ritmo</b> · Comece cada sílaba ao cruzar a linha e sustente até a barra terminar.</p>
     <p><b>Força</b> · Mantenha o marcador na faixa verde. Cante mais suave ou mais forte sem forçar a garganta. Mantenha a distância do microfone.</p>

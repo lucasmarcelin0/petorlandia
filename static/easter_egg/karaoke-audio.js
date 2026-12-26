@@ -133,7 +133,9 @@ class Microphone {
         (_, time) => attack(sound.now() - time),
         (signal, time, peak) => sample(signal, sound.now() - time, peak),
         () => this.lost('Microfone interrompido. Confira a conexão e tente novamente.'),
-        { echoCancellation: true, vocal: true },
+        // 'all' pede ao navegador para cancelar todo o som do aparelho, inclusive o
+        // do vídeo. Navegadores sem essa opção entendem apenas "ligado".
+        { echoCancellation: { ideal: 'all' }, vocal: true },
       );
     } finally {
       clearTimeout(this.watch);

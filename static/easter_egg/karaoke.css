@@ -481,6 +481,21 @@ nav button[aria-pressed=true] { background: #493886; color: white; }
   .clip { position: sticky; top: 4px; }
 }
 
+#takes { margin-top: 24px; padding: 16px; border: 1px solid var(--border); border-radius: 16px; background: var(--panel); }
+#takes h2 { font-size: 18px; }
+#takes p { margin: 4px 0 10px; color: var(--muted); font-size: 13px; }
+#takeList { list-style: none; margin: 0; padding: 0; }
+#takeList li { padding: 10px 0; border-top: 1px solid var(--border); font-size: 14px; }
+.take { display: flex; align-items: center; gap: 12px; margin-top: 6px; }
+.take audio { flex: 1; min-width: 0; height: 40px; }
+.take a { color: var(--mint); font-size: 14px; font-weight: 700; }
+
+#lesson { margin: 0 0 14px; padding: 14px; border: 1px solid var(--violet); border-radius: 16px; background: var(--panel); }
+#lesson p { margin: 0 0 10px; font-size: 14px; }
+#lesson button { width: 100%; min-height: 44px; font-size: 15px; }
+#lessonBar { margin-bottom: 10px; }
+#learnAll { width: 100%; min-height: 44px; margin-bottom: 12px; font-size: 14px; color: var(--violet); }
+
 /* Pontuação, treino do repertório e palco em tela cheia */
 .voiceControls { flex-wrap: wrap; }
 .voiceControls label { flex-basis: 100%; }

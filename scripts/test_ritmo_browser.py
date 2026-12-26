@@ -398,6 +398,13 @@ def test_karaoke(page):
           $('player').getBoundingClientRect().bottom <= $('pitchChart').getBoundingClientRect().top + 1""")
     click('#tune')
     page.wait_for_function('show.round && show.clip.playing')
+    # Ao trocar para um exercício, a gravação para de verdade.
+    mode = 'm => { $("practiceMode").value = m; $("practiceMode").dispatchEvent(new Event("change")); }'
+    ev('() => { window.recorder = show.take.recorder; }')
+    ev(mode, 'scale')
+    assert ev('mic && !show.take && recorder.state === "inactive"')
+    ev(mode, 'free')
+    page.wait_for_function('show.round && show.take.recorder.state === "recording"')
     for m in [68, 70, 72, 73, 75, 73, 72, 70, 68, 65]:
         ev(f'osc.frequency.value = MUSIC.frequency({m})')
         page.wait_for_timeout(700)
@@ -407,6 +414,14 @@ def test_karaoke(page):
     ev('show.clip.command("end")')
     page.wait_for_function('$("result").open')
     assert ev("+$('resultTotal').textContent > 60 && !mic && live.stream.getAudioTracks()[0].readyState === 'ended'")
+    # O canto fica gravado só nesta tela, para ouvir e baixar.
+    page.wait_for_selector('#resultTake audio')
+    page.wait_for_function('Number.isFinite(document.querySelector("#resultTake audio").duration)')
+    assert ev('document.querySelector("#resultTake audio").duration > 5')
+    with page.expect_download() as download:
+        click('#resultTake a')
+    assert download.value.suggested_filename.startswith('karaoke-')
+    assert Path(download.value.path()).stat().st_size > 10_000
     click('#saveGuide')
     assert ev('Guides.load(show.id).length >= 8 && !$("forgetGuide").hidden')
     click('#closeResult')
@@ -419,7 +434,89 @@ def test_karaoke(page):
     page.wait_for_selector('#library')
     assert ev("!mic && !preview && live.stream.getAudioTracks()[0].readyState === 'ended'")
     ev('osc.stop(); ctx.close()')
+    assert page.locator('#takeList audio').count() == 1
+    page.reload()
+    assert ev('$("takes").hidden && !document.querySelector("#takeList audio")')
     print('Karaokê, guia, permissão, afinação, força e liberação do microfone: OK')
+
+
+def test_lesson(page):
+    """O jogo ouve o original e o karaokê e monta as barras sozinho."""
+    ev, click = page.evaluate, page.click
+    page.goto(URL + 'karaoke.html')
+    ev('''() => {
+      // Som da guia: voz no centro e acordes nos lados, seguindo o vídeo aberto.
+      const tune = [68, 70, 72, 68, 73, 72, 70, 65, 68, 67, 63, 65, 70, 68, 67, 75,
+        72, 70, 68, 77, 73, 70, 72, 68, 65, 67, 68, 72, 70, 67, 63, 68, 70, 72, 73, 68,
+        65, 67, 70, 72, 68, 70, 73, 72, 67, 65, 63, 68];
+      const chords = [[53, 56, 60], [49, 53, 56], [44, 48, 51], [51, 55, 58]];
+      window.sheet = tune;
+      window.ctx = new AudioContext();
+      const out = ctx.createMediaStreamDestination();
+      const source = (volume, pan) => {
+        const osc = ctx.createOscillator(), gain = ctx.createGain(), side = ctx.createStereoPanner();
+        osc.type = 'sawtooth';
+        gain.gain.value = 0;
+        side.pan.value = pan;
+        osc.connect(gain).connect(side).connect(out);
+        osc.start();
+        return (m, on) => {
+          if (on) osc.frequency.setTargetAtTime(MUSIC.frequency(m), ctx.currentTime, .003);
+          gain.gain.setTargetAtTime(on ? volume : 0, ctx.currentTime, .008);
+        };
+      };
+      const voice = source(.2, 0), notes = [-.8, .8, .8].map(pan => source(.05, pan));
+      const clips = { '450p7goxZqg': [2, 1, 0, true], 'dnASBEzJugI': [4, 1.05, -2, false] };
+      setInterval(() => {
+        const [intro, pace, shift, sung] = clips[show?.id] ?? [0, 1, 0, false];
+        const at = (show?.clip.time() ?? 0) / pace - intro, k = Math.floor(at / .5);
+        const playing = show?.clip.state === 1;
+        chords[Math.floor(Math.max(0, at) / 2) % 4].forEach((m, i) => notes[i](m + shift, playing));
+        voice((tune[k] ?? 60) + shift, playing && sung && tune[k] && at / .5 - k < .85);
+        if (playing && at > tune.length / 2 + 1) show.clip.command('end');
+      }, 8);
+      window.asks = 0;
+      navigator.mediaDevices.getDisplayMedia = async () => {
+        asks++;
+        return new MediaStream(out.stream.getAudioTracks().map(t => t.clone()));
+      };
+    }''')
+    click('.pick')
+    page.wait_for_function('show?.clip.known')
+    assert ev('!$("lesson").hidden && $("learn").textContent === "Aprender com John Legend"')
+    left = ev('tracks.filter(t => !learnedAll(t)).length')
+    # Parar no meio devolve tudo ao normal e não guarda nada.
+    click('#learn')
+    page.wait_for_function('lesson?.listening?.ear?.frames.length > 5')
+    click('#learn')
+    assert ev('!lesson && !show.official && !Guides.heard("450p7goxZqg") && $("lessonBar").hidden')
+    click('#learn')
+    page.wait_for_function('show.id === "450p7goxZqg" && show.clip.rate === 1.5 && $("lessonText").textContent.includes("Ouvindo John Legend")')
+    page.wait_for_function('!lesson', timeout=50000)
+    assert ev('asks') == 2
+    assert 'Pronto!' in page.inner_text('#lessonText'), page.inner_text('#lessonText')
+    page.wait_for_function('show.official && show.clip.known')
+    right = '''([id, intro, pace, shift]) => sheet.filter((m, i) => Guides.learned(id).notes.some(n =>
+      n.m === m + shift && Math.abs(n.start - (intro + i / 2) * pace) < .25)).length'''
+    for args, least in [(['450p7goxZqg', 2, 1, 0], 42), (['dnASBEzJugI', 4, 1.05, -2], 38)]:
+        found = ev(right, args)
+        assert found >= least, (args, found, ev('id => Guides.learned(id)', args[0]))
+    assert ev('show.id === "dnASBEzJugI" && show.clip.wanted === 1 && show.notes.length >= 40')
+    assert ev('$("learn").hidden') and f'({left - 1})' in ev('$("learnAll").textContent')
+    # Fica guardado no aparelho, e a música já abre com as barras.
+    page.reload()
+    page.wait_for_function('show?.official && show.notes.length >= 40')
+    assert ev('$("lesson").hidden && !$("forgetGuide").hidden')
+    page.once('dialog', lambda d: d.accept())
+    click('#forgetGuide')
+    assert ev('!show.official && !show.notes.length && !$("lesson").hidden')
+    # Recusar a permissão não impede de cantar.
+    ev('''() => { navigator.mediaDevices.getDisplayMedia = async () => {
+      throw new DOMException('Recusado', 'NotAllowedError'); }; }''')
+    click('#learn')
+    page.wait_for_function('!lesson && $("lessonText").textContent.includes("Você ainda pode cantar")')
+    assert ev('!$("tune").disabled')
+    print('Melodia do cantor original, parada, memória e recusa: OK')
 
 
 if __name__=='__main__':
@@ -433,6 +530,7 @@ if __name__=='__main__':
         try:
             test_flow(page)
             test_karaoke(page)
+            test_lesson(page)
             assert not errors, errors
         finally:
             if errors:
