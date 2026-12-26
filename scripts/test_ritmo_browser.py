@@ -398,6 +398,13 @@ def test_karaoke(page):
           $('player').getBoundingClientRect().bottom <= $('pitchChart').getBoundingClientRect().top + 1""")
     click('#tune')
     page.wait_for_function('show.round && show.clip.playing')
+    # Ao trocar para um exercício, a gravação para de verdade.
+    mode = 'm => { $("practiceMode").value = m; $("practiceMode").dispatchEvent(new Event("change")); }'
+    ev('() => { window.recorder = show.take.recorder; }')
+    ev(mode, 'scale')
+    assert ev('mic && !show.take && recorder.state === "inactive"')
+    ev(mode, 'free')
+    page.wait_for_function('show.round && show.take.recorder.state === "recording"')
     for m in [68, 70, 72, 73, 75, 73, 72, 70, 68, 65]:
         ev(f'osc.frequency.value = MUSIC.frequency({m})')
         page.wait_for_timeout(700)

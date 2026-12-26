@@ -150,6 +150,8 @@ function tuneLabel() {
 function syncRound() {
   if (!show || !mic?.ready) return tuneLabel();
   if (chart.guide.mode !== 'free') {
+    // Sem parar, o gravador seguiria ligado enquanto o microfone estiver aberto.
+    show.take?.stop();
     show.round = show.take = null;
     $('scoreBox').hidden = true;
   } else if (!show.round) {
