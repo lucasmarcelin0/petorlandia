@@ -440,6 +440,73 @@ def test_karaoke(page):
     print('Karaokê, guia, permissão, afinação, força e liberação do microfone: OK')
 
 
+def test_unstable_mic(page):
+    """O áudio do celular cai quando o vídeo começa: a música segue e a voz volta."""
+    ev, click = page.evaluate, page.click
+    page.goto(URL + 'karaoke.html')
+    ev("""() => {
+      window.ctx = new AudioContext();
+      window.osc = ctx.createOscillator();
+      window.level = ctx.createGain();
+      level.gain.value = .02;
+      osc.frequency.value = MUSIC.frequency(68);
+      osc.connect(level);
+      osc.start();
+      window.asked = [];
+      navigator.mediaDevices.getUserMedia = async ({ audio }) => {
+        asked.push(audio.echoCancellation);
+        if (window.refuse) throw new DOMException('Ocupado', 'NotReadableError');
+        const out = ctx.createMediaStreamDestination();
+        level.connect(out);
+        return out.stream;
+      };
+      // Congela o relógio, como o Android ao trocar a saída de som.
+      window.freeze = () => {
+        const sound = mic.sound;
+        sound.ctx.resume = async () => {};
+        return sound.ctx.suspend();
+      };
+    }""")
+    click('.pick')
+    page.wait_for_function('show?.clip.known')
+    click('#tune')
+    page.wait_for_function('show.round && show.clip.playing')
+    assert ev('asked[0] === true && asked.length === 1')
+    page.wait_for_timeout(1700)
+    ev('() => { window.round = show.round; window.old = mic.sound; }')
+    ev('freeze()')
+    page.wait_for_function('mic?.sound?.stream && mic.sound !== old && $("liveStatus").textContent.includes("ligado de novo")')
+    assert ev('show.round === round && show.clip.playing && !$("result").open && asked.length === 2')
+    # A captura encerrada pelo sistema também volta.
+    page.wait_for_timeout(1700)
+    ev('() => { window.old = mic.sound; old.stream.getTracks().forEach(t => t.stop()); }')
+    page.wait_for_function('mic?.sound?.stream && mic.sound !== old && $("liveStatus").textContent.includes("ligado de novo")')
+    before = ev('show.round.voiced')
+    for m in [68, 70, 72, 73, 75, 73, 72, 70, 68, 65]:
+        ev(f'osc.frequency.value = MUSIC.frequency({m})')
+        page.wait_for_timeout(500)
+    assert ev('show.round === round && show.round.voiced') > before + 3
+    ev('show.clip.command("end")')
+    page.wait_for_function('$("result").open')
+    assert ev('+$("resultTotal").textContent > 50')
+    page.wait_for_function('document.querySelectorAll("#resultTake audio").length === 3')
+    click('#closeResult')
+    # Aparelho sem conserto: sem culpar a voz e sem parar o vídeo.
+    click('#tune')
+    page.wait_for_function('show.round && show.clip.playing')
+    ev('() => { window.refuse = true; freeze(); }')
+    page.wait_for_function('!mic', timeout=15000)
+    assert ev('show.clip.playing && !$("result").open && $("liveStatus").textContent.includes("A música continua")')
+    assert ev('$("tune").textContent === "Cantar com nota"')
+    # E o próximo toque tenta de novo.
+    ev('() => { window.refuse = false; }')
+    click('#tune')
+    page.wait_for_function('show.round && mic?.ready')
+    click('#backSongs')
+    ev('ctx.close()')
+    print('Microfone instável, partes da gravação e nova tentativa: OK')
+
+
 def test_lesson(page):
     """O jogo ouve o original e o karaokê e monta as barras sozinho."""
     ev, click = page.evaluate, page.click
@@ -530,6 +597,7 @@ if __name__=='__main__':
         try:
             test_flow(page)
             test_karaoke(page)
+            test_unstable_mic(page)
             test_lesson(page)
             assert not errors, errors
         finally:
