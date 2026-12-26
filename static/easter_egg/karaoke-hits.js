@@ -135,9 +135,29 @@ function refreshGuide() {
   if (!chart.song || g.mode !== 'free') chart.draw();
 }
 
+function tuneLabel() {
+  $('tune').textContent = show?.round ? 'Terminar e ver a nota' : mic ? 'Desligar microfone'
+    : chart.guide.mode === 'free' ? 'Cantar com nota' : 'Ativar microfone';
+}
+
+// Só o modo Música pontua e toca o vídeo. Escala e nota fixa são
+// exercícios independentes, no tempo do cantor.
+function syncRound() {
+  if (!show || !mic?.ready) return tuneLabel();
+  if (chart.guide.mode !== 'free') {
+    show.round = null;
+    $('scoreBox').hidden = true;
+  } else if (!show.round) {
+    show.round = new SongRound(keys[show.title] ?? null, show.notes);
+    show.clip.play();
+  }
+  tuneLabel();
+}
+
 function selectGuide(mode, root) {
   const g = chart.guide;
   g.select(mode, root);
+  g.hit = null;
   $('practiceMode').value = mode;
   $('rootNote').value = mode === 'free' ? '' : g.root;
   for (const option of $('rootNote').options) {
@@ -146,12 +166,16 @@ function selectGuide(mode, root) {
   $('liveStatus').textContent = mode === 'scale' ? 'Suba e desça no seu ritmo. A escala é independente do vídeo.'
     : mode === 'fixed' ? 'Ouça a nota escolhida e leve sua voz até a faixa verde.'
     : mic ? 'Siga a letra no vídeo. Verde é na nota, rosa é fora.' : liveTip;
+  syncRound();
   refreshGuide();
 }
 
 $('practiceMode').onchange = () => selectGuide($('practiceMode').value, chart.guide.reference);
 $('rootNote').onchange = () => selectGuide(chart.guide.mode === 'scale' ? 'scale' : 'fixed', Number($('rootNote').value));
-$('pitchChart').onclick = event => selectGuide('fixed', chart.noteAt(event.clientY));
+$('pitchChart').onclick = event => {
+  // Um toque sem querer na pista não pode descartar a pontuação.
+  if (!show?.round) selectGuide('fixed', chart.noteAt(event.clientY));
+};
 
 function stopPreview() {
   preview?.ctx?.close();
@@ -183,7 +207,7 @@ function closeTuner(message = liveTip) {
   $('scoreBox').hidden = true;
   stopPreview();
   $('liveStatus').textContent = message;
-  $('tune').textContent = 'Cantar com nota';
+  tuneLabel();
   $('tune').setAttribute('aria-pressed', 'false');
   $('power').value = 0;
   chart.guide.clearSignal();
@@ -334,12 +358,12 @@ $('tune').onclick = async () => {
       if (mic === input) showVoice(...args);
     });
     if (mic !== input) return;
-    $('tune').textContent = 'Terminar e ver a nota';
-    show.round = new SongRound(keys[show.title] ?? null, show.notes);
-    show.clip.play();
+    input.ready = true;
+    syncRound();
     $('tune').setAttribute('aria-pressed', 'true');
     $('liveStatus').textContent = chart.guide.mode === 'scale'
       ? 'Sustente cada nota por meio segundo para avançar.'
+      : chart.guide.mode === 'fixed' ? 'Microfone ligado. Toque numa linha para mudar a nota.'
       : 'Siga a letra no vídeo. Verde é na nota, rosa é fora. Se o vídeo não começar, toque nele.';
     if (!document.body.classList.contains('theater')) document.querySelector('.studio').scrollIntoView({ block: 'start' });
   } catch (error) {

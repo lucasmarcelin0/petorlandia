@@ -376,10 +376,15 @@ def test_karaoke(page):
     page.wait_for_function('chart.guide.step === 1')
     assert ev('$("targetLabel").textContent.includes("Ré4") && $("lowest").textContent === "Dó4"')
     # Rodada completa: palco inteiro, nota no fim do vídeo e canto salvo como guia.
-    page.select_option('#practiceMode', 'free')
+    # Exercícios não pontuam, não tocam o vídeo e não param quando ele termina.
+    assert ev('!show.round && mic && $("tune").textContent === "Desligar microfone"')
+    ev('show.clip.command("end")')
+    page.wait_for_function('show.clip.state === 0')
+    assert ev('mic && !$("result").open')
     click('#tune')
-    page.wait_for_function('$("result").open')
-    click('#closeResult')
+    assert ev('!mic && !$("result").open && $("tune").textContent === "Ativar microfone"')
+    page.select_option('#practiceMode', 'free')
+    assert ev('$("tune").textContent === "Cantar com nota"')
     ev('() => { live = ctx.createMediaStreamDestination(); level.connect(live); }')
     click('#bigScreen')
     for w, h in [(1920, 1080), (1280, 720), (844, 390), (390, 844)]:
@@ -397,6 +402,8 @@ def test_karaoke(page):
         ev(f'osc.frequency.value = MUSIC.frequency({m})')
         page.wait_for_timeout(700)
     assert ev('!$("scoreBox").hidden && +$("points").textContent > 60 && +$("streak").textContent >= 5')
+    page.locator('#pitchChart').click()
+    assert ev('chart.guide.mode === "free" && !!show.round')
     ev('show.clip.command("end")')
     page.wait_for_function('$("result").open')
     assert ev("+$('resultTotal').textContent > 60 && !mic && live.stream.getAudioTracks()[0].readyState === 'ended'")
