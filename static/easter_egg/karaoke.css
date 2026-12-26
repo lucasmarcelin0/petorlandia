@@ -511,6 +511,10 @@ nav button[aria-pressed=true] { background: #493886; color: white; }
 #trainBar label { display: flex; align-items: center; gap: 5px; border: 1px solid #514971; }
 #trainBar select { appearance: auto; font-size: 14px; padding: 0; min-height: 36px; }
 #trainBar [aria-pressed=true] { color: var(--mint); border-color: var(--mint); }
+.singing .limits, .singing .sources, .singing #lesson { display: none; }
+@media (orientation: portrait) {
+  body:not(.theater) .singing #pitchChart { height: max(230px, 36svh); }
+}
 #scoreBox { display: flex; justify-content: space-around; text-align: center; margin-bottom: 6px; }
 #scoreBox strong { font-size: 30px; line-height: 1.1; color: var(--mint); font-variant-numeric: tabular-nums; }
 #scoreBox span { display: block; font-size: 12px; color: var(--muted); }

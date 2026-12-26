@@ -141,6 +141,8 @@ function refreshGuide() {
 }
 
 function tuneLabel() {
+  // Durante a música, links e avisos saem da frente do jogo.
+  $('concert').classList.toggle('singing', !!show?.round);
   $('tune').textContent = show?.round ? 'Terminar e ver a nota' : mic ? 'Desligar microfone'
     : chart.guide.mode === 'free' ? 'Cantar com nota' : 'Ativar microfone';
 }
@@ -156,7 +158,8 @@ function syncRound() {
     $('scoreBox').hidden = true;
   } else if (!show.round) {
     show.round = new SongRound(keys[show.title] ?? null, show.notes);
-    show.take ??= new Take(mic.sound.stream);
+    show.parts = [];
+    show.take = new Take(mic.sound?.stream);
     for (const audio of document.querySelectorAll('audio')) audio.pause();
     show.clip.play();
   }
@@ -242,6 +245,7 @@ function showVoice(signal, lag, peak) {
   const tune = g.mode === 'free' ? show?.tune ?? 0 : 0;
   g.sample(signal ? signal.midi - tune : null, now);
   const reading = singing ? round.sample(signal ? g.pitch : null, now, time) : null;
+  if (reading) cheer(round.streak);
   if (signal) {
     g.aim = reading?.target ?? null;
     g.hit = reading ? reading.tuned : null;
@@ -249,6 +253,15 @@ function showVoice(signal, lag, peak) {
   }
   if (g.complete && !completed) $('liveStatus').textContent = 'Você acertou as nove notas! Toque em Ouvir para repetir.';
   refreshGuide();
+}
+
+const cheers = { 5: 'Boa! 👏', 10: 'Arrasou! ✨', 20: 'Pegando fogo! 🔥', 30: 'Que voz! 🎤', 50: 'Lenda! 👑' };
+let cheered = 0;
+function cheer(streak) {
+  if (streak === cheered) return;
+  cheered = streak;
+  const text = cheers[streak] ?? (streak > 50 && streak % 25 === 0 ? streak + ' seguidas! 👑' : '');
+  if (text) chart.shout(text);
 }
 
 // Chamado no fim do vídeo, pelo botão ou se o microfone cair no meio.
@@ -259,12 +272,13 @@ function finishRound(message = 'Microfone desligado. Toque em Cantar com nota pa
   show.clip.pause();
   const { low, high } = chart.guide;
   const { title, take } = show;
-  const recording = take?.stop();
+  // Se o microfone religou no meio, a gravação vem em partes.
+  const recording = Promise.all([...show.parts ?? [], take?.stop()]);
   closeTuner(message);
   showResult(round, low, high);
   const { enough, total } = round.result();
-  recording?.then(blob => {
-    if (blob && round.voiced > 1) addTake(blob, title, enough ? total : null);
+  recording.then(blobs => {
+    if (round.voiced > 1) for (const blob of blobs) if (blob) addTake(blob, title, enough ? total : null);
   });
 }
 
@@ -308,7 +322,7 @@ function addTake(blob, title, total) {
     URL.revokeObjectURL(old.url);
   }
   $('takes').hidden = false;
-  if ($('result').open) $('resultTake').replaceChildren(player());
+  if ($('result').open) $('resultTake').append(player());
 }
 
 function showResult(round, low, high) {
@@ -420,7 +434,25 @@ $('tune').onclick = async () => {
   selectGuide(mode, root);
   $('tune').textContent = 'Cancelar';
   $('liveStatus').textContent = 'Permita o acesso ao microfone.';
-  const input = new Microphone(message => { if (mic === input) finishRound(message); });
+  const input = new Microphone(message => {
+    if (mic !== input) return;
+    // A falha é do aparelho: não pare a música nem culpe quem canta.
+    if (show?.round?.result().enough) finishRound(message);
+    else closeTuner(message);
+  }, {
+    falling() {
+      if (mic !== input) return;
+      $('liveStatus').textContent = 'Religando o microfone… continue cantando.';
+      if (!show?.take) return;
+      show.parts.push(show.take.stop());
+      show.take = null;
+    },
+    back() {
+      if (mic !== input) return;
+      $('liveStatus').textContent = 'Microfone ligado de novo.';
+      if (show?.round) show.take = new Take(input.sound.stream);
+    },
+  });
   mic = input;
   try {
     await input.open((...args) => {
@@ -452,7 +484,7 @@ function offerLesson(text = '') {
   $('learn').hidden = !lesson && !pending;
   $('learn').textContent = lesson ? 'Parar' : 'Aprender com ' + track?.[1];
   $('lessonBar').hidden = !lesson;
-  if (!lesson) cue('lessonText', text || 'O jogo ouve o cantor original uma vez e mostra a melodia dele nas barras. Leva uns minutos e fica guardado neste aparelho.');
+  if (!lesson) cue('lessonText', text || 'Dá para cantar agora mesmo. Se quiser ver a melodia em barras, o jogo ouve ' + (track?.[1] ?? 'o cantor original') + ' uma vez, por uns 5 minutos, e guarda neste aparelho.');
   const left = tracks.filter(t => !learnedAll(t)).length;
   $('learnAll').hidden = !left;
   $('learnAll').textContent = 'Preparar todas as músicas (' + left + ')';

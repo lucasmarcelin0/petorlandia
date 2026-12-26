@@ -112,47 +112,125 @@ function micError(error) {
     : 'Microfone indisponível. Confira a entrada de áudio e abra a página no Chrome ou Safari.';
 }
 
+// Quando o vídeo começa, o celular pode trocar a saída de som e congelar o áudio
+// da página. A escuta não toca nada: sem saída, o relógio dela não depende disso.
+function silentContext() {
+  const Context = window.AudioContext || window.webkitAudioContext;
+  try { return new Context({ sinkId: { type: 'none' } }); } catch { return new Context(); }
+}
+
 // A captura tem seu próprio relógio. Compense só a idade da amostra,
 // sem pressupor que a reprodução e o microfone começaram juntos.
+// Se ela cair no meio da música, religa sozinha, mudando o jeito de captar.
 class Microphone {
-  constructor(lost) {
-    this.sound = new Sound();
+  static plans = [
+    { echo: true }, { echo: false }, { echo: false, output: true }, { echo: true, output: true },
+  ];
+  // O jeito que funcionou neste aparelho vale para as próximas músicas.
+  static plan = 0;
+
+  constructor(lost, { falling = () => {}, back = () => {} } = {}) {
     this.lost = lost;
+    this.falling = falling;
+    this.back = back;
+    this.failures = 0;
   }
   async open(sample, attack = () => {}) {
-    const sound = this.sound;
-    this.watch = setTimeout(() => {
-      if (sound.ctx?.state !== 'running')
+    this.sample = sample;
+    this.attack = attack;
+    this.first = setTimeout(() => {
+      if (this.sound?.ctx?.state !== 'running')
         this.lost('O navegador não iniciou o áudio. Abra no Chrome ou Safari e tente novamente.');
-      else this.watch = setTimeout(() => {
+      else this.first = setTimeout(() => {
         this.lost('A permissão do microfone não chegou. Confira as permissões do site e tente novamente.');
       }, 25000);
     }, 4500);
     try {
+      await this.start();
+    } finally {
+      clearTimeout(this.first);
+    }
+  }
+  async start() {
+    const { echo, output } = Microphone.plans[Microphone.plan];
+    const sound = this.sound = new Sound();
+    if (!output) sound.ctx = silentContext();
+    const mine = () => this.sound === sound && !this.closed;
+    try {
       await sound.mic(
-        (_, time) => attack(sound.now() - time),
-        (signal, time, peak) => sample(signal, sound.now() - time, peak),
-        () => this.lost('Microfone interrompido. Confira a conexão e tente novamente.'),
-        // 'all' pede ao navegador para cancelar todo o som do aparelho, inclusive o
-        // do vídeo. Navegadores sem essa opção entendem apenas "ligado".
-        { echoCancellation: { ideal: 'all' }, vocal: true },
+        (_, time) => { if (mine()) this.attack(sound.now() - time); },
+        (signal, time, peak) => {
+          if (!mine()) return;
+          if (peak > 0) this.heard = performance.now();
+          this.sample(signal, sound.now() - time, peak);
+        },
+        () => {},
+        { echoCancellation: echo, vocal: true },
       );
     } finally {
-      clearTimeout(this.watch);
-      if (this.closed) sound.closeMic();
+      if (!mine()) this.drop(sound);
     }
-    if (this.closed) return;
-    let last = sound.now();
+    if (mine()) this.guard(sound);
+  }
+  // Um silêncio curto do sistema passa sozinho. Só religa o que parou de fato.
+  guard(sound) {
+    const track = sound.stream.getAudioTracks()[0];
+    track.onended = track.onmute = null;
+    const opened = performance.now();
+    let clock = -1, healthy = opened, tick = opened;
+    this.heard = opened;
+    clearInterval(this.watch);
     this.watch = setInterval(() => {
-      const now = sound.now();
-      if (now === last) this.lost('O microfone parou. Reabra a página no Chrome ou Safari.');
-      last = now;
-    }, 2200);
+      const now = performance.now();
+      // A própria página ficou parada: não é culpa do microfone.
+      if (now - tick > 1000) healthy = this.heard = now;
+      tick = now;
+      const time = sound.now(), live = track.readyState === 'live' && !track.muted;
+      if (live && time !== clock) healthy = now;
+      clock = time;
+      if (healthy - opened > 15000) this.failures = 0;
+      if (now - healthy > 500 && sound.ctx.state !== 'running') sound.ctx.resume().catch(() => {});
+      if (now - healthy > 1300) this.restart(!live ? 'captura' : 'relógio ' + sound.ctx.state);
+      // Zero absoluto não é silêncio, é captura morta. Vale uma tentativa.
+      else if (!this.deaf && now - this.heard > 4000) {
+        this.deaf = true;
+        this.restart('sem sinal');
+      }
+    }, 200);
+  }
+  async restart(reason) {
+    clearInterval(this.watch);
+    if (this.closed) return;
+    this.falling();
+    this.drop(this.sound);
+    if (++this.failures > 5)
+      return this.lost('O microfone deste aparelho não ficou ligado. A música continua. Toque em Cantar para tentar de novo. (' + reason + ')');
+    Microphone.plan = (Microphone.plan + 1) % Microphone.plans.length;
+    let late;
+    try {
+      await Promise.race([
+        this.start(),
+        new Promise((_, no) => { late = setTimeout(() => no(Error('demorou')), 5000); }),
+      ]);
+      if (!this.closed) this.back();
+    } catch (error) {
+      if (this.closed) return;
+      this.drop(this.sound);
+      this.sound = null;
+      if (error.name === 'NotAllowedError') return this.lost(micError(error));
+      this.watch = setTimeout(() => this.restart(error.name + ' ' + error.message), 300);
+    } finally {
+      clearTimeout(late);
+    }
+  }
+  drop(sound) {
+    sound?.closeMic();
+    if (sound?.ctx && sound.ctx.state !== 'closed') sound.ctx.close().catch(() => {});
   }
   close() {
     this.closed = true;
-    clearTimeout(this.watch);
-    this.sound.closeMic();
-    this.sound.ctx?.close();
+    clearTimeout(this.first);
+    clearInterval(this.watch);
+    this.drop(this.sound);
   }
 }

@@ -359,8 +359,10 @@ class Take {
       const parts = [];
       this.recorder = new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 128000 });
       this.recorder.ondataavailable = event => { if (event.data.size) parts.push(event.data); };
+      const began = performance.now();
       this.done = new Promise(resolve => {
-        this.recorder.onstop = () => resolve(parts.length ? new Blob(parts, { type: mimeType.split(';')[0] }) : null);
+        // Um pedacinho de segundo não vale a pena ouvir.
+        this.recorder.onstop = () => resolve(parts.length && performance.now() - began > 1500 ? new Blob(parts, { type: mimeType.split(';')[0] }) : null);
       });
       this.recorder.start(1000);
     } catch { this.recorder = null; }

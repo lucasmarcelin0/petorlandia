@@ -202,5 +202,39 @@ class PitchChart {
       ctx.arc(head, y(guide.pitch), 6 * unit, 0, 2 * Math.PI);
       ctx.fill();
     }
+    if (song?.round) this.party(w, h, unit, head, note == null ? null : y(guide.pitch));
+  }
+
+  // Faíscas enquanto a voz está na nota e o grito da torcida a cada sequência.
+  // É só enfeite: não entra na pontuação.
+  sparks = [];
+  still = matchMedia('(prefers-reduced-motion: reduce)');
+  shout(text) { this.cheer = { text, at: performance.now() }; }
+  party(w, h, unit, head, voice) {
+    const { ctx } = this, now = performance.now();
+    if (voice != null && this.guide.hit && !this.still.matches && this.sparks.length < 70)
+      this.sparks.push({ x: head, y: voice, at: now, vx: 30 + 120 * Math.random(), vy: 130 * (Math.random() - .6), hue: 40 + 130 * Math.random() });
+    this.sparks = this.sparks.filter(s => now - s.at < 650);
+    for (const s of this.sparks) {
+      const t = (now - s.at) / 1000;
+      ctx.fillStyle = `hsla(${s.hue}, 95%, 72%, ${1 - t / .65})`;
+      ctx.beginPath();
+      ctx.arc(s.x + s.vx * t * unit, s.y + (s.vy * t + 190 * t * t) * unit, 2.4 * unit, 0, 2 * Math.PI);
+      ctx.fill();
+    }
+    const age = this.cheer ? (now - this.cheer.at) / 1000 : 2;
+    if (age >= 1.6) return;
+    const size = Math.min(34 * unit, w / 9) * (this.still.matches ? 1 : 1 + .35 * Math.max(0, 1 - age / .18));
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, (1.6 - age) / .4);
+    ctx.font = '800 ' + size + 'px system-ui';
+    ctx.textAlign = 'center';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = size / 5;
+    ctx.strokeStyle = '#100e24';
+    ctx.strokeText(this.cheer.text, w / 2, h * .24);
+    ctx.fillStyle = '#ffde81';
+    ctx.fillText(this.cheer.text, w / 2, h * .24);
+    ctx.restore();
   }
 }

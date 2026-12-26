@@ -214,6 +214,79 @@ assert.equal(extra.voiced, 0);
 """)
 
 
+def test_microfone_religa_sem_parar_a_musica():
+    if not shutil.which("node"):
+        pytest.skip("A captura de voz requer Node")
+    code = "\n".join((ARCADE / name).read_text(encoding="utf-8")
+                     for name in ("ritmo-core.js", "karaoke-audio.js"))
+    subprocess.run(["node"], check=True, text=True, timeout=60, input="var window = globalThis;\n" + code + r"""
+const assert = require('node:assert/strict');
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const until = async test => { for (let i = 0; i < 120 && !test(); i++) await wait(50); assert.ok(test()); };
+const opened = [], contexts = [];
+let refuse = false;
+window.AudioContext = class {
+  constructor(options) { this.options = options; this.state = 'running'; this.start = performance.now(); contexts.push(this); }
+  get currentTime() { return this.frozen ?? (performance.now() - this.start) / 1000; }
+  async resume() {}
+  async close() { this.state = 'closed'; }
+};
+window.Sound = class {
+  now() { return this.ctx.currentTime; }
+  async mic(note, signal, lost, options) {
+    if (refuse) throw Object.assign(Error('ocupado'), { name: 'NotReadableError' });
+    this.ctx ??= new AudioContext();
+    const track = { readyState: 'live', muted: false, stop() { this.readyState = 'ended'; } };
+    this.track = track;
+    this.stream = { getAudioTracks: () => [track], getTracks: () => [track] };
+    this.timer = setInterval(() => signal({ midi: 60 }, this.now(), .2), 16);
+    opened.push({ ...options, sink: this.ctx.options?.sinkId?.type });
+  }
+  closeMic() { clearInterval(this.timer); this.track?.stop(); }
+};
+(async () => {
+  let lost = null, falls = 0, backs = 0, heard = 0;
+  const mic = new Microphone(m => { lost = m; }, { falling: () => falls++, back: () => backs++ });
+  await mic.open(() => heard++);
+  assert.deepEqual(opened[0], { echoCancellation: true, vocal: true, sink: 'none' });
+
+  // O relógio congela, como no celular quando o vídeo começa.
+  const first = mic.sound;
+  first.ctx.frozen = first.ctx.currentTime;
+  await until(() => backs === 1);
+  assert.notEqual(mic.sound, first);
+  assert.equal(first.track.readyState, 'ended');
+  assert.equal(opened.length, 2);
+  assert.equal(opened[1].echoCancellation, false);
+
+  // Um corte rápido do sistema não derruba nada. Um longo religa.
+  mic.sound.track.muted = true;
+  await wait(500);
+  mic.sound.track.muted = false;
+  await wait(1200);
+  assert.equal(falls, 1);
+  mic.sound.track.muted = true;
+  await until(() => backs === 2);
+  const before = heard;
+  await wait(200);
+  assert.ok(heard > before && lost === null);
+
+  // Sem conserto, avisa uma vez só e desliga ao fechar.
+  refuse = true;
+  mic.sound.ctx.frozen = 1;
+  await until(() => lost);
+  assert.match(lost, /A música continua/);
+  mic.close();
+  const calls = opened.length;
+  await wait(700);
+  assert.equal(opened.length, calls);
+  // As tentativas recusadas não deixam áudio aberto no aparelho.
+  assert.ok(contexts.length > 4 && contexts.every(c => c.state === 'closed'));
+  process.exit(0);
+})().catch(error => { console.error(error); process.exit(1); });
+""")
+
+
 def test_aprende_a_melodia_do_cantor():
     if not shutil.which("node"):
         pytest.skip("O ouvido do jogo requer Node")

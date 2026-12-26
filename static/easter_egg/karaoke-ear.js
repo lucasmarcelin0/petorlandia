@@ -378,15 +378,22 @@ class Listening {
       }
     }
     const direct = !!stream;
-    stream ??= await navigator.mediaDevices.getUserMedia({
+    return new Listening(stream ?? await Listening.air(), direct);
+  }
+  // Sem cancelar eco: aqui o som da caixa é justamente o que interessa.
+  static air() {
+    return navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
     });
-    return new Listening(stream, direct);
   }
   constructor(stream, direct) {
-    this.stream = stream;
     this.direct = direct;
-    this.ctx = new AudioContext();
+    this.wire(stream);
+  }
+  wire(stream) {
+    this.stream = stream;
+    this.ctx = silentContext();
+    this.ctx.resume().catch(() => {});
     const source = this.ctx.createMediaStreamSource(stream);
     const split = this.ctx.createChannelSplitter(2);
     // Um microfone mono vira dois canais iguais, em vez de um lado mudo.
@@ -401,8 +408,29 @@ class Listening {
       return analyser;
     });
     this.data = this.sides.map(() => new Float32Array(MelodyEar.size));
-    stream.getAudioTracks()[0].onended = () => this.lost?.();
+    this.clock = -1;
+    this.alive = performance.now();
+    // O som da guia só para se a pessoa mandar. O microfone pode cair sozinho.
+    stream.getAudioTracks()[0].onended = () => { if (this.direct) this.lost?.(); };
   }
+  // O celular pode congelar a captura quando o vídeo começa: religa sozinha.
+  async rewire() {
+    if (this.wiring) return;
+    this.wiring = true;
+    const { ctx, stream } = this;
+    try {
+      ctx.close().catch(() => {});
+      if (!this.direct) for (const track of stream.getTracks()) track.stop();
+      if (++this.falls > 5) throw Error('sem captura');
+      const next = this.direct ? stream : await Listening.air();
+      if (this.closed) for (const track of next.getTracks()) track.stop();
+      else this.wire(next);
+    } catch {
+      if (!this.closed) this.lost?.();
+    }
+    this.wiring = false;
+  }
+  falls = 0;
   // Demora típica entre o vídeo tocar e o som chegar aqui, em segundos.
   static delay = .07;
   // Ouve enquanto o vídeo toca. O quadro vale para o meio da janela de som.
@@ -411,7 +439,13 @@ class Listening {
     let last = -1;
     clearInterval(this.timer);
     this.timer = setInterval(() => {
-      if (clip.state !== 1) return;
+      if (this.wiring) return;
+      const now = performance.now();
+      const { currentTime } = this.ctx, moved = currentTime !== this.clock;
+      this.clock = currentTime;
+      if (moved && this.stream.getAudioTracks()[0].readyState === 'live') this.alive = now;
+      else if (now - this.alive > 1300) return void this.rewire();
+      if (clip.state !== 1 || !moved) return;
       const time = clip.time() - (Listening.delay + MelodyEar.size / 2 / this.ctx.sampleRate) * clip.rate;
       if (time <= last) return;
       last = time;
@@ -424,8 +458,9 @@ class Listening {
     return this.ear;
   }
   close() {
+    this.closed = true;
     clearInterval(this.timer);
     for (const track of this.stream.getTracks()) track.stop();
-    this.ctx.close();
+    if (this.ctx.state !== 'closed') this.ctx.close();
   }
 }
