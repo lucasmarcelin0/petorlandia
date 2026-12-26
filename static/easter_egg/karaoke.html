@@ -4,16 +4,16 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Karaokê · PetOrlândia</title>
-  <link rel="stylesheet" href="karaoke.css?v=6">
+  <link rel="stylesheet" href="karaoke.css?v=7">
   <script defer src="ritmo-core.js?v=2"></script>
   <script defer src="ritmo-sound.js?v=3"></script>
   <script defer src="karaoke-core.js?v=2"></script>
-  <script defer src="karaoke-audio.js?v=3"></script>
+  <script defer src="karaoke-audio.js?v=4"></script>
   <script defer src="karaoke.js?v=3"></script>
   <script defer src="karaoke-pitch.js?v=3"></script>
-  <script defer src="karaoke-show.js?v=3"></script>
-  <script defer src="karaoke-ear.js?v=2"></script>
-  <script defer src="karaoke-hits.js?v=6"></script>
+  <script defer src="karaoke-show.js?v=4"></script>
+  <script defer src="karaoke-ear.js?v=3"></script>
+  <script defer src="karaoke-hits.js?v=7"></script>
 </head>
 <body>
   <main>
@@ -78,6 +78,12 @@
             </select></label>
             <button id="rewind">↺ 10 s</button>
             <button id="repeat" aria-pressed="false">Repetir últimos 15 s</button>
+          </div>
+          <div id="duetBar" hidden>
+            <b>Sua voz com a música</b><button id="duetStop">Parar</button>
+            <label>Volume da música <input id="duetMusic" type="range" min="0" max="100" value="45"></label>
+            <span>Voz fora do tempo?</span>
+            <button id="duetEarly">Adiantar</button><button id="duetLate">Atrasar</button>
           </div>
           <div id="scoreBox" hidden>
             <div><strong id="points">…</strong><span>nota até agora</span></div>
@@ -236,11 +242,11 @@
     <p><b>Sucessos</b> · Escolha a música e toque no vídeo do YouTube. O Spotify abre em outra tela. Toque em Cantar com nota para ligar o microfone e começar. A pontuação aparece quando o vídeo termina ou quando você toca em Terminar. A disponibilidade e a letra dependem do vídeo.</p>
     <p><b>Tela cheia</b> · Use o botão Tela cheia do jogo para ver vídeo, notas e pontuação juntos na televisão.</p>
     <p><b>Pontuação</b> · O traço fica verde na nota e rosa fora dela. Toque em Aprender com o cantor para o jogo ouvir a versão original uma vez. No computador, escolha compartilhar esta guia com o áudio. No celular, ele ouve pelo microfone. Depois, as barras que passam na tela são a melodia dele: cante cada uma quando ela cruzar a linha, na oitava que preferir. A melodia é tirada de ouvido e pode ter algumas notas a mais. Sem ela, a afinação é conferida pelo tom da música.</p>
-    <p><b>Gravação</b> · No fim, ouça ou baixe o seu canto. Ele fica só na memória desta tela e some ao recarregar.</p>
+    <p><b>Gravação</b> · No fim, ouça só a sua voz, baixe o arquivo ou toque em Ouvir a voz com a música: o vídeo recomeça e a sua voz acompanha. O arquivo baixado tem só a voz, porque o som do YouTube não passa pelo jogo. Sem fone, a gravação também pega um pouco da caixa. Tudo fica só na memória desta tela e some ao recarregar.</p>
     <p><b>Guia de notas</b> · As notas mais agudas ficam em cima. Cante uma nota por um instante para registrar os extremos.</p>
     <p>Toque numa linha para fixar a nota. Use Ouvir para escutar o alvo. Em Escala, escolha a nota inicial e sustente cada alvo por meio segundo para avançar. A escala é um exercício independente do vídeo.</p>
     <p><b>Treino guiado</b> · Nas músicas do repertório, cante com o vídeo mais lento e repita trechos. Nos exercícios, ouça a guia, escolha um tom confortável e ajuste a velocidade. Toque em Cantar e espere quatro batidas. A força se ajusta enquanto você canta.</p>
-    <p>Com fones, o microfone ouve só você. Com caixa de som, cante perto do microfone: o jogo mede o volume da música nas pausas e descarta o que não é a sua voz. Nada é enviado pela internet.</p>
+    <p>Com fones, o microfone ouve só você. Com caixa de som, cante perto do microfone: o jogo procura a sua voz no meio da música e abaixa o vídeo se precisar. Se a caixa cobrir a sua voz, ele avisa e não inventa nota. Nada é enviado pela internet.</p>
     <p><b>Afinação</b> · Acompanhe as barras verdes com o traço amarelo da sua voz. Se ele estiver abaixo, cante mais agudo. Se estiver acima, cante mais grave. Vale cantar em outra oitava.</p>
     <p><b>Ritmo</b> · Comece cada sílaba ao cruzar a linha e sustente até a barra terminar.</p>
     <p><b>Força</b> · Mantenha o marcador na faixa verde. Cante mais suave ou mais forte sem forçar a garganta. Mantenha a distância do microfone.</p>

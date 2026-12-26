@@ -30,6 +30,14 @@ class Clip {
       if (Number.isFinite(info.currentTime)) this.base = info.currentTime;
       if (Number.isFinite(info.playbackRate)) this.rate = info.playbackRate;
       if (info.duration > 0) this.duration = info.duration;
+      if (Number.isFinite(info.volume) && !this.ducked) {
+        // O player confirmou o volume devolvido: a anotação cumpriu o papel.
+        if (this.restoring && info.volume === this.loud) {
+          this.restoring = false;
+          try { localStorage.removeItem(Clip.memory); } catch {}
+        }
+        if (!(performance.now() - this.turned < 1500)) this.loud = info.volume;
+      }
       if (Number.isFinite(info.playerState) && info.playerState !== this.state) {
         this.state = info.playerState;
         if (this.state === 0) onEnd();
@@ -69,45 +77,25 @@ class Clip {
     this.wanted = rate;
     this.command('setPlaybackRate', rate);
   }
+  // Parte do volume escolhido pela pessoa, de 0 a 100. O YouTube guarda o
+  // último volume, então o original fica anotado até ser devolvido.
+  static memory = 'petorlandia.karaoke.volume';
+  volume(share) {
+    if (!this.ducked) {
+      try { this.loud = Number(localStorage.getItem(Clip.memory)) || this.loud; } catch {}
+      if (share === 100 && !this.loud) return;
+      this.loud ||= 100;
+    }
+    this.ducked = share !== 100;
+    this.restoring = !this.ducked;
+    this.turned = performance.now();
+    if (this.ducked) try { localStorage.setItem(Clip.memory, this.loud); } catch {}
+    this.command('setVolume', Math.round(this.loud * share / 100));
+  }
   close() {
     clearInterval(this.hello);
     window.removeEventListener('message', this.receive);
   }
-}
-
-// Separa a voz do cantor do som da música que sai da caixa. Nos trechos em
-// que ninguém canta, mede quão alto a música chega ao microfone. A partir
-// daí, só vale como voz o que passa claramente desse nível.
-class VoiceGate {
-  constructor() {
-    this.quiet = [];
-    this.recent = [];
-    this.floor = this.count = 0;
-  }
-  // singing: a guia espera voz agora? null quando não há guia para saber.
-  hears(level, singing) {
-    if (singing === false && level > 0) {
-      this.quiet.push(level);
-      // Cerca de 5 s de música sem voz: acompanha introdução, refrão e volume.
-      // Conversa e risada na introdução não podem virar o nível da música.
-      if (this.quiet.length > 300) this.quiet.shift();
-      if (this.count++ % 10 === 0)
-        this.floor = [...this.quiet].sort((a, b) => a - b)[Math.floor(this.quiet.length * .4)];
-    }
-    // Sem guia, a referência são os momentos mais baixos, como as respirações.
-    // Só vale com contraste claro: um canto firme e sem pausa não é fundo.
-    if (singing === null && level > 0) {
-      this.recent.push(level);
-      if (this.recent.length > 500) this.recent.shift();
-      if (this.recent.length > 90 && this.count++ % 10 === 0) {
-        const sorted = [...this.recent].sort((a, b) => a - b);
-        const [low, high] = [.2, .8].map(p => sorted[Math.floor(sorted.length * p)]);
-        this.floor = high > 3 * low ? low : 0;
-      }
-    }
-    return level > this.floor * VoiceGate.margin;
-  }
-  static margin = 2; // 6 dB
 }
 
 // Avalia uma apresentação livre. Com uma guia salva, compara nota por nota.
@@ -124,7 +112,8 @@ class SongRound {
   }
 
   constructor(key = null, guide = []) {
-    this.gate = new VoiceGate();
+    // O microfone também ouve a caixa? Ela cobre a voz de quem canta?
+    this.leaks = this.covered = false;
     this.next = 0;
     this.prior = this.key = key;
     this.guide = guide;
@@ -283,7 +272,8 @@ class SongRound {
       presence = pct(this.voiced / (.3 * this.played || 1));
     }
     return {
-      enough: this.voiced >= 5, guided,
+      // Com a caixa ligada, sobras da música não podem virar nota.
+      enough: this.voiced >= 5 && !this.covered && !(this.leaks && this.voiced < .15 * this.played), guided,
       total: Math.round(.65 * pitch + .2 * second + .15 * presence),
       parts: [['Afinação', pitch], [guided ? 'Ritmo' : 'Sustentação', second], ['Participação', presence]],
     };
@@ -354,23 +344,116 @@ class Take {
   }
   constructor(stream) {
     const mimeType = Take.type();
+    // Em que ponto do vídeo está cada trecho: { at, end, clip, rate }.
+    this.marks = [];
     if (!mimeType || !stream) return;
     try {
       const parts = [];
       this.recorder = new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 128000 });
       this.recorder.ondataavailable = event => { if (event.data.size) parts.push(event.data); };
-      const began = performance.now();
+      this.began = performance.now();
+      this.recorder.onstart = () => { this.began = performance.now(); };
       this.done = new Promise(resolve => {
         // Um pedacinho de segundo não vale a pena ouvir.
-        this.recorder.onstop = () => resolve(parts.length && performance.now() - began > 1500 ? new Blob(parts, { type: mimeType.split(';')[0] }) : null);
+        this.recorder.onstop = () => resolve(parts.length && performance.now() - this.began > 1500
+          ? { blob: new Blob(parts, { type: mimeType.split(';')[0] }), marks: this.marks } : null);
       });
       this.recorder.start(1000);
     } catch { this.recorder = null; }
+  }
+  // Anote enquanto grava: é o que permite tocar a voz junto com o vídeo.
+  mark(time, rate) {
+    if (time == null || !this.recorder) return;
+    const at = (performance.now() - this.began) / 1000, last = this.marks.at(-1);
+    const off = last ? time - (last.clip + (at - last.at) * last.rate) : Infinity;
+    // Pausa, volta ou outra velocidade começam um trecho novo.
+    if (last?.rate === rate && Math.abs(off) < .25) {
+      last.count++;
+      last.clip += off / last.count;
+      last.end = at;
+    } else this.marks.push({ at, end: at, clip: time, rate, count: 1 });
   }
   // Chame antes de desligar o microfone.
   stop() {
     if (!this.recorder) return Promise.resolve(null);
     if (this.recorder.state !== 'inactive') this.recorder.stop();
     return this.done;
+  }
+}
+
+// Toca a voz gravada junto com o vídeo. O som do YouTube não passa pelo jogo:
+// quem manda é o relógio do vídeo, e a gravação corre atrás dele.
+class Duet {
+  static memory = 'petorlandia.karaoke.atraso';
+  // Tempo entre a música sair do aparelho e a voz ser gravada, em segundos.
+  static get delay() {
+    try { return Number(localStorage.getItem(Duet.memory) ?? .13); } catch { return .13; }
+  }
+  constructor({ url, marks, voice }, clip, music) {
+    this.marks = marks.filter(m => m.end - m.at > .3);
+    this.clip = clip;
+    this.music = music;
+    this.delay = Duet.delay;
+    this.audio = new Audio(url);
+    this.audio.preload = 'auto';
+    // O toque da pessoa libera o som. A voz entra quando o vídeo andar.
+    this.audio.play().then(() => { if (!this.on) this.audio.pause(); }, () => {});
+    this.boost(voice);
+    this.timer = setInterval(() => this.follow(), 100);
+    this.follow();
+  }
+  // A voz sai do microfone bem mais baixa que a música do vídeo.
+  async boost(voice) {
+    try {
+      const ctx = this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+      await Promise.race([ctx.resume(), new Promise(r => setTimeout(r, 500))]);
+      // Sem o amplificador, a gravação toca direto, só que mais baixa.
+      if (this.closed || ctx.state !== 'running') return;
+      const gain = ctx.createGain();
+      gain.gain.value = MUSIC.clamp(.14 / (voice || .04), 1, 10);
+      ctx.createMediaElementSource(this.audio).connect(gain)
+        .connect(ctx.createDynamicsCompressor()).connect(ctx.destination);
+    } catch {}
+  }
+  // Ponto da gravação para este instante do vídeo. Vale a última tentativa.
+  find(time) {
+    const mark = this.marks.findLast(m => time >= m.clip && time <= m.clip + (m.end - m.at) * m.rate);
+    if (!mark) return null;
+    if (mark.rate !== this.clip.wanted) this.clip.speed(mark.rate);
+    return mark.at + (time - mark.clip) / mark.rate;
+  }
+  follow() {
+    const { audio, clip } = this;
+    // Um vídeo recém-aberto ignora pedidos até responder pela primeira vez.
+    if (!clip.known) return;
+    if (!this.begun) {
+      this.begun = true;
+      const [first] = this.marks;
+      clip.speed(first.rate);
+      clip.volume(this.music);
+      clip.seek(first.clip);
+      clip.play();
+    }
+    const time = clip.time();
+    const at = clip.state === 1 && time != null ? this.find(time) : null;
+    this.on = at != null;
+    if (!this.on) return audio.pause();
+    const want = Math.max(0, at + this.delay), gap = want - audio.currentTime;
+    if (audio.paused || Math.abs(gap) > .3) audio.currentTime = want;
+    // Diferenças pequenas se acertam correndo ou esperando um pouquinho.
+    else audio.playbackRate = Math.abs(gap) < .025 ? 1 : 1 + MUSIC.clamp(gap, -.06, .06);
+    if (audio.paused && !audio.ended) audio.play().catch(() => {});
+  }
+  shift(seconds) {
+    this.delay = MUSIC.clamp(this.delay + seconds, -.5, 1);
+    try { localStorage.setItem(Duet.memory, this.delay.toFixed(2)); } catch {}
+  }
+  close() {
+    this.closed = true;
+    this.on = false;
+    clearInterval(this.timer);
+    this.audio.pause();
+    this.audio.removeAttribute('src');
+    this.ctx?.close().catch(() => {});
   }
 }

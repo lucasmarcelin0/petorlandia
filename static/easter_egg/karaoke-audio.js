@@ -123,8 +123,9 @@ function silentContext() {
 // sem pressupor que a reprodução e o microfone começaram juntos.
 // Se ela cair no meio da música, religa sozinha, mudando o jeito de captar.
 class Microphone {
+  // Sem o cancelamento de eco, a caixa de som cobre a voz: é o último recurso.
   static plans = [
-    { echo: true }, { echo: false }, { echo: false, output: true }, { echo: true, output: true },
+    { echo: true }, { echo: true, output: true }, { echo: false }, { echo: false, output: true },
   ];
   // O jeito que funcionou neste aparelho vale para as próximas músicas.
   static plan = 0;
@@ -197,6 +198,20 @@ class Microphone {
         this.restart('sem sinal');
       }
     }, 200);
+  }
+  // O som cru mais recente, com todos os harmônicos da voz.
+  wave(samples) {
+    const { sound } = this;
+    if (!sound?.source) return null;
+    if (this.tapped !== sound || this.tap.fftSize !== samples) {
+      this.tapped = sound;
+      this.tap = sound.ctx.createAnalyser();
+      this.tap.fftSize = samples;
+      sound.source.connect(this.tap);
+      this.data = new Float32Array(samples);
+    }
+    this.tap.getFloatTimeDomainData(this.data);
+    return this.data;
   }
   async restart(reason) {
     clearInterval(this.watch);

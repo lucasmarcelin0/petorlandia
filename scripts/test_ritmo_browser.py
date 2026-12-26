@@ -18,9 +18,9 @@ URL = 'https://ritmo.test/surpresa/'
 
 # Player mínimo com o mesmo protocolo de mensagens do YouTube incorporado.
 PLAYER = """<body style="background:#345"><script>
-let state = -1, time = 0, rate = 1, heard = false;
+let state = -1, time = 0, rate = 1, volume = 100, heard = false;
 const send = info => parent.postMessage(JSON.stringify({event: 'infoDelivery', info}), '*');
-const all = () => heard && send({currentTime: time, playerState: state, playbackRate: rate});
+const all = () => heard && send({currentTime: time, playerState: state, playbackRate: rate, volume});
 addEventListener('message', e => {
   const d = JSON.parse(e.data);
   if (d.event === 'listening') heard = true;
@@ -28,6 +28,7 @@ addEventListener('message', e => {
   if (d.func === 'pauseVideo') state = 2;
   if (d.func === 'seekTo') time = d.args[0];
   if (d.func === 'setPlaybackRate') rate = d.args[0];
+  if (d.func === 'setVolume') volume = d.args[0];
   if (d.func === 'end') state = 0;
   all();
 });
@@ -48,6 +49,11 @@ def serve(route):
         route.fulfill(path=ROOT / path)
     else:
         route.abort()
+
+
+# Uma voz tem harmônicos: um tom puro não serve para testar quem canta.
+VOICE = """() => osc.setPeriodicWave(ctx.createPeriodicWave(new Float32Array(9),
+  Float32Array.of(0, 1, .5, .33, .25, .2, .17, .14, .12), { disableNormalization: true }))"""
 
 
 def test_flow(page):
@@ -356,6 +362,7 @@ def test_karaoke(page):
     for w, h in [(320, 600), (844, 390), (1280, 800), (390, 844)]:
         page.set_viewport_size({'width': w, 'height': h})
         assert ev('document.documentElement.scrollWidth <= innerWidth')
+    ev(VOICE)
     click('#tune')
     page.wait_for_function('$("lowest").textContent === "Lá4"')
     assert ev('$("liveNote").textContent === "Lá4" && $("frequency").textContent.includes("440 Hz")')
@@ -467,6 +474,7 @@ def test_unstable_mic(page):
         return sound.ctx.suspend();
       };
     }""")
+    ev(VOICE)
     click('.pick')
     page.wait_for_function('show?.clip.known')
     click('#tune')
@@ -508,6 +516,174 @@ def test_unstable_mic(page):
     click('#backSongs')
     ev('ctx.close()')
     print('Microfone instável, partes da gravação e nova tentativa: OK')
+
+
+def test_speaker(page):
+    """Sem fone: a música não vale nota, o vídeo abaixa e a voz aparece."""
+    ev, click = page.evaluate, page.click
+    page.goto(URL + 'karaoke.html')
+    ev("""() => {
+      window.ctx = new AudioContext();
+      window.osc = ctx.createOscillator();
+      window.level = ctx.createGain();
+      level.gain.value = 0;
+      osc.connect(level);
+      osc.start();
+      // Acordes na caixa de som. O volume do player muda o vazamento.
+      window.leak = ctx.createGain();
+      const wave = ctx.createPeriodicWave(new Float32Array(6), Float32Array.of(0, 1, .4, .2, .1, .05), { disableNormalization: true });
+      const band = [44, 60, 63, 68, 72].map(m => {
+        const o = ctx.createOscillator(), g = ctx.createGain();
+        o.setPeriodicWave(wave);
+        o.frequency.value = MUSIC.frequency(m);
+        g.gain.value = 0;
+        o.connect(g).connect(leak);
+        o.start();
+        return [o, g, m];
+      });
+      let step = 0;
+      setInterval(() => {
+        step++;
+        for (const [o, g, m] of band) {
+          o.frequency.value = MUSIC.frequency(m + [0, -3, 5, -5][(step >> 2) % 4]);
+          g.gain.setValueAtTime(1, ctx.currentTime);
+          g.gain.setTargetAtTime(.1, ctx.currentTime, .22);
+        }
+      }, 500);
+      window.volume = 100;
+      window.loudness = .018;
+      addEventListener('message', event => {
+        const { info } = JSON.parse(event.data);
+        if (info?.volume != null) volume = info.volume;
+        leak.gain.value = show?.clip.state === 1 ? loudness * volume / 100 : 0;
+      });
+      navigator.mediaDevices.getUserMedia = async () => {
+        const out = ctx.createMediaStreamDestination();
+        level.connect(out);
+        leak.connect(out);
+        return out.stream;
+      };
+    }""")
+    ev(VOICE)
+    click('.pick')
+    page.wait_for_function('show?.clip.known')
+    # Ninguém canta: a caixa sozinha não pode ganhar nota.
+    click('#tune')
+    page.wait_for_function('show.round && show.clip.playing')
+    page.wait_for_function('volume === 65 && $("liveStatus").textContent.includes("abaixei o vídeo")', timeout=8000)
+    page.wait_for_timeout(6000)
+    silent = ev('[show.round.voiced, show.round.played]')
+    assert silent[0] < .15 * silent[1], silent
+    click('#tune')
+    assert ev('$("resultTotal").textContent === "—" && $("resultPhrase").textContent.includes("caixa")')
+    page.wait_for_function('volume === 100 && !localStorage.getItem(Clip.memory)')
+    assert page.locator('#resultTake button').count() <= 1
+    # Agora alguém canta por cima da mesma caixa.
+    click('#singAgain')
+    page.wait_for_function('show.round && show.clip.playing')
+    for i, m in enumerate([68, 70, 72, 73, 75, 73, 72, 70, 68, 65, 63, 68] * 2):
+        ev(f'() => {{ osc.frequency.value = MUSIC.frequency({m}); level.gain.value = .05; }}')
+        page.wait_for_timeout(450)
+        ev('level.gain.value = 0')
+        page.wait_for_timeout(120)
+    heard = ev('[show.round.voiced, show.round.played, show.round.streak, show.finder.voice / show.finder.music]')
+    assert heard[0] > .4 * heard[1], heard
+    click('#tune')
+    assert ev('+$("resultTotal").textContent > 60'), ev('$("resultTotal").textContent')
+    page.wait_for_function('volume === 100')
+    # Trocar para o treino no meio da rodada também devolve o volume.
+    click('#singAgain')
+    page.wait_for_function('show.round && volume < 100', timeout=8000)
+    assert ev('show.ducker.enough > show.margin'), 'O vídeo pararia de abaixar antes de a voz valer nota.'
+    ev('selectGuide("scale", 60)')
+    page.wait_for_function('!show.round && volume === 100')
+    ev('selectGuide("free")')
+    click('#tune')
+    click('#closeResult')
+    click('#tune')
+    page.wait_for_function('show.round')
+    click('#tune')
+    # Se a página fechar com o vídeo baixo, o volume certo volta na próxima vez.
+    ev('localStorage.setItem(Clip.memory, 80)')
+    click('#singAgain')
+    page.wait_for_function('volume === 80 && !localStorage.getItem(Clip.memory)')
+    click('#backSongs')
+    ev('ctx.close()')
+    print('Caixa de som, volume do vídeo e voz por cima da música: OK')
+
+
+def test_duet(page):
+    """A gravação toca sozinha ou acompanhando o vídeo, no ponto certo."""
+    ev, click = page.evaluate, page.click
+    page.goto(URL + 'karaoke.html')
+    ev("""() => {
+      window.ctx = new AudioContext();
+      window.osc = ctx.createOscillator();
+      window.level = ctx.createGain();
+      level.gain.value = .02;
+      osc.frequency.value = MUSIC.frequency(68);
+      osc.connect(level);
+      osc.start();
+      navigator.mediaDevices.getUserMedia = async () => {
+        const out = ctx.createMediaStreamDestination();
+        level.connect(out);
+        return out.stream;
+      };
+    }""")
+    ev(VOICE)
+    click('.pick')
+    page.wait_for_function('show?.clip.known')
+    ev('show.clip.seek(30)')
+    click('#tune')
+    page.wait_for_function('show.round && show.clip.playing')
+    page.wait_for_timeout(2500)
+    # Volta 10 segundos no meio: a gravação tem dois trechos do vídeo.
+    ev('show.clip.seek(20)')
+    page.wait_for_timeout(3500)
+    click('#tune')
+    page.wait_for_selector('#resultTake button')
+    marks = ev('show && takes.length && $("resultTake").querySelectorAll("audio").length')
+    assert marks == 1
+    assert 'Só a voz' in page.inner_text('#resultTake')
+    # Com outra música aberta, ele volta sozinho para a certa.
+    click('#closeResult')
+    click('#backSongs')
+    page.locator('.pick').nth(1).click()
+    page.wait_for_function('show?.title === "Rolling in the Deep"')
+    page.locator('#takeList button').click()
+    page.wait_for_function('show.title === "All of Me" && duet && show.clip.state === 1 && !duet.audio.paused')
+    assert ev('location.hash === "#all-of-me" && !$("duetBar").hidden && duet.marks.length === 2')
+    assert ev('Math.abs(duet.marks[0].clip - 30) < 1 && Math.abs(duet.marks[1].clip - 20) < 1')
+    page.wait_for_timeout(1500)
+    apart = 'Math.abs(duet.audio.currentTime - duet.find(show.clip.time()) - duet.delay)'
+    assert ev(apart) < .12, ev(apart)
+    assert ev('duet.ctx.state === "running" && show.clip.ducked')
+    # Pausar e avançar pelo vídeo leva a voz junto. Fora do que foi gravado, silêncio.
+    ev('show.clip.command("pauseVideo")')
+    page.wait_for_function('duet.audio.paused')
+    ev('() => { show.clip.seek(21); show.clip.play(); }')
+    page.wait_for_function('!duet.audio.paused && duet.audio.currentTime > 2.5')
+    page.wait_for_timeout(900)
+    assert ev(apart) < .12, ev(apart)
+    ev('show.clip.seek(60)')
+    page.wait_for_function('duet.audio.paused && show.clip.state === 1')
+    click('#duetEarly')
+    assert abs(ev('Duet.delay') - .17) < .001
+    ev('() => { $("duetMusic").value = 0; $("duetMusic").dispatchEvent(new Event("input")); }')
+    click('#duetStop')
+    assert ev('!duet && $("duetBar").hidden && !show.clip.ducked')
+    page.wait_for_function('show.clip.state === 2')
+    # Cantar de novo durante a audição encerra a audição.
+    page.locator('#takeList button').click()
+    page.wait_for_function('duet && !duet.audio.paused')
+    for w, h in [(320, 600), (390, 844), (844, 390), (1280, 800)]:
+        page.set_viewport_size({'width': w, 'height': h})
+        assert ev('document.documentElement.scrollWidth <= innerWidth')
+    click('#tune')
+    page.wait_for_function('!duet && show.round')
+    click('#backSongs')
+    ev('ctx.close()')
+    print('Voz sozinha, voz com a música, pausa, avanço e ajuste de tempo: OK')
 
 
 def test_lesson(page):
@@ -601,6 +777,8 @@ if __name__=='__main__':
             test_flow(page)
             test_karaoke(page)
             test_unstable_mic(page)
+            test_speaker(page)
+            test_duet(page)
             test_lesson(page)
             assert not errors, errors
         finally:
