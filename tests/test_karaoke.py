@@ -143,52 +143,75 @@ def test_voz_separada_da_musica():
     if not shutil.which("node"):
         pytest.skip("O filtro de voz requer Node")
     code = "\n".join((ARCADE / name).read_text(encoding="utf-8")
-                     for name in ("ritmo-core.js", "karaoke-show.js"))
-    subprocess.run(["node"], check=True, text=True, input=code + r"""
+                     for name in ("ritmo-core.js", "karaoke-show.js", "karaoke-ear.js"))
+    subprocess.run(["node"], check=True, text=True, timeout=60, input=code + r"""
 const assert = require('node:assert/strict');
 // Introdução de 4 s, depois uma nota a cada segundo com pausa de 300 ms.
 const tune = [68, 70, 72, 73, 75, 73, 72, 70, 68, 65, 63, 68];
-const guide = tune.map((m, i) => ({ start: 4 + i, end: 4.7 + i, m }));
+const guide = Array.from({ length: 24 }, (_, i) => ({ start: 4 + i, end: 4.7 + i, m: tune[i % 12] }));
+const rate = 48000, hop = 1536, seconds = 30;
 let seed = 7;
-const noise = () => (seed = seed * 16807 % 2147483647) / 2147483647;
-// O microfone ouve a caixa tocando a própria melodia, com volume variável.
-function play(voice, leak) {
-  const round = new SongRound(8, guide);
-  for (let t = 0; t < 17; t += .016) {
-    const n = guide.find(n => t >= n.start && t < n.end);
-    const music = leak * (.75 + .5 * noise());
-    const sung = n && voice ? voice.level : 0;
-    const midi = sung > music ? n.m + (voice.shift ?? 0) : n ? n.m : 60 + Math.floor(12 * noise());
-    const heard = round.gate.hears(Math.max(music, sung), round.expects(t));
-    round.sample(heard ? midi : null, t * 1000, t);
+const noise = () => (seed = seed * 16807 % 2147483647) / 2147483647 - .5;
+const sum = (phase, weights) => weights.reduce((v, w, h) => v + w * Math.sin((h + 1) * phase), 0);
+// Voz com vibrato e harmônicos fortes no meio, como uma vogal.
+const voice = new Float32Array(rate * seconds), music = new Float32Array(rate * seconds);
+let phase = 0;
+for (let i = 0; i < voice.length; i++) {
+  const t = i / rate, n = guide.find(n => t >= n.start && t < n.end);
+  if (!n) continue;
+  phase += 2 * Math.PI * MUSIC.frequency(n.m + .25 * Math.sin(35 * t)) / rate;
+  voice[i] = Math.min(1, (t - n.start) / .04, (n.end - t) / .06) * sum(phase, [.6, 1, .8, .4, .2, .25, .15, .1]);
+}
+// Acordes do mesmo tom, batidos a cada meio segundo.
+for (let i = 0; i < music.length; i++) {
+  const t = i / rate, root = [44, 41, 49, 51][Math.floor(t / 2) % 4];
+  for (const m of [0, 12, 16, 19, 24])
+    music[i] += Math.exp(-3 * (t % .5)) * sum(2 * Math.PI * MUSIC.frequency(root + m) * t, [.5, .25, .12, .06]);
+}
+// Uma rodada pelo som, como no jogo. O vídeo abaixa quando o jogo pede.
+function play(sing, leak, notes = []) {
+  const finder = new VoiceFinder(rate), round = new SongRound(8, notes);
+  let volume = 100, asked = 0;
+  const ducker = new Ducker(v => { volume = v; asked++; });
+  const heard = new Float32Array(rate * seconds);
+  for (let end = hop; end <= heard.length; end += hop) {
+    for (let i = end - hop; i < end; i++)
+      heard[i] = sing * voice[i] + leak * volume / 100 * music[i] + .001 * noise();
+    if (end < finder.samples) continue;
+    const { midi } = finder.hear(heard.subarray(end - finder.samples, end));
+    ducker.check(finder, 1000 * end / rate);
+    round.leaks = finder.leaks;
+    const time = end / rate - .073;
+    round.sample(finder.covered() || round.expects(time) === false ? null : midi, 1000 * end / rate, time);
   }
   round.closeNote();
-  return round.result();
+  return { ...round.result(), volume, asked, voiced: round.voiced };
 }
-const nobody = play(null, .1);
-assert.equal(nobody.enough, false, JSON.stringify(nobody));
-assert.ok(nobody.total < 10);
-const singer = play({ level: .4 }, .1);
-assert.ok(singer.enough && singer.total >= 90, JSON.stringify(singer));
-assert.ok(play({ level: .4, shift: -12 }, .1).total >= 90);
-assert.ok(play({ level: .4, shift: 3 }, .1).parts[0][1] < 15);
-// Metade da introdução com gente rindo alto: a voz ainda é ouvida depois.
-{
-  const noisy = new VoiceGate();
-  for (let i = 0; i < 300; i++) noisy.hears(i % 60 < 30 ? .4 : .04, false);
-  assert.ok(noisy.hears(.2, true));
-  assert.ok(!noisy.hears(.06, true));
+const show = result => JSON.stringify(result);
+// Com fone: nota alta e ninguém mexe no volume da música.
+const phones = play(.04, 0);
+assert.ok(phones.enough && phones.total >= 80 && phones.asked === 0, show(phones));
+// Voz baixa com fone continua valendo.
+const soft = play(.012, 0);
+assert.ok(soft.enough && soft.total >= 75 && soft.asked === 0, show(soft));
+// Só a caixa tocando, alta ou baixa: nunca vira nota, com ou sem guia.
+for (const leak of [.04, .015]) for (const notes of [[], guide]) {
+  const nobody = play(0, leak, notes);
+  assert.ok(!nobody.enough, show(nobody));
 }
-// Sem guia: canto firme e contínuo vale inteiro. Com pausas, a música que
-// vaza da caixa nas respirações fica de fora.
+// Voz bem acima da caixa: a nota sai e ninguém mexe no volume.
+const near = play(.04, .025);
+assert.ok(near.enough && near.total >= 70 && near.asked === 0, show(near));
+// Caixa tão alta quanto a voz: o vídeo abaixa e a nota sai.
+const mixed = play(.04, .06);
+assert.ok(mixed.enough && mixed.total >= 70 && mixed.volume < 100, show(mixed));
+const guided = play(.04, .06, guide);
+assert.ok(guided.enough && guided.guided && guided.total >= 70, show(guided));
+// Quem canta fora do tom não ganha nota pela música certa que sai da caixa.
 {
-  const steady = new VoiceGate();
-  for (let i = 0; i < 900; i++) assert.ok(steady.hears(.2, null));
-  const leaky = new VoiceGate();
-  for (let i = 0; i < 1800; i++) {
-    const singing = i % 180 < 120, heard = leaky.hears(singing ? .3 : .05, null);
-    if (i >= 300) assert.equal(heard, singing);
-  }
+  const wrong = guide.map(n => ({ ...n, m: n.m + 3 }));
+  const lost = play(.04, .015, wrong);
+  assert.ok(!lost.enough || lost.parts[0][1] < 35, show(lost));
 }
 // Notas que o jogo ouviu a mais na introdução não tiram ponto de quem canta,
 // mas cantar só um pedacinho da música não vale nota cheia.
@@ -205,8 +228,6 @@ assert.ok(play({ level: .4, shift: 3 }, .1).parts[0][1] < 15);
   assert.ok(part(6, 30).total >= 95, JSON.stringify(part(6, 30)));
   assert.ok(part(0, 6).total <= 45, JSON.stringify(part(0, 6)));
 }
-// Com fones não há vazamento, e uma voz baixa continua valendo.
-assert.ok(play({ level: .03 }, .002).total >= 90);
 // Cantar fora da guia, na introdução ou em solos, não soma nem tira.
 const extra = new SongRound(8, guide);
 for (let t = 0; t < 3; t += .016) assert.equal(extra.sample(61, t * 1000, t), null);
@@ -257,7 +278,9 @@ window.Sound = class {
   assert.notEqual(mic.sound, first);
   assert.equal(first.track.readyState, 'ended');
   assert.equal(opened.length, 2);
-  assert.equal(opened[1].echoCancellation, false);
+  // O cancelamento de eco segura a caixa de som: só sai em último caso.
+  assert.equal(opened[1].echoCancellation, true);
+  assert.equal(opened[1].sink, undefined);
 
   // Um corte rápido do sistema não derruba nada. Um longo religa.
   mic.sound.track.muted = true;
@@ -281,7 +304,7 @@ window.Sound = class {
   await wait(700);
   assert.equal(opened.length, calls);
   // As tentativas recusadas não deixam áudio aberto no aparelho.
-  assert.ok(contexts.length > 4 && contexts.every(c => c.state === 'closed'));
+  assert.ok(contexts.length >= 4 && contexts.every(c => c.state === 'closed'));
   process.exit(0);
 })().catch(error => { console.error(error); process.exit(1); });
 """)

@@ -107,6 +107,8 @@ let mic, preview, catalogScroll = 0, muteUntil = 0;
 let show = null, loop = null, showFrame, lastTrack;
 // Aula em andamento: o jogo ouvindo os cantores originais.
 let lesson = null, loadVideo = null;
+// Gravação tocando junto com o vídeo.
+let duet = null;
 const chart = new PitchChart($('pitchChart'));
 const liveTip = 'Toque em Cantar com nota para começar o vídeo e receber a pontuação.';
 for (let m = 36; m <= 84; m++) $('rootNote').add(new Option(MUSIC.name(m), m));
@@ -122,8 +124,9 @@ function refreshGuide() {
   cue('highest', g.high == null ? '—' : MUSIC.name(g.high));
   cue('liveNote', g.note == null ? '—' : MUSIC.name(g.note));
   if (g.pitch == null) {
-    cue('liveHint', g.complete ? 'Escala completa!' : mic ? 'Ouvindo…' : 'Guia de notas');
-    cue('frequency', scale ? 'Sustente cada alvo por ½ segundo.' : 'Use fones para isolar a sua voz.');
+    const covered = show?.round && show.finder?.covered(show.margin);
+    cue('liveHint', g.complete ? 'Escala completa!' : covered ? 'Cante mais perto' : mic ? 'Ouvindo…' : 'Guia de notas');
+    cue('frequency', scale ? 'Sustente cada alvo por ½ segundo.' : covered ? 'A caixa está mais alta que a sua voz.' : 'Use fones para isolar a sua voz.');
   } else if (g.mode === 'free' && show?.round && show.notes.length && g.aim == null) {
     cue('liveHint', 'Aguarde a próxima nota');
     cue('frequency', Math.round(MUSIC.frequency(g.pitch)) + ' Hz');
@@ -154,11 +157,18 @@ function syncRound() {
   if (chart.guide.mode !== 'free') {
     // Sem parar, o gravador seguiria ligado enquanto o microfone estiver aberto.
     show.take?.stop();
+    if (show.round) show.clip.volume(100);
     show.round = show.take = null;
     $('scoreBox').hidden = true;
   } else if (!show.round) {
     show.round = new SongRound(keys[show.title] ?? null, show.notes);
     show.parts = [];
+    show.finder = null;
+    show.clip.volume(100);
+    // Na versão com voz, a caixa também canta: exija bem mais de quem está perto.
+    // O vídeo abaixa até passar com folga desse mínimo.
+    show.margin = show.sung ? 3.5 : 1.6;
+    show.ducker = new Ducker(share => show?.clip.volume(share), aloud, show.sung ? 4 : 2.5);
     show.take = new Take(mic.sound?.stream);
     for (const audio of document.querySelectorAll('audio')) audio.pause();
     show.clip.play();
@@ -213,6 +223,7 @@ $('hearNote').onclick = async () => {
 };
 
 function closeTuner(message = liveTip) {
+  if (show?.round) show.clip.volume(100);
   mic?.close();
   mic = null;
   if (show) show.round = show.take = null;
@@ -237,10 +248,17 @@ function showVoice(signal, lag, peak) {
   const completed = g.complete;
   const { clip, round } = show ?? {};
   const singing = round && clip.playing;
+  if (singing) {
+    // Achar a voz no meio da música pede uma janela maior: um quadro sim, outro não.
+    if (now - show.heard < 28) return;
+    show.heard = now;
+    ({ signal, lag } = findVoice(signal, lag, now));
+  }
   const clipTime = clip?.time();
   const time = clipTime == null ? null : clipTime - lag * clip.rate;
-  // O microfone também ouve a caixa de som: descarte o que for só a música.
-  if (singing && !round.gate.hears(peak, round.expects(time))) signal = null;
+  if (singing) show.take?.mark(clipTime, clip.rate);
+  // A guia sabe onde ninguém canta. Ali, o que soa é a música.
+  if (singing && round.expects(time) === false) signal = null;
   // Gravações antigas nem sempre usam o Lá de 440 Hz.
   const tune = g.mode === 'free' ? show?.tune ?? 0 : 0;
   g.sample(signal ? signal.midi - tune : null, now);
@@ -253,6 +271,32 @@ function showVoice(signal, lag, peak) {
   }
   if (g.complete && !completed) $('liveStatus').textContent = 'Você acertou as nove notas! Toque em Ouvir para repetir.';
   refreshGuide();
+}
+
+// O microfone também ouve a caixa de som. Separe a voz e, sem fone, abaixe o
+// vídeo até ela aparecer.
+let aloud = false;
+function findVoice(signal, lag, now) {
+  const { round, ducker, margin } = show;
+  const { sampleRate } = mic.sound.ctx;
+  if (!show.finder) {
+    // O microfone pode ter religado no meio: a caixa continua lá.
+    show.finder = new VoiceFinder(sampleRate);
+    show.finder.speaker = ducker.level > 0;
+  }
+  const { finder } = show;
+  const wave = now < muteUntil ? null : mic.wave(finder.samples);
+  if (!wave) return { signal: null, lag };
+  const { midi } = finder.hear(wave, signal?.midi);
+  if (ducker.check(finder, now)) $('liveStatus').textContent = 'Sem fone, abaixei o vídeo para ouvir melhor a sua voz. Com fone, a nota fica mais justa.';
+  const covered = finder.covered(margin);
+  round.leaks = aloud = finder.leaks;
+  round.covered = show.sung && covered;
+  return {
+    signal: midi == null || covered ? null : { midi },
+    // O meio da janela, mais um quadro da média que decide se é voz.
+    lag: finder.samples / 2 / sampleRate + .03,
+  };
 }
 
 const cheers = { 5: 'Boa! 👏', 10: 'Arrasou! ✨', 20: 'Pegando fogo! 🔥', 30: 'Que voz! 🎤', 50: 'Lenda! 👑' };
@@ -271,21 +315,23 @@ function finishRound(message = 'Microfone desligado. Toque em Cantar com nota pa
   round.closeNote();
   show.clip.pause();
   const { low, high } = chart.guide;
-  const { title, take } = show;
+  const { title, take, id } = show;
+  const voice = show.finder?.voice;
   // Se o microfone religou no meio, a gravação vem em partes.
   const recording = Promise.all([...show.parts ?? [], take?.stop()]);
   closeTuner(message);
   showResult(round, low, high);
   const { enough, total } = round.result();
-  recording.then(blobs => {
-    if (round.voiced > 1) for (const blob of blobs) if (blob) addTake(blob, title, enough ? total : null);
+  recording.then(parts => {
+    if (round.voiced > 1) for (const part of parts) if (part) addTake({ ...part, id, title, voice }, enough ? total : null);
   });
 }
 
 // As gravações vivem só nesta página. Guarda as dez últimas.
 const takes = [];
-function addTake(blob, title, total) {
-  const url = URL.createObjectURL(blob);
+function addTake(take, total) {
+  const { blob, title } = take;
+  const url = take.url = URL.createObjectURL(blob);
   const name = 'karaoke' + songHash(title).replace('#', '-') + (total == null ? '' : '-nota-' + total) +
     (blob.type.includes('mp4') ? '.m4a' : '.webm');
   const player = () => {
@@ -307,7 +353,15 @@ function addTake(blob, title, total) {
     link.href = url;
     link.download = name;
     link.textContent = 'Baixar';
-    box.append(audio, link);
+    const label = document.createElement('span');
+    label.textContent = 'Só a voz';
+    box.append(label, audio, link);
+    if (take.marks.some(m => m.end - m.at > .3)) {
+      const together = document.createElement('button');
+      together.textContent = '♫ Ouvir a voz com a música';
+      together.onclick = () => playDuet(take);
+      box.append(together);
+    }
     return box;
   };
   const row = document.createElement('li');
@@ -318,12 +372,47 @@ function addTake(blob, title, total) {
   takes.unshift({ url, row });
   if (takes.length > 10) {
     const old = takes.pop();
+    if (duet?.url === old.url) stopDuet();
     old.row.remove();
     URL.revokeObjectURL(old.url);
   }
   $('takes').hidden = false;
   if ($('result').open) $('resultTake').append(player());
 }
+
+// O YouTube não entrega o som ao jogo. Então o vídeo toca de novo e a gravação
+// acompanha: pausar ou avançar o vídeo leva a voz junto.
+function playDuet(take) {
+  stopLesson();
+  if ($('result').open) $('result').close();
+  if (show?.title !== take.title) {
+    history.replaceState(null, '', songHash(take.title));
+    openTrack(tracks.find(([title]) => title === take.title), false);
+  }
+  closeTuner();
+  if (show.id !== take.id) loadVideo(take.id);
+  stopDuet();
+  for (const audio of document.querySelectorAll('audio')) audio.pause();
+  duet = new Duet(take, show.clip, Number($('duetMusic').value));
+  duet.url = take.url;
+  $('duetBar').hidden = false;
+  $('liveStatus').textContent = 'Pause ou avance pelo vídeo. A sua voz vai junto.';
+  if (!document.body.classList.contains('theater')) document.querySelector('.studio').scrollIntoView({ block: 'start' });
+}
+function stopDuet() {
+  if (!duet) return;
+  duet.close();
+  duet = null;
+  $('duetBar').hidden = true;
+  $('liveStatus').textContent = liveTip;
+  show.clip.pause();
+  show.clip.volume(100);
+  show.clip.speed(Number($('rate').value));
+}
+$('duetStop').onclick = stopDuet;
+$('duetMusic').oninput = () => { if (duet) show.clip.volume(Number($('duetMusic').value)); };
+$('duetEarly').onclick = () => duet?.shift(.04);
+$('duetLate').onclick = () => duet?.shift(-.04);
 
 function showResult(round, low, high) {
   const result = round.result();
@@ -333,7 +422,8 @@ function showResult(round, low, high) {
   $('resultSong').textContent = show.title;
   $('resultTotal').textContent = result.enough ? result.total : '—';
   $('resultPhrase').textContent = !result.enough
-    ? 'Ouvi pouca voz para dar uma nota. Chegue mais perto do microfone e tente de novo.'
+    ? round.leaks ? 'Ouvi mais a caixa do que a sua voz, então não dei nota. Abaixe o volume, cante mais perto ou use fone.'
+    : 'Ouvi pouca voz para dar uma nota. Chegue mais perto do microfone e tente de novo.'
     : result.total >= 85 ? 'Que apresentação!' : result.total >= 65 ? 'Mandou bem!'
     : result.total >= 40 ? 'Está no caminho!' : 'Vamos cantar de novo?';
   $('resultParts').replaceChildren(...(result.enough ? result.parts : []).map(([label, value]) => {
@@ -397,8 +487,7 @@ $('repeat').onclick = () => {
   const time = show?.clip.time();
   if (loop || !time) return setLoop(null);
   setLoop([Math.max(0, time - 15), time]);
-  show.clip.seek(loop[0]);
-  show.clip.play();
+  show.clip.play(loop[0]);
 };
 $('rewind').onclick = () => {
   const time = show?.clip.time();
@@ -429,6 +518,7 @@ document.addEventListener('fullscreenchange', () => {
 $('tune').onclick = async () => {
   if (mic) return show?.round ? finishRound() : closeTuner();
   stopLesson();
+  stopDuet();
   const { mode, root } = chart.guide;
   chart.guide = new PitchGuide();
   selectGuide(mode, root);
@@ -450,6 +540,8 @@ $('tune').onclick = async () => {
     back() {
       if (mic !== input) return;
       $('liveStatus').textContent = 'Microfone ligado de novo.';
+      // Outro jeito de captar tem outro volume: meça de novo.
+      if (show) show.finder = null;
       if (show?.round) show.take = new Take(input.sound.stream);
     },
   });
@@ -534,6 +626,7 @@ function attend(current, id, rate, label) {
 
 async function startLesson(list) {
   if (lesson) return stopLesson();
+  stopDuet();
   closeTuner();
   const current = lesson = {};
   offerLesson();
@@ -583,6 +676,7 @@ $('learn').onclick = () => startLesson(tracks.filter(([title]) => title === show
 $('learnAll').onclick = () => startLesson(tracks.filter(track => !learnedAll(track)));
 
 function closeShow() {
+  stopDuet();
   cancelAnimationFrame(showFrame);
   show?.clip.close();
   show = chart.song = null;
@@ -631,12 +725,13 @@ function openTrack([title, artist, br, video, karaoke], training) {
     const clip = new Clip(player, () => {
       if (show?.clip !== clip) return;
       if (lesson) lesson.ended?.();
+      else if (duet) stopDuet();
       else if (show.round) finishRound();
       else $('liveStatus').textContent = 'O vídeo terminou. Para receber uma nota, toque em Cantar com nota.';
     });
     clip.speed(Number($('rate').value));
     const learned = Guides.learned(id);
-    show = chart.song = { title, artist, id, clip, notes: Guides.load(id), tune: 0, round: null, ...learned, official: !!learned };
+    show = chart.song = { title, artist, id, clip, notes: Guides.load(id), tune: 0, round: null, heard: 0, sung: id === video, ...learned, official: !!learned };
     $('forgetGuide').hidden = !show.notes.length;
     songFrame();
     $('youtube').href = 'https://www.youtube.com/watch?v=' + id;

@@ -464,3 +464,212 @@ class Listening {
     if (this.ctx.state !== 'closed') this.ctx.close();
   }
 }
+
+// Acompanha quem canta mesmo com a música vazando da caixa para o microfone.
+// Procura a altura com mais harmônicos na mistura, segue o caminho contínuo e
+// decide, quadro a quadro, se aquilo é a voz ou o acompanhamento.
+class VoiceFinder {
+  static low = 40; // Mi2
+  static high = 84; // Dó6
+  static steps = 5;
+  // Pesos de uma regressão treinada com vozes e acompanhamentos separados,
+  // misturados em vários volumes, e com a música sem ninguém cantando.
+  // A ordem é a de `measure`.
+  static weights = [7.82, -0.888, -3.12, 0.293, 0.185, -0.995, 4.26, 0.519, 1.59, -0.643, -0.671, -0.37, -0.57, 1.33, -2.62, 4.15];
+  static bias = -4.42;
+
+  constructor(rate) {
+    // Aparelhos a 96 kHz ou mais: junta amostras para manter a mesma janela.
+    this.skip = Math.max(1, Math.round(rate / 48000));
+    this.rate = rate / this.skip;
+    this.ear = new MelodyEar(this.rate);
+    this.bins = (VoiceFinder.high - VoiceFinder.low) * VoiceFinder.steps + 1;
+    this.path = new Float32Array(this.bins);
+    this.recent = [];
+    this.levels = [];
+    this.odds = [];
+    this.count = 0;
+    // Volume de quem canta e do que sobra nas pausas: a música que vaza.
+    this.voices = [];
+    this.gaps = [];
+    this.voice = this.music = null;
+    this.leaks = this.speaker = false;
+  }
+  static middle(values) {
+    return values.length < 15 ? null : [...values].sort((a, b) => a - b)[values.length >> 1];
+  }
+  // Quem canta precisa soar mais alto que a caixa. Se não der, não há nota justa.
+  covered(times = 1.6) {
+    return this.leaks && this.voice != null && this.voice < times * this.music;
+  }
+  // O vídeo foi abaixado: o vazamento diminui, mas a caixa continua lá.
+  // As medidas anteriores não valem mais.
+  forget() {
+    this.speaker = true;
+    this.voices = [];
+    this.gaps = [];
+    this.voice = this.music = null;
+  }
+  get samples() { return MelodyEar.size * this.skip; }
+
+  // Altura mais provável neste quadro e o quanto ela se destaca do resto.
+  track(wave) {
+    const n = MelodyEar.size, half = n / 2, { low, steps } = VoiceFinder, { bins, ear, skip } = this;
+    const re = new Float32Array(n), im = new Float32Array(n), mag = new Float32Array(half);
+    let energy = 0;
+    for (let i = 0; i < n; i++) {
+      let v = 0;
+      for (let j = 0; j < skip; j++) v += wave[i * skip + j];
+      v /= skip;
+      energy += v * v;
+      re[i] = v * ear.window[i];
+    }
+    ear.fft(re, im);
+    const hz = this.rate / n, first = Math.ceil(75 / hz), last = Math.floor(5000 / hz);
+    let loudest = 0, total = 1e-9, middle = 1e-9, bright = 1e-9;
+    for (let k = first - 1; k <= last + 1; k++) mag[k] = Math.hypot(re[k], im[k]);
+    for (let k = first; k <= last; k++) {
+      loudest = Math.max(loudest, mag[k]);
+      const power = mag[k] * mag[k];
+      total += power;
+      if (k * hz > 2000) bright += power;
+      else if (k * hz > 500) middle += power;
+    }
+    const salience = new Float32Array(bins), peaks = [];
+    for (let k = first; k <= last; k++) {
+      const b = mag[k];
+      if (b <= mag[k - 1] || b < mag[k + 1] || b < loudest * .01) continue;
+      const a = Math.log(mag[k - 1] + 1e-12), p = Math.log(b), c = Math.log(mag[k + 1] + 1e-12);
+      const f = (k + .5 * (a - c) / (a - 2 * p + c)) * hz;
+      peaks.push([f, b]);
+      // Os graves são quase sempre do acompanhamento.
+      const amount = b ** .65 * Math.min(1, Math.sqrt(f / 500));
+      for (let h = 1; h <= MelodyEar.harmonics; h++) {
+        const at = (69 + 12 * Math.log2(f / h / 440) - low) * steps;
+        if (at < -2) break;
+        if (at > bins + 1) continue;
+        for (let i = Math.max(0, Math.ceil(at - 2.5)); i <= Math.min(bins - 1, at + 2.5); i++) {
+          const near = Math.cos((i - at) / 2.5 * Math.PI / 2);
+          salience[i] += amount * ear.weights[h - 1] * near * near;
+        }
+      }
+    }
+    let top = 1e-9;
+    for (const v of salience) top = Math.max(top, v);
+    const { path } = this, next = new Float32Array(bins);
+    let best = 0;
+    for (let i = 1; i < bins; i++) if (path[i] > path[best]) best = i;
+    for (let i = 0; i < bins; i++) {
+      let value = path[best] - 1.2;
+      for (let j = Math.max(0, i - 2 * steps); j <= Math.min(bins - 1, i + 2 * steps); j++)
+        value = Math.max(value, path[j] - .06 * Math.abs(i - j));
+      next[i] = .7 * value + salience[i] / top;
+    }
+    let at = 0;
+    for (let i = 1; i < bins; i++) if (next[i] > next[at]) at = i;
+    const peak = next[at];
+    for (let i = 0; i < bins; i++) next[i] -= peak;
+    this.path = next;
+
+    const rough = low + at / steps, base = MUSIC.frequency(rough);
+    let comb = 1e-9, brightComb = 0, all = 1e-9, bend = 0, weight = 0;
+    for (const [f, a] of peaks) {
+      all += a * a;
+      const h = Math.round(f / base);
+      if (h < 1 || h > 16) continue;
+      const away = 12 * Math.log2(f / h / base);
+      if (Math.abs(away) >= .45) continue;
+      comb += a * a;
+      if (f > 2000) brightComb += a * a;
+      if (h <= 8) {
+        bend += a * away;
+        weight += a;
+      }
+    }
+    let rival = 0;
+    for (let i = 0; i < bins; i++) {
+      const d = Math.abs(i - at) / steps;
+      if (d > 1.2 && [5, 7, 12, 19, 24].every(octave => Math.abs(d - octave) > .7)) rival = Math.max(rival, salience[i]);
+    }
+    const midi = rough + (weight ? bend / weight : 0);
+    const { recent } = this;
+    recent.push(midi);
+    if (recent.length > 6) recent.shift();
+    let motion = 0;
+    for (let i = 1; i < recent.length; i++) motion += Math.min(1, Math.abs(recent[i] - recent[i - 1]));
+    return {
+      midi, rms: Math.sqrt(energy / n),
+      loud: [Math.log(energy / n + 1e-9), Math.log(comb), Math.log(salience[at] + 1e-6)],
+      shape: [comb / all, salience[at] / top, rival / (salience[at] + 1e-9), Math.max(-6, Math.log(middle / total)),
+        Math.max(-8, Math.log(bright / total)), brightComb / bright, motion / Math.max(1, recent.length - 1)],
+    };
+  }
+
+  // Compara com os trechos mais baixos e mais altos dos últimos 15 segundos.
+  measure({ loud, shape }) {
+    const { levels } = this;
+    levels.push(loud);
+    if (levels.length > 470) levels.shift();
+    if (this.count++ % 8 === 0) this.range = loud.map((_, i) => {
+      const sorted = levels.map(l => l[i]).sort((a, b) => a - b);
+      if (!i) this.floor = Math.exp(sorted[Math.floor(.1 * (sorted.length - 1))] / 2);
+      return [.25, .85].map(p => sorted[Math.floor(p * (sorted.length - 1))]);
+    });
+    return [...shape, ...loud.flatMap((v, i) => {
+      const [low, high] = this.range[i];
+      return [v - low, v - high, high - low];
+    })];
+  }
+
+  // Chame a cada 32 ms. Devolve a altura da voz, ou null quando é só música.
+  // plain: a altura achada no som puro, que basta quando não há vazamento.
+  hear(wave, plain = null) {
+    const frame = this.track(wave), measures = this.measure(frame);
+    const odds = measures.reduce((sum, v, i) => sum + v * VoiceFinder.weights[i], VoiceFinder.bias);
+    this.odds.push(odds);
+    if (this.odds.length > 3) this.odds.shift();
+    const sung = this.odds.reduce((a, b) => a + b, 0) / this.odds.length > 0;
+    const side = odds > 0 ? this.voices : this.gaps;
+    side.push(frame.rms);
+    if (side.length > 300) side.shift();
+    if (this.count % 8 === 1) {
+      this.voice = VoiceFinder.middle(this.voices);
+      this.music = VoiceFinder.middle(this.gaps);
+    }
+    // Com fone, as pausas são silêncio e a detecção direta é a mais fina.
+    const clean = this.music != null && this.music < Math.max(.0015, (this.voice ?? 0) / 25);
+    // Com caixa, nem nos respiros há silêncio. Quem canta de fone respira.
+    this.leaks = this.speaker || (!clean && Math.min(this.music, 2 * this.floor) > .006);
+    const midi = clean && plain != null ? plain : sung ? frame.midi : null;
+    return { midi, sung: midi != null, rms: frame.rms };
+  }
+}
+
+// Sem fone, abaixa o vídeo aos poucos até a voz se destacar da caixa.
+class Ducker {
+  static steps = [100, 65, 45, 30];
+  // known: a rodada anterior já mostrou que há caixa de som.
+  // enough: quantas vezes mais alta que a caixa a voz precisa ficar.
+  constructor(apply, known = false, enough = 2.5) {
+    this.apply = apply;
+    this.enough = enough;
+    // Quem canta de fone sem pausa também não deixa silêncio: espere um respiro.
+    this.wait = known ? 2500 : 6000;
+    this.level = 0;
+    this.at = null;
+  }
+  // Devolve true quando abaixou agora.
+  check(finder, now) {
+    this.at ??= now;
+    if (now - this.at < (this.level ? 2500 : this.wait) || !finder.leaks) return false;
+    const { voice, music } = finder;
+    // Ainda na introdução, um passo só. Depois, quem manda é a comparação.
+    if (voice == null ? this.level > 0 : voice > this.enough * music) return false;
+    if (this.level === Ducker.steps.length - 1) return false;
+    this.apply(Ducker.steps[++this.level]);
+    this.at = now;
+    finder.forget();
+    return true;
+  }
+  get lowest() { return this.level === Ducker.steps.length - 1; }
+}
