@@ -2,6 +2,7 @@
 
 import importlib.util
 import pathlib
+from types import SimpleNamespace
 
 import pytest
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -115,11 +116,11 @@ def test_nao_duplica_com_o_modo_antigo(monkeypatch):
     assert scheduler.start_in_web() is None
 
 
-def test_gancho_do_gunicorn_nao_faz_nada_com_a_chave_desligada(monkeypatch):
+def test_gancho_do_gunicorn_nao_inicia_scheduler_com_a_chave_desligada(monkeypatch):
     conf = _load_gunicorn_conf()
     monkeypatch.setattr(scheduler, 'start_in_web', lambda: pytest.fail('chave desligada'))
     monkeypatch.setattr(scheduler, 'stop_in_web', lambda: pytest.fail('chave desligada'))
-    conf.post_worker_init(worker=None)
+    conf.post_worker_init(SimpleNamespace(wsgi=None, cfg=SimpleNamespace(threads=16)))
     conf.worker_exit(server=None, worker=None)
 
 
@@ -134,6 +135,8 @@ def test_gancho_do_gunicorn_inicia_e_nunca_derruba_o_worker(monkeypatch):
 
     class Worker:
         log = Log()
+        cfg = SimpleNamespace(threads=16)
+        wsgi = None
 
     monkeypatch.setattr(scheduler, 'start_in_web', lambda: calls.append('start'))
     conf.post_worker_init(Worker())
@@ -267,3 +270,28 @@ def test_dyno_dedicado_nao_repete_o_que_foi_forcado_no_web(monkeypatch):
     monkeypatch.setenv('SCHEDULER_IN_WEB', '1')
     monkeypatch.setenv('PMO_JOBS_IN_WEB', '1')
     assert _ids_do_main(monkeypatch) == set()
+
+
+def test_socketio_preserva_http_e_libera_vaga_apos_erro():
+    conf = _load_gunicorn_conf()
+    get = {"REQUEST_METHOD": "GET", "PATH_INFO": "/socket.io/"}
+    respostas = []
+
+    def responder(status, headers):
+        respostas.append(status)
+
+    def app(environ, start_response):
+        if environ == get:
+            # Com cinco threads só uma pode ficar em espera no Socket.IO.
+            assert worker.wsgi(get, responder) == [b""]
+            assert worker.wsgi(dict(get, PATH_INFO="/live"), responder) == [b"ok"]
+            assert worker.wsgi(dict(get, REQUEST_METHOD="POST"), responder) == [b"ok"]
+            raise StopIteration  # fim do WebSocket no Gunicorn
+        return [b"ok"]
+
+    worker = SimpleNamespace(wsgi=app, cfg=SimpleNamespace(threads=5))
+    conf.post_worker_init(worker)
+    for _ in range(2):
+        with pytest.raises(StopIteration):
+            worker.wsgi(get, responder)
+    assert respostas == ["429 Too Many Requests"] * 2
