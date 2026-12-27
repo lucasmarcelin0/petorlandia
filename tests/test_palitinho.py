@@ -294,3 +294,31 @@ def test_cada_um_ve_a_propria_mao_durante_os_palpites(app):
     script = client.get("/surpresa/palitinho.js").get_data(as_text=True)
     assert 'id="myHand"' in pagina and "Sua mão" in pagina
     assert "el.myHand" in script and 'e.fase === "palpites"' in script
+
+
+def test_desconexao_durante_envio_atualiza_a_mesa(app, monkeypatch):
+    """O Engine.IO pode expirar outra conexão dentro do próprio emit."""
+    import palitinho_game as jogo
+
+    a, b, c, d = _mesa(app, 4)
+    emitir = jogo.emit
+    expirou = False
+
+    def emitir_com_expiracao(*args, **kwargs):
+        nonlocal expirou
+        emitir(*args, **kwargs)
+        if not expirou:
+            expirou = True
+            c.disconnect(NS)
+
+    monkeypatch.setattr(jogo, "emit", emitir_com_expiracao)
+    try:
+        d.disconnect(NS)
+        assert expirou
+        for cliente in (a, b):
+            assert [j["nome"] for j in _ultimo(cliente)["jogadores"]] == ["J0", "J1"]
+        assert len(palitinho_sessoes) == 2
+    finally:
+        for cliente in (a, b, c, d):
+            if cliente.is_connected(NS):
+                cliente.disconnect(NS)

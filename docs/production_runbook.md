@@ -46,7 +46,11 @@ acesso.
 
 ## Sessões e capacidade do dyno
 
-O web dyno usa um worker `gthread` com quatro threads e o pool PostgreSQL é
+O web dyno usa um worker `gthread` com 16 threads. O gancho em
+`gunicorn.conf.py` limita os GETs simultâneos de Socket.IO a 12, incluindo
+WebSocket e long polling. Assim sobram quatro threads para páginas, verificações
+de saúde e POSTs do jogo. Quando as vagas acabam, novos GETs do Socket.IO
+recebem HTTP 429 e o cliente pode tentar novamente. O pool PostgreSQL continua
 limitado por configuração. Arquivos estáticos são servidos pelo WhiteNoise sem
 abrir sessão ou conexão com o banco.
 

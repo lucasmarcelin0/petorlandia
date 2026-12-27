@@ -259,10 +259,12 @@ def _transmitir(codigo: str) -> None:
     if not sala:
         return
     sala["atualizado_em"] = time.time()
-    for token, jogador in sala["jogadores"].items():
-        estado = _estado_para(sala, token)
+    # O emit pode detectar um ping vencido e chamar disconnect na mesma
+    # thread, mesmo com o RLock. Percorra uma cópia e use o estado atual
+    # a cada envio para não sobrescrever a atualização da desconexão.
+    for token, jogador in list(sala["jogadores"].items()):
         for sid in list(jogador["sids"]):
-            emit("estado", estado, to=sid, namespace=PALITINHO_NAMESPACE)
+            emit("estado", _estado_para(sala, token), to=sid, namespace=PALITINHO_NAMESPACE)
 
 
 def _erro(mensagem: str) -> None:
@@ -315,7 +317,7 @@ def palitinho_connect():
         _transmitir(codigo)
 
 
-def palitinho_disconnect():
+def palitinho_disconnect(_motivo=None):
     with _trava:
         sessao = palitinho_sessoes.pop(request.sid, None)
         if not sessao:
